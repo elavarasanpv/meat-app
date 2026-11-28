@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { PageHeader } from "../shell/Shell";
 import { IconPhone, IconSearch } from "../ui/icons";
 import { Btn, Chip, Drawer, Empty, ErrorBox, Field, Section, Segments, StatusChip, STATUS, inputCls, inr, when, clock, phone10 } from "../ui/kit";
+import { ask } from "../ui/confirm";
 import { Select } from "../ui/pickers";
 import { SHOP_REGION_KM, shopServes } from "@thanjozmart/shared";
 
@@ -161,7 +162,7 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
         o && (o.can.cancel || o.can.releaseRider) ? (
           <>
             {o.can.releaseRider && (
-              <Btn busy={release.isPending} onClick={() => confirm("Take this order off the rider? It goes back on offer to nearby riders.") && release.mutate()}>
+              <Btn busy={release.isPending} onClick={async () => (await ask({ title: "Take this order off the rider?", body: "It goes back on offer to nearby riders.", yes: "Release rider" })) && release.mutate()}>
                 Release rider
               </Btn>
             )}
@@ -396,9 +397,9 @@ function AssignRider({ orderId, onDone }: { orderId: string; onDone: () => void 
   const assign = useMutation({ mutationFn: (riderId: string) => api(`/admin/orders/${orderId}/assign-rider`, { method: "POST", body: { riderId } }), onSuccess: onDone });
   const ring = useMutation({ mutationFn: () => api(`/admin/orders/${orderId}/ring-riders`, { method: "POST" }), onSuccess: () => void q.refetch() });
   const d = q.data;
-  const pick = (r: RiderOption) => {
+  const pick = async (r: RiderOption) => {
     const warn = [!r.online && `${r.name} is offline`, r.full && `${r.name} already has ${r.load} orders`, r.skipped && `${r.name} skipped this order`].filter(Boolean).join(", ");
-    if (warn && !confirm(`${warn}. Give the order to ${r.name} anyway?`)) return;
+    if (warn && !(await ask({ title: `Give the order to ${r.name} anyway?`, body: `${warn}.`, yes: "Assign anyway" }))) return;
     assign.mutate(r.id);
   };
   return (

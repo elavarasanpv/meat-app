@@ -7,6 +7,7 @@ import { supabase } from "../lib/supabase";
 import { PageHeader, displayName } from "../shell/Shell";
 import { IconCheck, IconCopy, IconHistory, IconLock, IconSliders, IconUser, IconUsers, IconX } from "../ui/icons";
 import { Avatar, Btn, Chip, Empty, ErrorBox, Field, Segments, ago, inputCls, inr, when } from "../ui/kit";
+import { ask } from "../ui/confirm";
 
 const TABS = [
   { id: "profile", label: "Profile", Icon: IconUser, sub: "Your name and email" },
@@ -180,7 +181,7 @@ function TeamTab() {
             {a.status === "active" ? <Chip tone="ok">Active{a.lastSignIn ? ` · ${ago(a.lastSignIn)}` : ""}</Chip> : <Chip tone="warn">Invited</Chip>}
             {a.email !== me.email && (
               <button
-                onClick={() => confirm(`Remove ${a.email}? They lose admin access straight away.`) && remove.mutate(a.email)}
+                onClick={async () => (await ask({ title: `Remove ${a.email}?`, body: "They lose admin access straight away.", yes: "Remove", danger: true })) && remove.mutate(a.email)}
                 className="rounded-lg border border-line p-1.5 text-muted transition hover:border-bad/40 hover:text-bad"
                 aria-label={`Remove ${a.email}`}
                 title="Remove admin"

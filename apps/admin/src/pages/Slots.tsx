@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { PageHeader } from "../shell/Shell";
 import { Btn, Chip, Empty, ErrorBox, inputCls } from "../ui/kit";
+import { ask } from "../ui/confirm";
 import { IconPlus, IconX } from "../ui/icons";
 
 /**
@@ -101,7 +102,7 @@ function ExistingSlot({ s, onRows }: { s: Slot; onRows: (rows: Slot[]) => void }
       error={save.error ?? remove.error}
       onSave={dirty ? () => save.mutate() : undefined}
       onCancel={dirty ? () => setD(toDraft(s)) : undefined}
-      onDelete={() => confirm(`Delete the ${h12(s.startHour)} – ${h12(s.endHour)} slot? Orders already booked in it keep their time.`) && remove.mutate()}
+      onDelete={async () => (await ask({ title: `Delete the ${h12(s.startHour)} – ${h12(s.endHour)} slot?`, body: "Orders already booked in it keep their time.", yes: "Delete slot", danger: true })) && remove.mutate()}
     />
   );
 }

@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { PageHeader } from "../shell/Shell";
 import { IconPhone } from "../ui/icons";
 import { Btn, Chip, Drawer, Empty, ErrorBox, Field, Section, Segments, StatusChip, type Tone, ago, inputCls, inr, phone10, when } from "../ui/kit";
+import { ask } from "../ui/confirm";
 import { Select } from "../ui/pickers";
 
 type Row = {
@@ -138,7 +139,7 @@ function TicketDrawer({ id, onClose }: { id: string; onClose: () => void }) {
       footer={
         canAct ? (
           <>
-            <Btn kind="ghost" onClick={() => confirm("Close without resolving? The customer can't reply after this.") && close.mutate()}>
+            <Btn kind="ghost" onClick={async () => (await ask({ title: "Close without resolving?", body: "The customer can't reply after this.", yes: "Close ticket", no: "Keep open", danger: true })) && close.mutate()}>
               Close
             </Btn>
             <Btn kind="primary" onClick={() => setResolving(true)}>

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { PageHeader } from "../shell/Shell";
 import { Btn, Chip, Empty, ErrorBox, Segments, inputCls, inr } from "../ui/kit";
+import { ask } from "../ui/confirm";
 import { IconX } from "../ui/icons";
 
 type Money = {
@@ -405,8 +406,8 @@ export function PnlPage() {
                     title="Delete this spending"
                     aria-label={`Delete ${catLabel(e.category)} ${inr(e.amount)} on ${nice(e.spentOn)}`}
                     disabled={remove.isPending}
-                    onClick={() => {
-                      if (confirm(`Delete ${catLabel(e.category)} ${inr(e.amount)} on ${nice(e.spentOn)}?`)) remove.mutate(e.id);
+                    onClick={async () => {
+                      if (await ask({ title: "Delete this spending?", body: `${catLabel(e.category)} ${inr(e.amount)} on ${nice(e.spentOn)}.`, yes: "Delete", danger: true })) remove.mutate(e.id);
                     }}
                     className="flex h-7 w-7 items-center justify-center rounded-lg border border-line text-muted hover:border-bad/40 hover:text-bad"
                   >

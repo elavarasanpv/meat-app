@@ -7,6 +7,7 @@ import { IconEdit, IconMap, IconPhone, IconPlus } from "../ui/icons";
 import { RiderLiveMap, type LatLng, type Stop } from "../ui/RiderLiveMap";
 import { RiderStats } from "./RiderStats";
 import { Avatar, Btn, Chip, Drawer, Empty, ErrorBox, Field, Modal, Section, Segments, StatusChip, ago, clock, inputCls, inr, phone10 } from "../ui/kit";
+import { ask } from "../ui/confirm";
 
 type Rider = {
   id: string;
@@ -273,11 +274,11 @@ function RiderForm({ rider, onClose }: { rider: Rider | null; onClose: () => voi
       onClose();
     },
   });
-  const submit = () => {
+  const submit = async () => {
     setError(null);
     if (!/^[6-9]\d{9}$/.test(phone)) return setError("Enter a 10-digit mobile number.");
     if (name.trim().length < 2) return setError("Enter the rider's name.");
-    if (rider && !active && rider.cash > 0 && !confirm(`${rider.name} still holds ${inr(rider.cash)} cash. Deactivate anyway?`)) return;
+    if (rider && !active && rider.cash > 0 && !(await ask({ title: `Deactivate ${rider.name} anyway?`, body: `${rider.name} still holds ${inr(rider.cash)} cash.`, yes: "Deactivate", danger: true }))) return;
     save.mutate();
   };
   return (

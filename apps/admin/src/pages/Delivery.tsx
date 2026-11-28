@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { PageHeader } from "../shell/Shell";
 import { IconPlus } from "../ui/icons";
 import { Btn, Chip, Empty, ErrorBox, Field, Modal, Segments, ago, inputCls, inr } from "../ui/kit";
+import { ask } from "../ui/confirm";
 
 /**
  * Delivery & minimum order. One default rule per vertical (all pincodes),
@@ -102,8 +103,8 @@ function VerticalPanel({ v }: { v: VerticalTerms }) {
                     <Btn
                       kind="danger"
                       disabled={remove.isPending}
-                      onClick={() => {
-                        if (window.confirm(`Remove the rule for ${r.pincode}? That pincode goes back to the default.`)) remove.mutate(r.id);
+                      onClick={async () => {
+                        if (await ask({ title: `Remove the rule for ${r.pincode}?`, body: "That pincode goes back to the default.", yes: "Remove rule", danger: true })) remove.mutate(r.id);
                       }}
                     >
                       Remove

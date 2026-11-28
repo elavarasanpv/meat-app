@@ -7,6 +7,7 @@ import { IconCheck, IconEdit, IconPlus } from "../ui/icons";
 import { imageUrl } from "../ui/ImageField";
 import { DatePicker, Select } from "../ui/pickers";
 import { Btn, Chip, Drawer, Empty, ErrorBox, Field, Segments, type Tone, inputCls, inr, when } from "../ui/kit";
+import { ask } from "../ui/confirm";
 
 type State = "waiting" | "rejected" | "off" | "scheduled" | "live" | "ended";
 type ShopOffer = {
@@ -210,8 +211,8 @@ export function ShopOffers() {
                     <Btn
                       kind="danger"
                       busy={end.isPending && end.variables?.id === o.id}
-                      onClick={() => {
-                        if (window.confirm("End this offer now? It cannot be started again.")) end.mutate(o);
+                      onClick={async () => {
+                        if (await ask({ title: "End this offer now?", body: "It cannot be started again.", yes: "End offer", danger: true })) end.mutate(o);
                       }}
                     >
                       End now

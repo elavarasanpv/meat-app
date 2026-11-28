@@ -7,6 +7,7 @@ import { Gate } from "./auth/Gate";
 import { Login } from "./auth/Login";
 import { SetPassword } from "./auth/SetPassword";
 import { Shell } from "./shell/Shell";
+import { ConfirmHost } from "./ui/confirm";
 import { Dashboard } from "./pages/Dashboard";
 import { Orders } from "./pages/Orders";
 import { Shops } from "./pages/Shops";
@@ -64,6 +65,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
+      <ConfirmHost />
     </QueryClientProvider>
   </React.StrictMode>,
 );
