@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { PageHeader } from "../shell/Shell";
 import { Btn, Chip, ErrorBox, Field, Segments, inputCls, when } from "../ui/kit";
+import { Select, TimePicker } from "../ui/pickers";
 
 /**
  * Automatic customer pushes: salary day, weekend and "we miss you". Each is
@@ -132,24 +133,12 @@ function Card({ a }: { a: AutoPush }) {
           <div className="grid gap-3 sm:grid-cols-2">
             {a.kind === "salary_day" && (
               <Field label="Day of the month" hint="31 means the last day of every month.">
-                <select className={inputCls} value={d.dayOfMonth} onChange={(e) => setD({ ...d, dayOfMonth: Number(e.target.value) })}>
-                  {Array.from({ length: 31 }, (_, i) => i + 1).map((n) => (
-                    <option key={n} value={n}>
-                      {nth(n)}
-                    </option>
-                  ))}
-                </select>
+                <Select value={String(d.dayOfMonth)} onChange={(v) => setD({ ...d, dayOfMonth: Number(v) })} options={Array.from({ length: 31 }, (_, i) => ({ value: String(i + 1), label: nth(i + 1) }))} />
               </Field>
             )}
             {a.kind === "weekend" && (
               <Field label="Day of the week">
-                <select className={inputCls} value={d.weekday} onChange={(e) => setD({ ...d, weekday: Number(e.target.value) })}>
-                  {DAYS.map((n, i) => (
-                    <option key={n} value={i}>
-                      {n}
-                    </option>
-                  ))}
-                </select>
+                <Select value={String(d.weekday)} onChange={(v) => setD({ ...d, weekday: Number(v) })} options={DAYS.map((n, i) => ({ value: String(i), label: n }))} />
               </Field>
             )}
             {a.kind === "inactive" && (
@@ -158,7 +147,7 @@ function Card({ a }: { a: AutoPush }) {
               </Field>
             )}
             <Field label="Time (Indian time)" hint="If the server is asleep then, it goes within 3 hours, never later.">
-              <input className={inputCls} type="time" value={d.sendAt} onChange={(e) => setD({ ...d, sendAt: e.target.value })} />
+              <TimePicker value={d.sendAt} onChange={(sendAt) => setD({ ...d, sendAt })} />
             </Field>
           </div>
 

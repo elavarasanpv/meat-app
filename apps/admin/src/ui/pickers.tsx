@@ -1,5 +1,5 @@
-import { useRef, useState, type ReactNode } from "react";
-import { IconCalendar, IconCheck, IconChevron, IconChevronDown, IconChevronLeft, IconImage } from "./icons";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { IconCalendar, IconCheck, IconChevron, IconChevronDown, IconChevronLeft, IconClock, IconImage } from "./icons";
 import { Popover } from "./Popover";
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -10,11 +10,22 @@ const parse = (v: string) => {
 };
 export const formatDate = (v: string) => (v ? parse(v).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) : "Pick a date");
 
+/** When a list opens, bring its chosen row into view (once, so the admin can still scroll). */
+function useShowChosen(open: boolean) {
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const t = requestAnimationFrame(() => list.current?.querySelectorAll("[data-on=true]").forEach((el) => el.scrollIntoView({ block: "nearest" })));
+    return () => cancelAnimationFrame(t);
+  }, [open]);
+  return list;
+}
+
 const fieldBtn = (open: boolean) =>
   `flex items-center justify-between gap-2 rounded-lg border bg-surface px-2.5 py-1.5 text-left text-[13px] font-bold transition ${open ? "border-primary ring-2 ring-primary/15" : "border-line hover:border-muted/50"}`;
 
 /** Date field in Thanjoz Mart style: a month grid instead of the browser's picker. Value is "YYYY-MM-DD". */
-export function DatePicker({ value, onChange, label, min }: { value: string; onChange: (v: string) => void; label?: string; min?: string }) {
+export function DatePicker({ value, onChange, label, min, max }: { value: string; onChange: (v: string) => void; label?: string; min?: string; max?: string }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const [month, setMonth] = useState(() => parse(value || ymd(new Date())));
@@ -36,9 +47,9 @@ export function DatePicker({ value, onChange, label, min }: { value: string; onC
           if (!open) setMonth(parse(value || today));
           setOpen((o) => !o);
         }}
-        className={`${fieldBtn(open)} w-44`}
+        className={`${fieldBtn(open)}`}
       >
-        <span className="truncate">{formatDate(value)}</span>
+        <span className="whitespace-nowrap">{formatDate(value)}</span>
         <IconCalendar size={14} className={open ? "text-primary" : "text-muted"} />
       </button>
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={264}>
@@ -60,7 +71,7 @@ export function DatePicker({ value, onChange, label, min }: { value: string; onC
           {cells.map((d, i) => {
             if (!d) return <span key={`e${i}`} />;
             const on = d === value;
-            const off = !!min && d < min;
+            const off = (!!min && d < min) || (!!max && d > max);
             return (
               <button
                 key={d}
@@ -78,7 +89,7 @@ export function DatePicker({ value, onChange, label, min }: { value: string; onC
           })}
         </div>
         <div className="mt-2 flex justify-between border-t border-line pt-2">
-          <button type="button" disabled={!!min && today < min} onClick={() => { onChange(today); setOpen(false); }} className="rounded-lg px-2 py-1 text-[12px] font-extrabold text-primary hover:bg-tint disabled:text-muted/40">
+          <button type="button" disabled={(!!min && today < min) || (!!max && today > max)} onClick={() => { onChange(today); setOpen(false); }} className="rounded-lg px-2 py-1 text-[12px] font-extrabold text-primary hover:bg-tint disabled:text-muted/40">
             Today
           </button>
           <button type="button" onClick={() => setOpen(false)} className="rounded-lg px-2 py-1 text-[12px] font-bold text-muted hover:text-ink">
@@ -90,20 +101,76 @@ export function DatePicker({ value, onChange, label, min }: { value: string; onC
   );
 }
 
+/** Time field in Thanjoz Mart style: hour, minute and AM/PM columns instead of the browser's picker. Value is "HH:MM" (24 hour). */
+export function TimePicker({ value, onChange, label, step = 5 }: { value: string; onChange: (v: string) => void; label?: string; /** Minutes between choices. */ step?: number }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  const [h24, min] = value ? value.split(":").map(Number) : [9, 0];
+  const pm = h24 >= 12;
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const put = (h: number, m: number, p: boolean) => onChange(`${pad((h % 12) + (p ? 12 : 0))}:${pad(m)}`);
+  // Keep a minute that is off the step (say 9:07) as its own choice.
+  const minutes = [...new Set([...Array.from({ length: Math.ceil(60 / step) }, (_, i) => i * step), min])].sort((a, b) => a - b);
+  const cell = (on: boolean) => `w-full rounded-lg py-1.5 text-center text-[13px] font-bold transition ${on ? "bg-primary text-white shadow-sm shadow-primary/30" : "text-ink hover:bg-tint hover:text-primary"}`;
+  const list = useShowChosen(open);
+  return (
+    <>
+      <button ref={ref} type="button" aria-label={label} aria-expanded={open} onClick={() => setOpen((o) => !o)} className={`${fieldBtn(open)} w-full`}>
+        <span>{value ? `${h12}:${pad(min)} ${pm ? "PM" : "AM"}` : "Pick a time"}</span>
+        <IconClock size={14} className={open ? "text-primary" : "text-muted"} />
+      </button>
+      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={224}>
+        <div ref={list} className="grid grid-cols-3 gap-2">
+          {["Hour", "Minute", ""].map((t, i) => (
+            <span key={i} className="text-center text-[10.5px] font-extrabold uppercase text-muted">{t}</span>
+          ))}
+          <div className="max-h-52 space-y-0.5 overflow-y-auto">
+            {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => (
+              <button key={h} data-on={h === h12} type="button" aria-label={`${h} o'clock`} className={cell(h === h12)} onClick={() => put(h, min, pm)}>
+                {h}
+              </button>
+            ))}
+          </div>
+          <div className="max-h-52 space-y-0.5 overflow-y-auto">
+            {minutes.map((m) => (
+              <button key={m} data-on={m === min} type="button" aria-label={`${m} minutes`} className={cell(m === min)} onClick={() => put(h12, m, pm)}>
+                {pad(m)}
+              </button>
+            ))}
+          </div>
+          <div className="space-y-0.5">
+            {[false, true].map((p) => (
+              <button key={String(p)} type="button" className={cell(p === pm)} onClick={() => put(h12, min, p)}>
+                {p ? "PM" : "AM"}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="mt-2 flex justify-end border-t border-line pt-2">
+          <button type="button" onClick={() => setOpen(false)} className="rounded-lg px-2 py-1 text-[12px] font-extrabold text-primary hover:bg-tint">
+            Done
+          </button>
+        </div>
+      </Popover>
+    </>
+  );
+}
+
 /** Dropdown in Thanjoz Mart style, in place of the browser's <select>. */
 export type SelectOption<T extends string> = { value: T; label: string; /** Grey second line. */ note?: string; /** Indented under the option above (a sub-category). */ child?: boolean ; /** A group name above its sub-categories: small grey capitals. */ group?: boolean };
-export function Select<T extends string>({ value, onChange, options, placeholder = "Choose…", label, className = "" }: { value: T | ""; onChange: (v: T) => void; options: SelectOption<T>[]; placeholder?: string; label?: string; className?: string }) {
+export function Select<T extends string>({ value, onChange, options, placeholder = "Choose…", label, className = "", disabled }: { value: T | ""; onChange: (v: T) => void; options: SelectOption<T>[]; placeholder?: string; label?: string; className?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const cur = options.find((o) => o.value === value);
+  const list = useShowChosen(open);
   return (
     <>
-      <button ref={ref} type="button" aria-label={label} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={`${fieldBtn(open)} w-full ${className}`}>
+      <button ref={ref} type="button" aria-label={label} aria-haspopup="listbox" aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)} className={`${fieldBtn(open)} w-full disabled:opacity-50 ${className}`}>
         <span className={`truncate ${cur ? "" : "font-normal text-muted/70"}`}>{cur?.label ?? placeholder}</span>
         <IconChevronDown size={15} className={`shrink-0 transition ${open ? "rotate-180 text-primary" : "text-muted"}`} />
       </button>
       <Popover anchor={ref} open={open} onClose={() => setOpen(false)} className="p-1">
-        <div role="listbox" className="max-h-64 overflow-y-auto">
+        <div ref={list} role="listbox" className="max-h-64 overflow-y-auto">
           {options.map((o) => {
             const on = o.value === value;
             return (
@@ -112,6 +179,7 @@ export function Select<T extends string>({ value, onChange, options, placeholder
                 type="button"
                 role="option"
                 aria-selected={on}
+                data-on={on}
                 onClick={() => {
                   onChange(o.value);
                   setOpen(false);

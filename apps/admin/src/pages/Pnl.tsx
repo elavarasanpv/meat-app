@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { PageHeader } from "../shell/Shell";
 import { Btn, Chip, Empty, ErrorBox, Segments, inputCls, inr } from "../ui/kit";
+import { DatePicker, Select } from "../ui/pickers";
 import { ask } from "../ui/confirm";
 import { IconX } from "../ui/icons";
 
@@ -186,9 +187,9 @@ export function PnlPage() {
         />
         {range === "custom" && (
           <span className="flex items-center gap-1.5 text-[12px] font-bold text-muted">
-            <input type="date" aria-label="From" className={`${inputCls} w-auto`} value={custom.from} max={custom.to} onChange={(e) => e.target.value && setCustom((c) => ({ ...c, from: e.target.value }))} />
+            <DatePicker label="From" value={custom.from} max={custom.to} onChange={(from) => setCustom((c) => ({ ...c, from }))} />
             to
-            <input type="date" aria-label="To" className={`${inputCls} w-auto`} value={custom.to} min={custom.from} onChange={(e) => e.target.value && setCustom((c) => ({ ...c, to: e.target.value }))} />
+            <DatePicker label="To" value={custom.to} min={custom.from} onChange={(to) => setCustom((c) => ({ ...c, to }))} />
           </span>
         )}
         <Segments value={vertical} onChange={setVertical} items={[{ id: "all", label: "All" }, { id: "meat", label: "Meat" }, { id: "grocery", label: "Grocery" }]} />
@@ -362,26 +363,31 @@ export function PnlPage() {
               if (canAdd) add.mutate();
             }}
           >
-            <label className="text-[11px] font-extrabold uppercase tracking-wide text-muted">
+            <div className="text-[11px] font-extrabold uppercase tracking-wide text-muted">
               Date
-              <input type="date" className={`${inputCls} mt-1 w-auto`} value={draft.spentOn} max={ymd(new Date())} onChange={(e) => setDraft({ ...draft, spentOn: e.target.value })} />
-            </label>
-            <label className="text-[11px] font-extrabold uppercase tracking-wide text-muted">
+              <div className="mt-1 normal-case tracking-normal text-ink">
+                <DatePicker label="Date" value={draft.spentOn} max={ymd(new Date())} onChange={(spentOn) => setDraft({ ...draft, spentOn })} />
+              </div>
+            </div>
+            <div className="w-44 text-[11px] font-extrabold uppercase tracking-wide text-muted">
               For
-              <select className={`${inputCls} mt-1 w-auto`} value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value })}>
-                {CATEGORIES.map((c) => (
-                  <option key={c.id} value={c.id}>{c.label}</option>
-                ))}
-              </select>
-            </label>
-            <label className="text-[11px] font-extrabold uppercase tracking-wide text-muted">
+              <Select className="mt-1 normal-case tracking-normal text-ink" label="For" value={draft.category} onChange={(category) => setDraft({ ...draft, category })} options={CATEGORIES.map((c) => ({ value: c.id as string, label: c.label }))} />
+            </div>
+            <div className="w-40 text-[11px] font-extrabold uppercase tracking-wide text-muted">
               Part of
-              <select className={`${inputCls} mt-1 w-auto`} value={draft.vertical} onChange={(e) => setDraft({ ...draft, vertical: e.target.value as "" | "meat" | "grocery" })}>
-                <option value="">Both (shared)</option>
-                <option value="meat">Meat only</option>
-                <option value="grocery">Grocery only</option>
-              </select>
-            </label>
+              <Select
+                className="mt-1 normal-case tracking-normal text-ink"
+                label="Part of"
+                placeholder="Both (shared)"
+                value={draft.vertical || "both"}
+                onChange={(v) => setDraft({ ...draft, vertical: v === "both" ? "" : v })}
+                options={[
+                  { value: "both", label: "Both (shared)" },
+                  { value: "meat", label: "Meat only" },
+                  { value: "grocery", label: "Grocery only" },
+                ]}
+              />
+            </div>
             <label className="text-[11px] font-extrabold uppercase tracking-wide text-muted">
               Amount ₹
               <input inputMode="decimal" className={`${inputCls} mt-1 w-28 text-right font-bold`} value={draft.amount} placeholder="0" onChange={(e) => setDraft({ ...draft, amount: e.target.value.replace(/[^0-9.]/g, "") })} />

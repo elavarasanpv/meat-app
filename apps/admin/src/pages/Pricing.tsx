@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { PageHeader } from "../shell/Shell";
 import { Chip, Empty, ErrorBox, Segments, inputCls } from "../ui/kit";
+import { Select } from "../ui/pickers";
 import { IconCheck, IconX } from "../ui/icons";
 
 type Pricing = {
@@ -262,17 +263,17 @@ export function PricingPage() {
                         <div className={`font-bold ${p.isActive ? "" : "text-muted line-through"}`}>{p.name}</div>
                         {p.nameTa && <div className="text-[11px] text-muted">{p.nameTa}</div>}
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          <select
-                            aria-label={`Unit for ${p.name}`}
-                            title="How it is sold and priced"
-                            className="h-7 rounded-lg border border-line bg-surface px-2 text-[11px] font-bold text-ink outline-none focus:border-primary"
-                            value={p.unit}
+                          <Select
+                            label={`Unit for ${p.name}`}
+                            className="h-7 !w-28 !px-2 !py-0 !text-[11px]"
+                            value={p.unit as "kg" | "piece"}
                             disabled={product.isPending}
-                            onChange={(e) => product.mutate({ productId: p.id, unit: e.target.value as "kg" | "piece" })}
-                          >
-                            <option value="kg">per kg</option>
-                            <option value="piece">per piece</option>
-                          </select>
+                            onChange={(unit) => unit !== p.unit && product.mutate({ productId: p.id, unit })}
+                            options={[
+                              { value: "kg", label: "per kg" },
+                              { value: "piece", label: "per piece" },
+                            ]}
+                          />
                           <button
                             type="button"
                             aria-pressed={p.isActive}

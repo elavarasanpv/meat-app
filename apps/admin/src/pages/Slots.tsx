@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { PageHeader } from "../shell/Shell";
 import { Btn, Chip, Empty, ErrorBox, Modal, inputCls } from "../ui/kit";
+import { Select } from "../ui/pickers";
 import { ask } from "../ui/confirm";
 import { IconPlus, IconX } from "../ui/icons";
 
@@ -167,22 +168,14 @@ function SlotRow({
         </div>
       </div>
       <div className="mt-3 flex flex-wrap items-end gap-3">
-        <label className="w-32 text-[11px] font-extrabold uppercase tracking-wide text-muted">
+        <div className="w-32 text-[11px] font-extrabold uppercase tracking-wide text-muted">
           From
-          <select className={`${inputCls} mt-1`} value={d.startHour} onChange={(e) => onDraft({ ...d, startHour: Number(e.target.value) })}>
-            {HOURS.slice(0, 24).map((h) => (
-              <option key={h} value={h}>{h12(h)}</option>
-            ))}
-          </select>
-        </label>
-        <label className="w-40 text-[11px] font-extrabold uppercase tracking-wide text-muted">
+          <Select className="mt-1 normal-case tracking-normal text-ink" label="From" value={String(d.startHour)} onChange={(v) => onDraft({ ...d, startHour: Number(v) })} options={HOURS.slice(0, 24).map((h) => ({ value: String(h), label: h12(h) }))} />
+        </div>
+        <div className="w-40 text-[11px] font-extrabold uppercase tracking-wide text-muted">
           To
-          <select className={`${inputCls} mt-1`} value={d.endHour} onChange={(e) => onDraft({ ...d, endHour: Number(e.target.value) })}>
-            {HOURS.slice(1).map((h) => (
-              <option key={h} value={h}>{h === 24 ? "12 AM (midnight)" : h12(h)}</option>
-            ))}
-          </select>
-        </label>
+          <Select className="mt-1 normal-case tracking-normal text-ink" label="To" value={String(d.endHour)} onChange={(v) => onDraft({ ...d, endHour: Number(v) })} options={HOURS.slice(1).map((h) => ({ value: String(h), label: h === 24 ? "12 AM (midnight)" : h12(h) }))} />
+        </div>
         <label className="w-36 text-[11px] font-extrabold uppercase tracking-wide text-muted">
           Meat orders, max
           <input inputMode="numeric" className={`${inputCls} mt-1 text-right font-bold`} placeholder="no limit" value={d.meatLimit} onChange={(e) => onDraft({ ...d, meatLimit: e.target.value.replace(/\D/g, "") })} />
