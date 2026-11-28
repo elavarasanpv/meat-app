@@ -44,7 +44,7 @@ export function GroceryCart({ bill, onBack, cta, address }: { bill: ReturnType<t
   const upsert = useCart((s) => s.upsert);
   const setVertical = useVertical((s) => s.set);
   const catalog = useGroceryCatalog(pincode);
-  const slots = useSlots();
+  const slots = useSlots("grocery");
   const slot = slots.data?.[0];
 
   const freeAbove = bill.freeAbove;

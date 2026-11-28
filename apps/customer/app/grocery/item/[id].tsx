@@ -58,7 +58,7 @@ export default function GroceryItemScreen() {
   const pincode = useHomePincode();
   const catalog = useGroceryCatalog(pincode);
   const detail = useGroceryItem(id);
-  const slots = useSlots();
+  const slots = useSlots("grocery");
   const basket = useGroceryBasket(pincode);
   const [open, setOpen] = useState(false);
   const scrollY = useRef(new Animated.Value(0)).current;

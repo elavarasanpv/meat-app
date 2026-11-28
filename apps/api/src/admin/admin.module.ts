@@ -12,9 +12,10 @@ import { SupportModule } from "../support/support.module";
 import { OffersModule } from "../offers/offers.module";
 import { OrdersService } from "../orders/orders.service";
 import { PushService } from "../push/push.service";
+import { SlotsModule } from "../slots/slots.module";
 
 @Module({
-  imports: [DealerModule, SupportModule, OffersModule, ImagesModule],
+  imports: [DealerModule, SupportModule, OffersModule, ImagesModule, SlotsModule],
   controllers: [AdminController],
   providers: [AdminService, AdminOpsService, AdminAccountService, DeliverySettingsService, PnlService, OrdersService, PushService, SupabaseService],
   exports: [AdminService],

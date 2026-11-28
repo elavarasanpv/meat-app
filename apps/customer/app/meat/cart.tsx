@@ -41,7 +41,7 @@ export default function MeatCartScreen() {
   const coupon = useCart((s) => s.coupon);
   const setVertical = useVertical((s) => s.set);
   const bill = useBill(useHomePincode());
-  const slots = useSlots();
+  const slots = useSlots("meat");
   const place = usePlaceOrder();
   const [error, setError] = useState<string | null>(null);
 

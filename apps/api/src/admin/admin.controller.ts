@@ -6,6 +6,7 @@ import { AdminOpsService } from "./admin-ops.service";
 import { AdminAccountService } from "./admin-account.service";
 import { DeliverySettingsService } from "./delivery-settings.service";
 import { PnlService } from "./pnl.service";
+import { SlotsService } from "../slots/slots.service";
 import { SupportService } from "../support/support.service";
 import { OffersService } from "../offers/offers.service";
 import { SupabaseService } from "../supabase.service";
@@ -25,6 +26,7 @@ export class AdminController {
     private readonly images: ImagesService,
     private readonly delivery: DeliverySettingsService,
     private readonly pnlSvc: PnlService,
+    private readonly slots: SlotsService,
   ) {}
 
   private guard(auth: string | undefined) {
@@ -292,6 +294,39 @@ export class AdminController {
     return this.ops.priceHistory();
   }
 
+  // ── delivery time slots ──
+  @Get("slots")
+  async slotList(@Headers("authorization") auth: string | undefined) {
+    await this.guard(auth);
+    return this.slots.adminList();
+  }
+
+  @Post("slots")
+  async slotCreate(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
+    const a = await this.guard(auth);
+    const v = parse(slotSchema, body);
+    const r = await this.slots.save(v);
+    await this.admin.log(a.id, "slot.create", undefined, v);
+    return r;
+  }
+
+  @Patch("slots/:id")
+  async slotUpdate(@Headers("authorization") auth: string | undefined, @Param("id", new ParseUUIDPipe()) id: string, @Body() body: unknown) {
+    const a = await this.guard(auth);
+    const v = parse(slotSchema, body);
+    const r = await this.slots.save(v, id);
+    await this.admin.log(a.id, "slot.update", id, v);
+    return r;
+  }
+
+  @Delete("slots/:id")
+  async slotRemove(@Headers("authorization") auth: string | undefined, @Param("id", new ParseUUIDPipe()) id: string) {
+    const a = await this.guard(auth);
+    const r = await this.slots.remove(id);
+    await this.admin.log(a.id, "slot.remove", id, {});
+    return r;
+  }
+
   // ── profit and loss ──
   @Get("pnl")
   async pnl(@Headers("authorization") auth: string | undefined, @Query("from") from: string, @Query("to") to: string) {
@@ -517,6 +552,15 @@ export class AdminController {
     return this.delivery.test(parse(deliveryTestSchema, body));
   }
 }
+
+/** A daily delivery window in whole hours (Indian time), with optional order limits per category. */
+const slotSchema = z.object({
+  startHour: z.number().int().min(0).max(23),
+  endHour: z.number().int().min(1).max(24),
+  isActive: z.boolean(),
+  meatLimit: z.number().int().min(0).max(500).nullable(),
+  groceryLimit: z.number().int().min(0).max(500).nullable(),
+});
 
 function parse<S extends ZodTypeAny>(schema: S, body: unknown): z.infer<S> {
   const r = schema.safeParse(body);

@@ -27,7 +27,7 @@ export default function GroceryCartScreen() {
   const router = useRouter();
   const pincode = useHomePincode();
   const bill = useBill(pincode);
-  const slots = useSlots();
+  const slots = useSlots("grocery");
   const items = useCart((s) => s.items);
   const clearCart = useCart((s) => s.clear);
   const setVertical = useVertical((s) => s.set);

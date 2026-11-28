@@ -28,10 +28,10 @@ export default function CheckoutScreen() {
 
   const addresses = useAddresses();
   const removeAddress = useDeleteAddress();
-  const slots = useSlots();
   const place = usePlaceOrder();
   const placeGrocery = usePlaceGroceryOrder();
   const vertical = cartVertical(items);
+  const slots = useSlots(vertical === "grocery" ? "grocery" : "meat");
 
   // Starts on the chosen delivery address; picking another one here changes it everywhere.
   const chosen = useSelectedAddress();

@@ -174,10 +174,11 @@ export function useUpdateAddressLocation() {
   });
 }
 
-export function useSlots() {
+/** Delivery slots set by the admin; with a category, slots that are full for it are left out. */
+export function useSlots(vertical?: "meat" | "grocery") {
   return useQuery({
-    queryKey: ["slots"],
-    queryFn: () => api<Slot[]>("/orders/slots"),
+    queryKey: ["slots", vertical ?? "any"],
+    queryFn: () => api<Slot[]>(vertical ? `/orders/slots?vertical=${vertical}` : "/orders/slots"),
     staleTime: 60_000,
   });
 }

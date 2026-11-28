@@ -1,6 +1,7 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, Param, ParseUUIDPipe, Post } from "@nestjs/common";
+import { SlotsService } from "../slots/slots.service";
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, Param, ParseUUIDPipe, Post, Query } from "@nestjs/common";
 import { z } from "zod";
-import { addOrderItemsSchema, cancelOrderSchema, orderStatusSchema, placeGroceryOrderSchema, placeOrderSchema, upcomingSlots, rateOrderSchema } from "@thanjozmart/shared";
+import { addOrderItemsSchema, cancelOrderSchema, orderStatusSchema, placeGroceryOrderSchema, placeOrderSchema, rateOrderSchema } from "@thanjozmart/shared";
 import { OrdersService } from "./orders.service";
 import { SuggestionsService } from "./suggestions.service";
 import { OffersService } from "../offers/offers.service";
@@ -57,12 +58,19 @@ export class OrdersController {
     private readonly suggest: SuggestionsService,
     private readonly offers: OffersService,
     private readonly groceryOffers: GroceryOffersService,
+    private readonly slotsSvc: SlotsService,
   ) {}
 
-  /** GET /orders/slots — delivery windows the customer can pick right now. */
+  /** The slot must be one the admin offers now, with room left. A repeat of a checkout that already went through is let by. */
+  private async slotCheck(customerId: string, vertical: "meat" | "grocery", input: { slot: { startsAt: string; endsAt: string }; requestId?: string | null }) {
+    if (input.requestId && (await this.orders.findByRequest(customerId, input.requestId)).order) return;
+    await this.slotsSvc.check(vertical, input.slot);
+  }
+
+  /** GET /orders/slots?vertical=meat|grocery — delivery windows the customer can pick right now (full ones left out for that category). */
   @Get("slots")
-  slots() {
-    return upcomingSlots();
+  slots(@Query("vertical") vertical?: string) {
+    return this.slotsSvc.upcoming(vertical === "meat" || vertical === "grocery" ? vertical : undefined);
   }
 
   /** GET /orders/suggestions — "For you" on the home screen, from the customer's own orders. */
@@ -84,6 +92,7 @@ export class OrdersController {
   async place(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const user = await requireUser(this.supabase, auth);
     const input = parse(placeOrderSchema, body);
+    await this.slotCheck(user.id, "meat", input);
     const result = await this.orders.placeOrder(user.id, input);
     // Best single offer (automatic or the typed coupon) comes off the items total.
     // A repeat of a checkout already placed: the offer and the shop were handled the first time.
@@ -100,6 +109,7 @@ export class OrdersController {
   async placeGrocery(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const user = await requireUser(this.supabase, auth);
     const input = parse(placeGroceryOrderSchema, body);
+    await this.slotCheck(user.id, "grocery", input);
     const result = await this.orders.placeGroceryOrder(user.id, input);
     // Shop offers: free items, the coupon this order earns, and the customer's own coupon.
     if (!result.replayed) {

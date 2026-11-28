@@ -14,6 +14,7 @@ import { Riders } from "./pages/Riders";
 import { Cash } from "./pages/Cash";
 import { Notifications } from "./pages/Notifications";
 import { Settings } from "./pages/Settings";
+import { SlotsPage } from "./pages/Slots";
 import { AutoPushesPage } from "./pages/AutoPushes";
 import { Support } from "./pages/Support";
 import { Offers } from "./pages/Offers";
@@ -56,6 +57,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
               <Route path="/ratings" element={<RatingsPage />} />
               <Route path="/notifications" element={<Notifications />} />
               <Route path="/settings" element={<Settings />} />
+              <Route path="/slots" element={<SlotsPage />} />
               <Route path="/auto-notifications" element={<AutoPushesPage />} />
             </Route>
           </Route>

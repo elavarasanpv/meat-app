@@ -59,6 +59,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
       { to: "/pricing", label: "Meat prices", short: "Meat prices", hint: "Selling price, shop cost and stock for meat", Icon: IconSliders },
       { to: "/catalog", label: "Grocery products", short: "Grocery", hint: "Grocery items, approvals and shop imports", Icon: IconPackage },
       { to: "/delivery", label: "Delivery & charges", short: "Delivery", hint: "Delivery fee, smallest order and app charges", Icon: IconDeliveryFee },
+      { to: "/slots", label: "Delivery slots", short: "Slots", hint: "Delivery times customers pick, and orders per slot", Icon: IconClock },
     ],
   },
   {
