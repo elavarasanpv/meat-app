@@ -98,6 +98,24 @@ export function useRejectOffer() {
   });
 }
 
+/** Orders this rider skipped that are still waiting for a rider (a skip can be taken back). */
+export function useSkippedOffers(online: boolean | undefined) {
+  return useQuery<RiderOrder[]>({
+    queryKey: ["rider", "offers", "skipped"],
+    enabled: !!online,
+    refetchInterval: 15_000,
+    queryFn: () => api("/rider/offers/skipped"),
+  });
+}
+
+export function useUnskipOffer() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (orderId: string) => api("/rider/offers/unskip", { method: "POST", body: { orderId } }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["rider", "offers"] }),
+  });
+}
+
 /** Active orders + open trip (15 s poll; realtime refreshes instantly). */
 export function useTasks(riderId: string | undefined) {
   return useQuery<Tasks>({

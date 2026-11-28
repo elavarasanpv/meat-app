@@ -20,7 +20,7 @@ import { withProductShapes, type MasterLite } from "../orders/item-shape";
 const RIDER_ACTIVE = ["RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY", "DELIVERY_FAILED"];
 
 const ORDER_SELECT =
-  "id, display_id, status, est_amount, final_amount, payment_mode, rider_fee, created_at, pickup_lat, pickup_lng, arrived_at, " +
+  "id, display_id, status, est_amount, final_amount, payment_mode, rider_fee, created_at, pickup_lat, pickup_lng, arrived_at, rider_rung_at, " +
   "dealers(shop_name, lat, lng), addresses(label, address_text, landmark, lat, lng, receiver_name), " +
   "delivery_slots(starts_at, ends_at), order_items(id, requested_kg, size, notes, unavailable, products(name, name_ta, unit), master_products(name, name_ta, unit))";
 
@@ -123,16 +123,33 @@ export class RiderService {
    * every nearby online rider sees the same list until someone accepts.
    */
   async offers(profileId: string) {
+    return (await this.nearby(profileId)).open;
+  }
+
+  /** Orders this rider skipped that still need a rider, so a mistaken skip can be taken back. */
+  async skippedOffers(profileId: string) {
+    return (await this.nearby(profileId)).skipped;
+  }
+
+  /** Show a skipped order again (the rider changed their mind). */
+  async unskip(profileId: string, orderId: string) {
+    const rider = await this.resolveRider(profileId);
+    await this.supabase.admin.from("rider_offers").delete().eq("order_id", orderId).eq("rider_id", rider.id).eq("outcome", "rejected");
+    return { ok: true };
+  }
+
+  private async nearby(profileId: string) {
+    const none = { open: [] as Record<string, unknown>[], skipped: [] as Record<string, unknown>[] };
     const rider = await this.resolveRider(profileId);
     const db = this.supabase.admin;
-    if (!rider.is_online) return [];
+    if (!rider.is_online) return none;
 
     const { count: active } = await db
       .from("orders")
       .select("id", { count: "exact", head: true })
       .eq("rider_id", rider.id)
       .in("status", RIDER_ACTIVE);
-    if ((active ?? 0) >= RIDER_MAX_ACTIVE_ORDERS) return [];
+    if ((active ?? 0) >= RIDER_MAX_ACTIVE_ORDERS) return none;
 
     const { data: loc } = await db.from("rider_locations").select("lat, lng").eq("rider_id", rider.id).maybeSingle();
 
@@ -144,14 +161,14 @@ export class RiderService {
       .order("created_at");
     type Row = { id: string; dealers: unknown; addresses: unknown } & Record<string, unknown>;
     const packed = (data ?? []).map(normaliseItems) as unknown as Row[];
-    if (!packed.length) return [];
+    if (!packed.length) return none;
 
-    // Orders this rider already declined stay hidden.
-    const { data: declined } = await db.from("rider_offers").select("order_id").eq("rider_id", rider.id).eq("outcome", "rejected");
-    const hidden = new Set((declined ?? []).map((d) => d.order_id));
+    // Orders this rider skipped stay hidden until riders are rung again for them.
+    const { data: declined } = await db.from("rider_offers").select("order_id, created_at").eq("rider_id", rider.id).eq("outcome", "rejected");
+    const rungAt = new Map(packed.map((o) => [o.id, (o.rider_rung_at as string | null) ?? null]));
+    const hidden = new Set((declined ?? []).filter((d) => { const r = rungAt.get(d.order_id as string); return !r || d.created_at >= r; }).map((d) => d.order_id));
 
-    return packed
-      .filter((o) => !hidden.has(o.id))
+    const near = packed
       .map((o) => {
         const dealer = o.dealers as unknown as { shop_name: string; lat: number | null; lng: number | null };
         const addr = o.addresses as unknown as { lat: number | null; lng: number | null };
@@ -165,6 +182,7 @@ export class RiderService {
       })
       // No location yet → show everything; otherwise only nearby shops.
       .filter((o) => o.distance_km === null || o.distance_km <= RIDER_OFFER_RADIUS_KM);
+    return { open: near.filter((o) => !hidden.has(o.id)), skipped: near.filter((o) => hidden.has(o.id)) };
   }
 
   /** First tap wins: claim is a single conditional update, so exactly one rider gets it. */
@@ -198,7 +216,7 @@ export class RiderService {
     const rider = await this.resolveRider(profileId);
     await this.supabase.admin
       .from("rider_offers")
-      .upsert({ order_id: orderId, rider_id: rider.id, outcome: "rejected" }, { onConflict: "order_id,rider_id" });
+      .upsert({ order_id: orderId, rider_id: rider.id, outcome: "rejected", created_at: new Date().toISOString() }, { onConflict: "order_id,rider_id" });
     return { rejected: true };
   }
 

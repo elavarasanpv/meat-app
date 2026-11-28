@@ -57,6 +57,21 @@ export class RiderController {
     return this.rider.offers(user.id);
   }
 
+  /** GET /rider/offers/skipped — orders I skipped that still need a rider. */
+  @Get("offers/skipped")
+  async skipped(@Headers("authorization") auth: string | undefined) {
+    const user = await requireUser(this.supabase, auth);
+    return this.rider.skippedOffers(user.id);
+  }
+
+  /** POST /rider/offers/unskip { orderId } — show a skipped order again. */
+  @Post("offers/unskip")
+  async unskip(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
+    const user = await requireUser(this.supabase, auth);
+    const { orderId } = this.parse(z.object({ orderId: z.string().uuid() }), body);
+    return this.rider.unskip(user.id, orderId);
+  }
+
   /** POST /rider/offers/accept { orderId } */
   @Post("offers/accept")
   async accept(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {

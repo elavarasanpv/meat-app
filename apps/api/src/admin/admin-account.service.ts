@@ -8,7 +8,8 @@ import type { AdminUser } from "./admin.guard";
 const dur = (mins: number) => (mins < 90 ? `${mins} min` : mins < 48 * 60 ? `${Math.round(mins / 60)} h` : `${Math.round(mins / 1440)} days`);
 
 /** Packed orders waiting longer than this for a rider raise an alert. */
-const RIDER_WAIT_ALERT_MIN = 10;
+/** Same as the re-ring time: by then riders have been rung twice and nobody took it. */
+const RIDER_WAIT_ALERT_MIN = 5;
 /** An order for now that no shop has accepted after this long needs a call. */
 const NOT_ACCEPTED_ALERT_MIN = 30;
 /** Even with the slot close, give the shop its first few minutes. */
@@ -46,7 +47,7 @@ export class AdminAccountService {
     const [{ data: live }, { data: subs }, { data: attempts }, { data: cancelled }, { data: declined }, { data: tickets }] = await Promise.all([
       db
         .from("orders")
-        .select("id, display_id, status, dealer_id, ready_by, created_at, updated_at, dealers(shop_name), delivery_slots(starts_at)")
+        .select("id, display_id, status, dealer_id, rider_id, rider_rings, ready_by, created_at, updated_at, dealers(shop_name), delivery_slots(starts_at)")
         .in("status", ["PLACED", "DEALER_ASSIGNED", "ACCEPTED", "PACKING", "PACKED"]),
       db.from("cash_submissions").select("id, submitted, created_at, delivery_partners(profiles(full_name))").is("verified_by", null),
       db.from("delivery_attempts").select("id, reason, created_at, orders(id, display_id)").gte("created_at", dayAgo),
@@ -55,6 +56,14 @@ export class AdminAccountService {
       db.from("tickets").select("id, type, body, created_at, profiles!tickets_customer_id_fkey(full_name)").eq("status", "open").order("created_at").limit(20),
     ]);
 
+    const waitingIds = (live ?? []).filter((o) => o.status === "PACKED" && !o.rider_id).map((o) => o.id as string);
+    const { data: skips } = waitingIds.length ? await db.from("rider_offers").select("order_id").eq("outcome", "rejected").in("order_id", waitingIds) : { data: [] };
+    // When each waiting order was packed (ringing riders touches updated_at, so it can't be used).
+    const { data: packedRows } = waitingIds.length ? await db.from("order_status_history").select("order_id, created_at").eq("to_status", "PACKED").in("order_id", waitingIds).order("created_at", { ascending: false }) : { data: [] };
+    const packedAt = new Map<string, string>();
+    for (const p of packedRows ?? []) if (!packedAt.has(p.order_id as string)) packedAt.set(p.order_id as string, p.created_at as string);
+    const skipCount = new Map<string, number>();
+    for (const s of skips ?? []) skipCount.set(s.order_id as string, (skipCount.get(s.order_id as string) ?? 0) + 1);
     const out: Alert[] = [];
     for (const o of live ?? []) {
       const shop = (o.dealers as unknown as { shop_name: string } | null)?.shop_name;
@@ -66,9 +75,13 @@ export class AdminAccountService {
       } else if (o.ready_by && ["ACCEPTED", "PACKING"].includes(o.status) && new Date(o.ready_by).getTime() < now) {
         const mins = Math.round((now - new Date(o.ready_by).getTime()) / 60000);
         out.push({ id: `late:${o.id}`, kind: "late", severity: "warn", open: true, title: `${o.display_id} is ${dur(mins)} late`, body: `${shop ?? "The shop"} promised it packed by now.`, at: o.ready_by, link: `/orders?id=${o.id}` });
-      } else if (o.status === "PACKED" && now - new Date(o.updated_at).getTime() > RIDER_WAIT_ALERT_MIN * 60_000) {
-        const mins = Math.round((now - new Date(o.updated_at).getTime()) / 60000);
-        out.push({ id: `waiting_rider:${o.id}`, kind: "waiting_rider", severity: "warn", open: true, title: `${o.display_id} waiting ${dur(mins)} for a rider`, body: `Packed at ${shop ?? "the shop"} and no rider has taken it.`, at: o.updated_at, link: `/orders?id=${o.id}` });
+      } else if (o.status === "PACKED" && !o.rider_id && now - new Date(packedAt.get(o.id as string) ?? o.updated_at).getTime() > RIDER_WAIT_ALERT_MIN * 60_000) {
+        const since = packedAt.get(o.id as string) ?? o.updated_at;
+        const mins = Math.round((now - new Date(since).getTime()) / 60000);
+        const rings = Number(o.rider_rings ?? 0);
+        const skipped = skipCount.get(o.id as string) ?? 0;
+        const tried = [rings ? `riders rung ${rings} time${rings === 1 ? "" : "s"}` : null, skipped ? `${skipped} skipped it` : null].filter(Boolean).join(", ");
+        out.push({ id: `waiting_rider:${o.id}`, kind: "waiting_rider", severity: "urgent", open: true, title: `${o.display_id} waiting ${dur(mins)} for a rider`, body: `Packed at ${shop ?? "the shop"} and nobody took it${tried ? ` (${tried})` : ""}. Open the order and assign a rider.`, at: since, link: `/orders?id=${o.id}` });
       }
     }
     for (const s of subs ?? []) {

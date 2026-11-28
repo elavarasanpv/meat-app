@@ -1,5 +1,4 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { RIDER_MAX_ACTIVE_ORDERS, RIDER_OFFER_RADIUS_KM, haversineKm } from "@thanjozmart/shared";
 import type { DealerAcceptInput, DealerRejectInput, ItemPhotoInput, ItemUnavailableInput, MarketPriceInput, ShopStateInput, StockInput, WeighItemInput } from "@thanjozmart/shared";
 import { DELIVERY_FEE, FREE_DELIVERY_ABOVE, NO_APP_CHARGE, PREP_LEAD_MIN, SCHEDULED_AFTER_MIN, appChargeBasis, appChargeFor, effectiveAppCharge } from "@thanjozmart/shared";
 import type { AppChargeMode, AppChargeRule } from "@thanjozmart/shared";
@@ -9,6 +8,7 @@ import { PushService } from "../push/push.service";
 import { OffersService } from "../offers/offers.service";
 import { OrdersService } from "../orders/orders.service";
 import { AssignmentService } from "./assignment.service";
+import { RiderRingService } from "./rider-ring.service";
 
 /** Statuses during which the shop is still working on the order. */
 /** Orders the shop still sees: from the offer until the rider collects it. */
@@ -22,6 +22,7 @@ export class DealerService {
     private readonly assignment: AssignmentService,
     private readonly push: PushService,
     private readonly offers: OffersService,
+    private readonly ring: RiderRingService,
   ) {}
 
   /** The caller's dealer row, or 403. */
@@ -248,7 +249,7 @@ export class DealerService {
         .update({ final_amount: amount, app_charge: appCharge, app_charge_basis: appChargeBasis(rule) || null })
         .eq("id", input.orderId);
       await this.orders.transition({ orderId: input.orderId, to: "PACKED", actorId: profileId, note: "grocery: ready for a rider" });
-      void this.ringRiders(input.orderId, dealer.id, amount);
+      void this.ring.ring(input.orderId);
     }
     return { orderId: input.orderId, readyBy, scheduled };
   }
@@ -380,50 +381,8 @@ export class DealerService {
     const finalAmount = itemsTotal - discount + savedFee(order.delivery_fee, itemsTotal);
     await db.from("orders").update({ final_amount: finalAmount }).eq("id", orderId);
     const result = await this.orders.transition({ orderId, to: "PACKED", actorId: profileId });
-    void this.ringRiders(orderId, dealer.id, finalAmount);
+    void this.ring.ring(orderId);
     return { ...result, finalAmount };
-  }
-
-  /**
-   * A packed order is broadcast: ring every online rider near the shop who
-   * still has room (same rules as the rider's offer list). Never blocks Packed.
-   */
-  private async ringRiders(orderId: string, dealerId: string, amount: number) {
-    try {
-      const db = this.supabase.admin;
-      const [{ data: shop }, { data: o }, { data: riders }] = await Promise.all([
-        db.from("dealers").select("shop_name, lat, lng").eq("id", dealerId).single(),
-        db.from("orders").select("display_id, payment_mode").eq("id", orderId).single(),
-        db.from("delivery_partners").select("id, profile_id, rider_locations(lat, lng)").eq("is_online", true).eq("is_active", true),
-      ]);
-      if (!riders?.length) return;
-      const { data: busy } = await db
-        .from("orders")
-        .select("rider_id")
-        .in("rider_id", riders.map((r) => r.id))
-        .in("status", ["RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY", "DELIVERY_FAILED"]);
-      const load = new Map<string, number>();
-      for (const b of busy ?? []) load.set(b.rider_id as string, (load.get(b.rider_id as string) ?? 0) + 1);
-
-      const near = riders.filter((r) => {
-        if ((load.get(r.id) ?? 0) >= RIDER_MAX_ACTIVE_ORDERS) return false;
-        const loc = (Array.isArray(r.rider_locations) ? r.rider_locations[0] : r.rider_locations) as { lat: number; lng: number } | null;
-        if (!loc || shop?.lat == null || shop?.lng == null) return true; // no fix yet: let them see it
-        return haversineKm(loc, { lat: shop.lat, lng: shop.lng }) <= RIDER_OFFER_RADIUS_KM;
-      });
-      await this.push.toProfiles(
-        near.map((r) => r.profile_id),
-        {
-          title: `New delivery · ${shop?.shop_name ?? "Thanjoz Mart"}`,
-          body: o?.payment_mode === "prepaid_upi" ? `${o?.display_id} · paid online` : `${o?.display_id} · collect ₹${amount}`,
-          ta: { title: `புதிய டெலிவரி · ${shop?.shop_name ?? "Thanjoz Mart"}`, body: o?.payment_mode === "prepaid_upi" ? `${o?.display_id} · ஆன்லைனில் செலுத்தப்பட்டது` : `${o?.display_id} · ₹${amount} வசூலிக்கவும்` },
-          data: { kind: "offer", orderId },
-          channelId: "orders",
-        },
-      );
-    } catch (e) {
-      console.warn("[push] ringRiders", (e as Error).message);
-    }
   }
 
   /** Open/close the shop now, or close it until a date. */

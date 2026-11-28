@@ -43,7 +43,7 @@ type Detail = {
   timeline: { status: string; note: string | null; at: string; by: string | null }[];
   offers: { shop: string; offeredAt: string; respondedAt: string | null; outcome: string; reason: string | null }[];
   photos: { kind: string; at: string; url: string | null }[];
-  can: { cancel: boolean; reassignShop: boolean; releaseRider: boolean };
+  can: { cancel: boolean; reassignShop: boolean; releaseRider: boolean; assignRider?: boolean };
 };
 
 const FILTERS = [
@@ -219,6 +219,8 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             </div>
           </div>
 
+          {o.can.assignRider && <AssignRider orderId={o.id} onDone={done} />}
+
           {o.can.reassignShop && (
             <div className="mt-3 rounded-xl border border-line bg-surface p-3">
               <div className="text-[12px] font-bold">Move to another shop</div>
@@ -379,6 +381,66 @@ function BillRow({ label, value, strong }: { label: string; value: string; stron
     <div className={`flex justify-between gap-3 py-0.5 ${strong ? "mt-1 border-t border-line pt-1.5 font-extrabold" : ""}`}>
       <span className={strong ? "" : "text-muted"}>{label}</span>
       <span className="tabular-nums">{value}</span>
+    </div>
+  );
+}
+
+type RiderOption = { id: string; name: string; phone: string | null; vehicle: string | null; zone: string | null; inArea: boolean; online: boolean; load: number; full: boolean; km: number | null; seenAt: string | null; skipped: boolean };
+
+/**
+ * A packed order nobody took: ring the riders again, or give it to one rider.
+ * Riders of the order's area come first, then online ones, then the nearest.
+ */
+function AssignRider({ orderId, onDone }: { orderId: string; onDone: () => void }) {
+  const q = useQuery<{ rings: number; rungAt: string | null; riders: RiderOption[] }>({ queryKey: ["admin", "order-riders", orderId], queryFn: () => api(`/admin/orders/${orderId}/riders`), refetchInterval: 20_000 });
+  const assign = useMutation({ mutationFn: (riderId: string) => api(`/admin/orders/${orderId}/assign-rider`, { method: "POST", body: { riderId } }), onSuccess: onDone });
+  const ring = useMutation({ mutationFn: () => api(`/admin/orders/${orderId}/ring-riders`, { method: "POST" }), onSuccess: () => void q.refetch() });
+  const d = q.data;
+  const pick = (r: RiderOption) => {
+    const warn = [!r.online && `${r.name} is offline`, r.full && `${r.name} already has ${r.load} orders`, r.skipped && `${r.name} skipped this order`].filter(Boolean).join(", ");
+    if (warn && !confirm(`${warn}. Give the order to ${r.name} anyway?`)) return;
+    assign.mutate(r.id);
+  };
+  return (
+    <div className="mt-3 rounded-xl border-2 border-primary/40 bg-primary/5 p-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div className="text-[13px] font-extrabold">No rider yet: assign one</div>
+          <div className="text-[11.5px] text-muted">
+            {d ? (d.rings ? `Riders rung ${d.rings} time${d.rings === 1 ? "" : "s"}${d.rungAt ? `, last ${clock(d.rungAt)}` : ""}. It rings again every 5 minutes.` : "Riders have not been rung yet.") : "Loading riders…"}
+          </div>
+        </div>
+        <Btn busy={ring.isPending} onClick={() => ring.mutate()}>
+          Ring riders again now
+        </Btn>
+      </div>
+      <ErrorBox error={q.error ?? assign.error ?? ring.error} />
+      {ring.isSuccess && <div className="mt-1 text-[11.5px] font-bold text-ok">Rung again. Riders who skipped it can see it again.</div>}
+      <div className="mt-2 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
+        {(d?.riders ?? []).map((r) => (
+          <div key={r.id} className="flex flex-wrap items-center gap-2 px-3 py-2 text-[12.5px]">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${r.online ? "bg-ok" : "bg-line"}`} title={r.online ? "Online" : "Offline"} />
+            <div className="min-w-0 flex-1">
+              <div className="font-bold">
+                {r.name}
+                {r.phone && <span className="ml-1.5 font-semibold text-muted">+{r.phone}</span>}
+              </div>
+              <div className="mt-0.5 flex flex-wrap gap-1">
+                {r.inArea && <Chip tone="ok">This area</Chip>}
+                {!r.inArea && r.zone && <Chip>{r.zone}</Chip>}
+                <Chip tone={r.online ? "ok" : "mute"}>{r.online ? "Online" : "Offline"}</Chip>
+                <Chip tone={r.full ? "bad" : r.load ? "warn" : "mute"}>{r.load ? `${r.load} order${r.load === 1 ? "" : "s"} now` : "Free"}</Chip>
+                {r.km != null && <Chip>{r.km} km from shop</Chip>}
+                {r.skipped && <Chip tone="bad">Skipped it</Chip>}
+              </div>
+            </div>
+            <Btn kind="primary" busy={assign.isPending && assign.variables === r.id} disabled={assign.isPending} onClick={() => pick(r)}>
+              Assign
+            </Btn>
+          </div>
+        ))}
+        {d && !d.riders.length && <Empty>No active riders. Add one on the Riders page.</Empty>}
+      </div>
     </div>
   );
 }

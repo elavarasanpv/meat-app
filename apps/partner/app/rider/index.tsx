@@ -5,7 +5,7 @@ import { Header } from "@/components/Header";
 import { Icon, type IconName } from "@/components/Icon";
 import { StopCard } from "@/components/StopCard";
 import { usePullRefreshKeys } from "@/hooks/usePullRefresh";
-import { amountDue, useRiderMe, useRiderSummary, useSetOnline, useTasks } from "@/hooks/useRider";
+import { amountDue, useAcceptOffer, useRiderMe, useRiderSummary, useSetOnline, useSkippedOffers, useTasks, useUnskipOffer } from "@/hooks/useRider";
 import { navigateTo } from "@/lib/maps";
 import { useT, type TKey } from "@/i18n";
 import { Btn, Txt, useC } from "@/ui";
@@ -25,6 +25,9 @@ export default function RiderHome() {
   const summary = useRiderSummary(me.data?.id);
   const tasks = useTasks(me.data?.id);
   const setOnline = useSetOnline();
+  const skipped = useSkippedOffers(me.data?.isOnline);
+  const accept = useAcceptOffer();
+  const unskip = useUnskipOffer();
   const [online, setOn] = useState(me.data?.isOnline ?? false);
   useEffect(() => {
     if (me.data) setOn(me.data.isOnline);
@@ -118,6 +121,35 @@ export default function RiderHome() {
             <Txt muted style={{ textAlign: "center" }}>{t("noTask")}</Txt>
           </View>
         )}
+
+        {(skipped.data ?? []).length ? (
+          <View style={{ gap: 10, marginTop: 4 }}>
+            <View>
+              <Txt bold size={17}>{t("skippedTitle")}</Txt>
+              <Txt size={12} muted>{t("skippedHint")}</Txt>
+            </View>
+            {(skipped.data ?? []).map((o) => (
+              <View key={o.id} style={{ borderRadius: 18, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface, padding: 14, gap: 10 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                  <View style={{ width: 36, height: 36, borderRadius: 12, backgroundColor: c.surface2, alignItems: "center", justifyContent: "center" }}>
+                    <Icon name="shop" color={c.muted} size={20} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Txt bold size={15}>{o.dealers?.shop_name ?? ""}</Txt>
+                    <Txt size={12} muted>
+                      {o.display_id}
+                      {o.distance_km != null ? ` · ${o.distance_km} km ${t("toShop")}` : ""} · {o.payment_mode === "prepaid_upi" ? t("paidOnline") : `${t("collect")} ₹${amountDue(o)}`}
+                    </Txt>
+                  </View>
+                </View>
+                <View style={{ flexDirection: "row", gap: 10 }}>
+                  <Btn label={t("undo")} icon="history" kind="soft" loading={unskip.isPending && unskip.variables === o.id} onPress={() => unskip.mutate(o.id)} style={{ flex: 1 }} />
+                  <Btn label={t("takeIt")} icon="check" kind="success" loading={accept.isPending && accept.variables === o.id} onPress={() => accept.mutate(o.id)} style={{ flex: 1.3 }} />
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : null}
       </ScrollView>
     </View>
   );

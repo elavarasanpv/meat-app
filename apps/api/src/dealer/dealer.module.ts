@@ -1,3 +1,4 @@
+import { RiderRingService } from "./rider-ring.service";
 import { Module } from "@nestjs/common";
 import { DealerController } from "./dealer.controller";
 import { DealerService } from "./dealer.service";
@@ -10,7 +11,7 @@ import { OffersModule } from "../offers/offers.module";
 @Module({
   imports: [OffersModule],
   controllers: [DealerController],
-  providers: [DealerService, AssignmentService, OrdersService, SupabaseService, PushService],
-  exports: [AssignmentService, PushService],
+  providers: [DealerService, AssignmentService, RiderRingService, OrdersService, SupabaseService, PushService],
+  exports: [AssignmentService, RiderRingService, PushService],
 })
 export class DealerModule {}

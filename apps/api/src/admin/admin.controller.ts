@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Query, UploadedFile, UseInterceptors } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
 import { adminHeadlineSchema, adminOfferSchema, ticketResolveSchema, ticketReplySchema, adminInviteSchema, adminProfileSchema, adminCancelSchema, adminCashVerifySchema, adminReassignShopSchema, adminRiderSchema, adminShopSchema, adminBroadcastSchema, adminSellPriceSchema, adminShopPriceSchema, adminMarginSchema, adminMarketPriceSchema, adminMeatStockSchema, adminMeatProductSchema, adminExpenseSchema, deliveryRuleSchema, deliveryFirstFreeSchema, deliveryTestSchema, appChargeDefaultSchema, appChargeShopSchema } from "@thanjozmart/shared";
-import type { ZodTypeAny, z } from "zod";
+import { z, type ZodTypeAny } from "zod";
 import { AdminOpsService } from "./admin-ops.service";
 import { AdminAccountService } from "./admin-account.service";
 import { DeliverySettingsService } from "./delivery-settings.service";
@@ -75,6 +75,25 @@ export class AdminController {
   async reassign(@Headers("authorization") auth: string | undefined, @Param("id") id: string, @Body() body: unknown) {
     const a = await this.guard(auth);
     return this.ops.reassignShop(a, id, parse(adminReassignShopSchema, body ?? {}).dealerId);
+  }
+
+  @Get("orders/:id/riders")
+  async riderOptions(@Headers("authorization") auth: string | undefined, @Param("id", new ParseUUIDPipe()) id: string) {
+    await this.guard(auth);
+    return this.ops.riderOptions(id);
+  }
+
+  @Post("orders/:id/ring-riders")
+  async ringRiders(@Headers("authorization") auth: string | undefined, @Param("id", new ParseUUIDPipe()) id: string) {
+    const a = await this.guard(auth);
+    return this.ops.ringRiders(a, id);
+  }
+
+  @Post("orders/:id/assign-rider")
+  async assignRider(@Headers("authorization") auth: string | undefined, @Param("id", new ParseUUIDPipe()) id: string, @Body() body: unknown) {
+    const a = await this.guard(auth);
+    const { riderId } = parse(z.object({ riderId: z.string().uuid() }), body);
+    return this.ops.assignRider(a, id, riderId);
   }
 
   @Post("orders/:id/release-rider")

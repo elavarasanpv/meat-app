@@ -4,9 +4,11 @@ import { SupabaseService } from "../supabase.service";
 import { withProductShapes } from "../orders/item-shape";
 import { OrdersService } from "../orders/orders.service";
 import { AssignmentService } from "../dealer/assignment.service";
+import { RiderRingService } from "../dealer/rider-ring.service";
 import { AdminService } from "./admin.service";
 import { PushService } from "../push/push.service";
 import type { AdminUser } from "./admin.guard";
+import { RIDER_MAX_ACTIVE_ORDERS, haversineKm } from "@thanjozmart/shared";
 
 /** A delivery taking longer than this from pickup to handover counts as late. */
 const RIDER_LATE_MIN = 45;
@@ -33,6 +35,7 @@ export class AdminOpsService {
     private readonly assignment: AssignmentService,
     private readonly audit: AdminService,
     private readonly push: PushService,
+    private readonly ring: RiderRingService,
   ) {}
 
   // ───────────────────────── pricing ─────────────────────────
@@ -426,6 +429,7 @@ export class AdminOpsService {
         cancel: ["PLACED", "DEALER_ASSIGNED", "ACCEPTED", "PACKING", "PACKED"].includes(o.status),
         reassignShop: ["PLACED", "DEALER_ASSIGNED"].includes(o.status),
         releaseRider: o.status === "RIDER_ASSIGNED",
+        assignRider: o.status === "PACKED" && !o.rider_id,
       },
     };
   }
@@ -478,6 +482,84 @@ export class AdminOpsService {
     await this.orders.transition({ orderId: id, to: "PACKED", actorId: admin.id, note: "Rider released by admin" });
     await this.audit.log(admin.id, "order.release_rider", id, { rider: o.rider_id });
     return { released: true };
+  }
+
+  /**
+   * Riders the admin can give a packed order to: riders of the order's area
+   * first, then online ones, then nearest to the shop. Shows who is busy and
+   * who skipped it.
+   */
+  async riderOptions(orderId: string) {
+    const db = this.db;
+    const { data: o } = await db.from("orders").select("id, status, rider_id, rider_rung_at, rider_rings, dealers(lat, lng), addresses(pincode)").eq("id", orderId).maybeSingle();
+    if (!o) throw new NotFoundException("Order not found");
+    const pin = (o.addresses as unknown as { pincode: string } | null)?.pincode ?? null;
+    const shop = o.dealers as unknown as { lat: number | null; lng: number | null } | null;
+    const [{ data: riders }, { data: zone }, { data: busy }, { data: skips }] = await Promise.all([
+      db.from("delivery_partners").select("id, vehicle, zone_id, is_online, profiles(full_name, phone), rider_locations(lat, lng, updated_at), zones(name)").eq("is_active", true),
+      pin ? db.from("zone_pincodes").select("zone_id").eq("pincode", pin).maybeSingle() : Promise.resolve({ data: null }),
+      db.from("orders").select("rider_id").not("rider_id", "is", null).in("status", ["RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY", "DELIVERY_FAILED"]),
+      db.from("rider_offers").select("rider_id, created_at").eq("order_id", orderId).eq("outcome", "rejected"),
+    ]);
+    const load = new Map<string, number>();
+    for (const b of busy ?? []) load.set(b.rider_id as string, (load.get(b.rider_id as string) ?? 0) + 1);
+    const skipped = new Map((skips ?? []).map((s) => [s.rider_id as string, s.created_at as string]));
+    const zoneId = (zone as { zone_id: string } | null)?.zone_id ?? null;
+    const list = (riders ?? []).map((r) => {
+      const p = r.profiles as unknown as { full_name: string | null; phone: string | null } | null;
+      const loc = (Array.isArray(r.rider_locations) ? r.rider_locations[0] : r.rider_locations) as { lat: number; lng: number; updated_at: string } | null;
+      const km = loc && shop?.lat != null && shop?.lng != null ? Math.round(haversineKm(loc, { lat: shop.lat, lng: shop.lng }) * 10) / 10 : null;
+      return {
+        id: r.id as string,
+        name: p?.full_name ?? "Rider",
+        phone: p?.phone ?? null,
+        vehicle: r.vehicle as string | null,
+        zone: (r.zones as unknown as { name: string } | null)?.name ?? null,
+        inArea: !!zoneId && r.zone_id === zoneId,
+        online: !!r.is_online,
+        load: load.get(r.id as string) ?? 0,
+        full: (load.get(r.id as string) ?? 0) >= RIDER_MAX_ACTIVE_ORDERS,
+        km,
+        seenAt: loc?.updated_at ?? null,
+        skipped: skipped.has(r.id as string),
+      };
+    });
+    list.sort((a, b) => Number(b.inArea) - Number(a.inArea) || Number(b.online) - Number(a.online) || Number(a.full) - Number(b.full) || (a.km ?? 999) - (b.km ?? 999));
+    return { rings: o.rider_rings ?? 0, rungAt: o.rider_rung_at, riders: list };
+  }
+
+  /** Ring nearby riders again now; riders who skipped it see it again. */
+  async ringRiders(admin: AdminUser, orderId: string) {
+    const { data: o } = await this.db.from("orders").select("status, rider_id").eq("id", orderId).maybeSingle();
+    if (!o) throw new NotFoundException("Order not found");
+    if (o.status !== "PACKED" || o.rider_id) throw new BadRequestException("Only a packed order with no rider can be rung again");
+    await this.ring.ring(orderId);
+    await this.audit.log(admin.id, "order.ring_riders", orderId, {});
+    return { rung: true };
+  }
+
+  /** The admin gives a packed order to one rider; the rider gets a push. */
+  async assignRider(admin: AdminUser, orderId: string, riderId: string) {
+    const db = this.db;
+    const { data: o } = await db.from("orders").select("status, rider_id, display_id, payment_mode, est_amount, final_amount, dealers(shop_name)").eq("id", orderId).maybeSingle();
+    if (!o) throw new NotFoundException("Order not found");
+    if (o.status !== "PACKED" || o.rider_id) throw new BadRequestException("Only a packed order with no rider can be assigned");
+    const { data: r } = await db.from("delivery_partners").select("id, profile_id, is_active").eq("id", riderId).maybeSingle();
+    if (!r?.is_active) throw new BadRequestException("This rider is not active");
+    await this.orders.transition({ orderId, to: "RIDER_ASSIGNED", actorId: admin.id, note: "Rider assigned by admin", riderId });
+    await db.from("rider_offers").upsert({ order_id: orderId, rider_id: riderId, outcome: "won", created_at: new Date().toISOString() }, { onConflict: "order_id,rider_id" });
+    await this.audit.log(admin.id, "order.assign_rider", orderId, { rider: riderId });
+    const shop = (o.dealers as unknown as { shop_name: string } | null)?.shop_name ?? "the shop";
+    const amount = Math.round(Number(o.final_amount ?? o.est_amount));
+    const money = o.payment_mode === "prepaid_upi" ? { en: "paid online", ta: "ஆன்லைனில் செலுத்தப்பட்டது" } : { en: `collect ₹${amount}`, ta: `₹${amount} வசூலிக்கவும்` };
+    void this.push.toProfiles([r.profile_id as string], {
+      title: `Delivery given to you · ${shop}`,
+      body: `${o.display_id} · ${money.en}. Go to the shop to pick it up.`,
+      ta: { title: `உங்களுக்கு டெலிவரி ஒதுக்கப்பட்டது · ${shop}`, body: `${o.display_id} · ${money.ta}. கடைக்குச் சென்று எடுத்துக்கொள்ளுங்கள்.` },
+      data: { kind: "assigned", orderId },
+      channelId: "orders",
+    });
+    return { assigned: true };
   }
 
   // ───────────────────────────── catalogue & area ─────────────────────────────
