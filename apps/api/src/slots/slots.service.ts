@@ -21,7 +21,7 @@ export class SlotsService {
 
   private async windows(fresh = false): Promise<Window[]> {
     if (!fresh && this.cache && Date.now() - this.cache.at < 30_000) return this.cache.rows;
-    const { data, error } = await this.db.from("slot_windows").select("id, start_hour, end_hour, is_active, meat_limit, grocery_limit").order("start_hour");
+    const { data, error } = await this.db.from("slot_windows").select("id, start_hour, end_hour, is_active, meat_limit, grocery_limit").order("start_hour").order("end_hour");
     if (error) throw new BadRequestException(error.message);
     this.cache = { at: Date.now(), rows: (data ?? []) as Window[] };
     return this.cache.rows;

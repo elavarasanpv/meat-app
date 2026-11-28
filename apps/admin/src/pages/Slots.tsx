@@ -31,7 +31,13 @@ export function SlotsPage() {
   };
   const [adding, setAdding] = useState<Draft | null>(null);
   const add = useMutation({ mutationFn: (d: Draft) => api<Slot[]>("/admin/slots", { method: "POST", body: body(d) }), onSuccess: (rows) => (set(rows), setAdding(null)) });
-  const rows = q.data ?? [];
+  // Always by time of day: earliest slot first.
+  const rows = [...(q.data ?? [])].sort((a, b) => a.startHour - b.startHour || a.endHour - b.endHour);
+  const newForm = adding && (
+    <SlotRow key="new" draft={adding} onDraft={setAdding} title="New slot" busy={add.isPending} error={add.error} onSave={() => add.mutate(adding)} onCancel={() => setAdding(null)} />
+  );
+  // The new slot's form sits where it will land in the list.
+  const newAt = adding ? rows.findIndex((s) => s.startHour > adding.startHour || (s.startHour === adding.startHour && s.endHour > adding.endHour)) : -1;
   const nextFree = () => {
     const last = rows.reduce((m, s) => Math.max(m, s.endHour), 6);
     return Math.min(last, 23);
@@ -50,20 +56,13 @@ export function SlotsPage() {
       />
       <div className="space-y-3 px-4 pt-4 md:px-6">
         <ErrorBox error={q.error} />
-        {adding && (
-          <SlotRow
-            draft={adding}
-            onDraft={setAdding}
-            title="New slot"
-            busy={add.isPending}
-            error={add.error}
-            onSave={() => add.mutate(adding)}
-            onCancel={() => setAdding(null)}
-          />
-        )}
-        {rows.map((s) => (
-          <ExistingSlot key={s.id} s={s} onRows={set} />
+        {rows.map((s, i) => (
+          <div key={s.id} className="space-y-3">
+            {i === newAt && newForm}
+            <ExistingSlot s={s} onRows={set} />
+          </div>
         ))}
+        {adding && newAt === -1 && newForm}
         {!q.isLoading && !rows.length && !adding && <Empty>No slots. Customers can't place orders until you add one.</Empty>}
 
         <section className="card p-4">
