@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { PageHeader } from "../shell/Shell";
-import { Btn, Chip, Empty, ErrorBox, inputCls } from "../ui/kit";
+import { Btn, Chip, Empty, ErrorBox, Modal, inputCls } from "../ui/kit";
 import { ask } from "../ui/confirm";
 import { IconPlus, IconX } from "../ui/icons";
 
@@ -31,14 +31,25 @@ export function SlotsPage() {
     void qc.invalidateQueries({ queryKey: ["admin", "slots", "offered"] });
   };
   const [adding, setAdding] = useState<Draft | null>(null);
-  const add = useMutation({ mutationFn: (d: Draft) => api<Slot[]>("/admin/slots", { method: "POST", body: body(d) }), onSuccess: (rows) => (set(rows), setAdding(null)) });
+  // The slot just added: scrolled to and lit for a moment, so the admin sees where it landed.
+  const [fresh, setFresh] = useState<string | null>(null);
+  const add = useMutation({
+    mutationFn: (d: Draft) => api<Slot[]>("/admin/slots", { method: "POST", body: body(d) }),
+    onSuccess: (rows) => {
+      const had = new Set((q.data ?? []).map((s) => s.id));
+      set(rows);
+      setAdding(null);
+      setFresh(rows.find((s) => !had.has(s.id))?.id ?? null);
+    },
+  });
+  useEffect(() => {
+    if (!fresh) return;
+    document.getElementById(`slot-${fresh}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const t = setTimeout(() => setFresh(null), 3000);
+    return () => clearTimeout(t);
+  }, [fresh]);
   // Always by time of day: earliest slot first.
   const rows = [...(q.data ?? [])].sort((a, b) => a.startHour - b.startHour || a.endHour - b.endHour);
-  const newForm = adding && (
-    <SlotRow key="new" draft={adding} onDraft={setAdding} title="New slot" busy={add.isPending} error={add.error} onSave={() => add.mutate(adding)} onCancel={() => setAdding(null)} />
-  );
-  // The new slot's form sits where it will land in the list.
-  const newAt = adding ? rows.findIndex((s) => s.startHour > adding.startHour || (s.startHour === adding.startHour && s.endHour > adding.endHour)) : -1;
   const nextFree = () => {
     const last = rows.reduce((m, s) => Math.max(m, s.endHour), 6);
     return Math.min(last, 23);
@@ -57,13 +68,11 @@ export function SlotsPage() {
       />
       <div className="space-y-3 px-4 pt-4 md:px-6">
         <ErrorBox error={q.error} />
-        {rows.map((s, i) => (
-          <div key={s.id} className="space-y-3">
-            {i === newAt && newForm}
+        {rows.map((s) => (
+          <div key={s.id} id={`slot-${s.id}`} className={`rounded-2xl transition-shadow duration-500 ${fresh === s.id ? "ring-2 ring-primary" : ""}`}>
             <ExistingSlot s={s} onRows={set} />
           </div>
         ))}
-        {adding && newAt === -1 && newForm}
         {!q.isLoading && !rows.length && !adding && <Empty>No slots. Customers can't place orders until you add one.</Empty>}
 
         <section className="card p-4">
@@ -82,6 +91,11 @@ export function SlotsPage() {
           })}
         </section>
       </div>
+      {adding && (
+        <Modal title="New delivery slot" sub="It takes its place in the list by time of day." onClose={() => !add.isPending && (setAdding(null), add.reset())} pad>
+          <SlotRow bare draft={adding} onDraft={setAdding} title={`${h12(adding.startHour)} – ${adding.endHour === 24 ? "12 AM" : h12(adding.endHour)}`} busy={add.isPending} error={add.error} onSave={() => add.mutate(adding)} onCancel={() => (setAdding(null), add.reset())} />
+        </Modal>
+      )}
     </div>
   );
 }
@@ -117,6 +131,7 @@ function SlotRow({
   onSave,
   onCancel,
   onDelete,
+  bare,
 }: {
   draft: Draft;
   onDraft: (d: Draft) => void;
@@ -127,11 +142,13 @@ function SlotRow({
   onSave?: () => void;
   onCancel?: () => void;
   onDelete?: () => void;
+  /** Inside a modal: no card around it. */
+  bare?: boolean;
 }) {
   const bad = d.endHour <= d.startHour;
   const use = (b: Booked | undefined, k: "meat" | "grocery", limit: string) => `${b?.[k] ?? 0}${limit === "" ? "" : ` / ${limit}`}`;
   return (
-    <section className={`card p-4 ${d.isActive ? "" : "opacity-70"}`}>
+    <section className={bare ? "" : `card p-4 ${d.isActive ? "" : "opacity-70"}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <div className="text-[16px] font-extrabold">{title}</div>
@@ -184,11 +201,11 @@ function SlotRow({
             </div>
           </div>
         )}
-        <div className="ml-auto flex items-center gap-2">
+        <div className={`ml-auto flex items-center gap-2 ${bare ? "w-full justify-end pt-2" : ""}`}>
           {onCancel && <Btn onClick={onCancel} disabled={busy}>Cancel</Btn>}
           {onSave && (
             <Btn kind="primary" onClick={onSave} busy={busy} disabled={bad}>
-              Save
+              {bare ? "Add slot" : "Save"}
             </Btn>
           )}
         </div>
