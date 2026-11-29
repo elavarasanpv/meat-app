@@ -5,6 +5,7 @@ import { withProductShapes } from "../orders/item-shape";
 import { OrdersService } from "../orders/orders.service";
 import { AssignmentService } from "../dealer/assignment.service";
 import { RiderRingService } from "../dealer/rider-ring.service";
+import { BatchService, slotLabel } from "../dealer/batch.service";
 import { AdminService } from "./admin.service";
 import { PushService } from "../push/push.service";
 import type { AdminUser } from "./admin.guard";
@@ -36,6 +37,7 @@ export class AdminOpsService {
     private readonly audit: AdminService,
     private readonly push: PushService,
     private readonly ring: RiderRingService,
+    private readonly batch: BatchService,
   ) {}
 
   // ───────────────────────── pricing ─────────────────────────
@@ -314,7 +316,7 @@ export class AdminOpsService {
     let query = this.db
       .from("orders")
       .select(
-        "id, display_id, status, payment_mode, est_amount, final_amount, created_at, ready_by, dealer_id, profiles!orders_customer_id_fkey(full_name, phone), dealers(shop_name), delivery_partners(profiles(full_name)), addresses(pincode)",
+        "id, display_id, status, is_quick, payment_mode, est_amount, final_amount, created_at, ready_by, dealer_id, profiles!orders_customer_id_fkey(full_name, phone), dealers(shop_name), delivery_partners(profiles(full_name)), addresses(pincode)",
       )
       .order("created_at", { ascending: false })
       .limit(100);
@@ -336,6 +338,7 @@ export class AdminOpsService {
         readyBy: o.ready_by,
         late: !!o.ready_by && ["ACCEPTED", "PACKING"].includes(o.status) && new Date(o.ready_by).getTime() < now,
         noShop: !o.dealer_id && ["PLACED", "DEALER_ASSIGNED"].includes(o.status),
+        quick: !!o.is_quick,
         customer: c?.full_name ?? null,
         customerPhone: c?.phone ?? null,
         pincode: (o.addresses as unknown as { pincode: string } | null)?.pincode ?? null,
@@ -350,7 +353,7 @@ export class AdminOpsService {
     const { data: o, error } = await db
       .from("orders")
       .select(
-        "id, display_id, status, vertical_type, payment_mode, payment_status, est_amount, final_amount, delivery_fee, app_charge, app_charge_basis, discount_amount, discount_shop_share, customer_coupon_id, cancel_reason, created_at, ready_by, dealer_id, rider_id, profiles!orders_customer_id_fkey(full_name, phone), addresses(address_text, landmark, pincode, lat, lng, receiver_name, receiver_phone), dealers(id, shop_name, profiles(full_name, phone)), delivery_partners(id, vehicle, profiles(full_name, phone)), order_items(id, requested_kg, actual_kg, cut, size, unavailable, unit_price_per_kg, shop_unit_price, is_free, was_price, products(name, unit), master_products(name, unit))",
+        "id, display_id, status, vertical_type, is_quick, quick_fee, batch_id, payment_mode, payment_status, est_amount, final_amount, delivery_fee, app_charge, app_charge_basis, discount_amount, discount_shop_share, customer_coupon_id, cancel_reason, created_at, ready_by, dealer_id, rider_id, profiles!orders_customer_id_fkey(full_name, phone), addresses(address_text, landmark, pincode, lat, lng, receiver_name, receiver_phone), dealers(id, shop_name, profiles(full_name, phone)), delivery_partners(id, vehicle, profiles(full_name, phone)), order_items(id, requested_kg, actual_kg, cut, size, unavailable, unit_price_per_kg, shop_unit_price, is_free, was_price, products(name, unit), master_products(name, unit))",
       )
       .eq("id", id)
       .maybeSingle();
@@ -390,6 +393,7 @@ export class AdminOpsService {
       bill: {
         items: itemsTotal,
         delivery: o.delivery_fee == null ? null : Number(o.delivery_fee),
+        quickFee: o.is_quick ? Number(o.quick_fee ?? 0) : 0,
         total: Number(o.final_amount ?? o.est_amount),
         shopItems,
         appCharge,
@@ -404,6 +408,8 @@ export class AdminOpsService {
       cancelReason: o.cancel_reason,
       createdAt: o.created_at,
       readyBy: o.ready_by,
+      quick: !!o.is_quick,
+      trip: await this.tripOf(o.batch_id as string | null),
       customer: { name: cust?.full_name ?? null, phone: cust?.phone ?? null },
       address: o.addresses,
       shop: shop ? { id: shop.id, name: shop.shop_name, owner: shop.profiles?.full_name ?? null, phone: shop.profiles?.phone ?? null } : null,
@@ -431,6 +437,29 @@ export class AdminOpsService {
         releaseRider: o.status === "RIDER_ASSIGNED",
         assignRider: o.status === "PACKED" && !o.rider_id,
       },
+    };
+  }
+
+  /** The slot trip an order rides in: its slot, the orders in it and where it stands with riders. */
+  private async tripOf(batchId: string | null) {
+    if (!batchId) return null;
+    const db = this.db;
+    const [{ data: b }, { data: rows }] = await Promise.all([
+      db.from("delivery_batches").select("id, status, slot_start, slot_end, rung_at, rings, delivery_partners(profiles(full_name))").eq("id", batchId).maybeSingle(),
+      db.from("orders").select("id, display_id, status, rider_id").eq("batch_id", batchId).neq("status", "CANCELLED").order("created_at"),
+    ]);
+    const orders = rows ?? [];
+    if (!b || !orders.length) return null;
+    return {
+      status: b.status as string,
+      slot: slotLabel(b.slot_start as string, b.slot_end as string),
+      callAt: (await this.batch.releaseAt(b.slot_start as string)).toISOString(),
+      rungAt: b.rung_at as string | null,
+      rings: Number(b.rings ?? 0),
+      rider: orders.some((x) => x.rider_id) ? (b.delivery_partners as unknown as { profiles: Name } | null)?.profiles?.full_name ?? null : null,
+      packed: orders.filter((x) => !["ACCEPTED", "PACKING"].includes(x.status as string)).length,
+      waiting: orders.filter((x) => x.status === "PACKED" && !x.rider_id).length,
+      orders: orders.map((x) => ({ id: x.id as string, displayId: x.display_id as string, status: x.status as string })),
     };
   }
 
@@ -473,15 +502,30 @@ export class AdminOpsService {
   }
 
   /** Take the order off a rider who has not picked it up; it goes back on offer. */
+  /**
+   * Take an order off its rider before pickup. An order of a slot trip takes
+   * the whole trip off that rider, and the trip goes back to riders as one job.
+   */
   async releaseRider(admin: AdminUser, id: string) {
     const db = this.db;
-    const { data: o } = await db.from("orders").select("status, rider_id").eq("id", id).maybeSingle();
+    const { data: o } = await db.from("orders").select("status, rider_id, batch_id").eq("id", id).maybeSingle();
     if (!o) throw new NotFoundException("Order not found");
     if (o.status !== "RIDER_ASSIGNED") throw new BadRequestException("Only an order waiting for pickup can be released");
+    let ids = [id];
+    if (o.batch_id) {
+      const { data: rows } = await db.from("orders").select("id").eq("batch_id", o.batch_id).eq("rider_id", o.rider_id).eq("status", "RIDER_ASSIGNED").order("created_at");
+      ids = [...new Set([id, ...(rows ?? []).map((x) => x.id as string)])];
+    }
     // back to PACKED clears the rider in the same step (transition_order)
-    await this.orders.transition({ orderId: id, to: "PACKED", actorId: admin.id, note: "Rider released by admin" });
-    await this.audit.log(admin.id, "order.release_rider", id, { rider: o.rider_id });
-    return { released: true };
+    for (const x of ids) {
+      await this.orders.transition({ orderId: x, to: "PACKED", actorId: admin.id, note: ids.length > 1 ? "Slot trip released by admin" : "Rider released by admin" });
+      await this.audit.log(admin.id, "order.release_rider", x, { rider: o.rider_id, ...(ids.length > 1 ? { trip: o.batch_id } : {}) });
+    }
+    if (o.batch_id) {
+      await db.from("delivery_batches").update({ status: "released", rider_id: null, updated_at: new Date().toISOString() }).eq("id", o.batch_id).eq("status", "taken");
+      void this.ring.ring(ids[0]);
+    }
+    return { released: ids.length };
   }
 
   /**
@@ -491,7 +535,7 @@ export class AdminOpsService {
    */
   async riderOptions(orderId: string) {
     const db = this.db;
-    const { data: o } = await db.from("orders").select("id, status, rider_id, rider_rung_at, rider_rings, dealers(lat, lng), addresses(pincode)").eq("id", orderId).maybeSingle();
+    const { data: o } = await db.from("orders").select("id, status, rider_id, batch_id, rider_rung_at, rider_rings, dealers(lat, lng), addresses(pincode)").eq("id", orderId).maybeSingle();
     if (!o) throw new NotFoundException("Order not found");
     const pin = (o.addresses as unknown as { pincode: string } | null)?.pincode ?? null;
     const shop = o.dealers as unknown as { lat: number | null; lng: number | null } | null;
@@ -505,6 +549,8 @@ export class AdminOpsService {
     for (const b of busy ?? []) load.set(b.rider_id as string, (load.get(b.rider_id as string) ?? 0) + 1);
     const skipped = new Map((skips ?? []).map((s) => [s.rider_id as string, s.created_at as string]));
     const zoneId = (zone as { zone_id: string } | null)?.zone_id ?? null;
+    // A slot trip of several orders is a trip of its own: any order in hand is too many.
+    const trip = ((await this.tripOf(o.batch_id as string | null))?.waiting ?? 0) > 1;
     const list = (riders ?? []).map((r) => {
       const p = r.profiles as unknown as { full_name: string | null; phone: string | null } | null;
       const loc = (Array.isArray(r.rider_locations) ? r.rider_locations[0] : r.rider_locations) as { lat: number; lng: number; updated_at: string } | null;
@@ -518,7 +564,7 @@ export class AdminOpsService {
         inArea: !!zoneId && r.zone_id === zoneId,
         online: !!r.is_online,
         load: load.get(r.id as string) ?? 0,
-        full: (load.get(r.id as string) ?? 0) >= RIDER_MAX_ACTIVE_ORDERS,
+        full: (load.get(r.id as string) ?? 0) >= (trip ? 1 : RIDER_MAX_ACTIVE_ORDERS),
         km,
         seenAt: loc?.updated_at ?? null,
         skipped: skipped.has(r.id as string),
@@ -530,36 +576,68 @@ export class AdminOpsService {
 
   /** Ring nearby riders again now; riders who skipped it see it again. */
   async ringRiders(admin: AdminUser, orderId: string) {
-    const { data: o } = await this.db.from("orders").select("status, rider_id").eq("id", orderId).maybeSingle();
+    const { data: o } = await this.db.from("orders").select("status, rider_id, batch_id").eq("id", orderId).maybeSingle();
     if (!o) throw new NotFoundException("Order not found");
     if (o.status !== "PACKED" || o.rider_id) throw new BadRequestException("Only a packed order with no rider can be rung again");
+    if ((await this.tripOf(o.batch_id as string | null))?.status === "open") throw new BadRequestException("This order waits for its slot trip. Riders are called when the slot is packed.");
     await this.ring.ring(orderId);
     await this.audit.log(admin.id, "order.ring_riders", orderId, {});
     return { rung: true };
   }
 
-  /** The admin gives a packed order to one rider; the rider gets a push. */
+  /**
+   * The admin gives a packed order to one rider; the rider gets a push. An
+   * order of a slot trip takes every packed order of the trip with it, so the
+   * trip is never split. Orders of the trip not packed yet go separately.
+   */
   async assignRider(admin: AdminUser, orderId: string, riderId: string) {
     const db = this.db;
-    const { data: o } = await db.from("orders").select("status, rider_id, display_id, payment_mode, est_amount, final_amount, dealers(shop_name)").eq("id", orderId).maybeSingle();
+    const { data: o } = await db.from("orders").select("status, rider_id, display_id, batch_id, dealers(shop_name)").eq("id", orderId).maybeSingle();
     if (!o) throw new NotFoundException("Order not found");
     if (o.status !== "PACKED" || o.rider_id) throw new BadRequestException("Only a packed order with no rider can be assigned");
     const { data: r } = await db.from("delivery_partners").select("id, profile_id, is_active").eq("id", riderId).maybeSingle();
     if (!r?.is_active) throw new BadRequestException("This rider is not active");
-    await this.orders.transition({ orderId, to: "RIDER_ASSIGNED", actorId: admin.id, note: "Rider assigned by admin", riderId });
-    await db.from("rider_offers").upsert({ order_id: orderId, rider_id: riderId, outcome: "won", created_at: new Date().toISOString() }, { onConflict: "order_id,rider_id" });
-    await this.audit.log(admin.id, "order.assign_rider", orderId, { rider: riderId });
+
+    let ids = [orderId];
+    const { data: b } = o.batch_id ? await db.from("delivery_batches").select("id, status").eq("id", o.batch_id).maybeSingle() : { data: null };
+    if (b && (b.status === "open" || b.status === "released")) {
+      const at = new Date().toISOString();
+      // whoever moves the trip first has it: a rider may accept it at the same moment
+      const { data: won } = await db.from("delivery_batches").update({ status: "taken", rider_id: riderId, updated_at: at }).eq("id", b.id).eq("status", b.status).select("id");
+      if (!won?.length) throw new ConflictException("This slot trip just changed. Open the order again.");
+      if (b.status === "open") await db.from("orders").update({ batch_id: null }).eq("batch_id", b.id).in("status", ["ACCEPTED", "PACKING"]);
+      const { data: rows } = await db.from("orders").select("id").eq("batch_id", b.id).eq("status", "PACKED").is("rider_id", null).order("created_at");
+      ids = [...new Set([orderId, ...(rows ?? []).map((x) => x.id as string)])];
+    }
+    const trip = ids.length > 1;
+    for (const id of ids) {
+      await this.orders.transition({ orderId: id, to: "RIDER_ASSIGNED", actorId: admin.id, note: trip ? "Slot trip assigned by admin" : "Rider assigned by admin", riderId });
+      await db.from("rider_offers").upsert({ order_id: id, rider_id: riderId, outcome: "won", created_at: new Date().toISOString() }, { onConflict: "order_id,rider_id" });
+      await this.audit.log(admin.id, "order.assign_rider", id, { rider: riderId, ...(trip ? { trip: b?.id } : {}) });
+    }
+    const { data: given } = await db.from("orders").select("payment_mode, est_amount, final_amount").in("id", ids);
     const shop = (o.dealers as unknown as { shop_name: string } | null)?.shop_name ?? "the shop";
-    const amount = Math.round(Number(o.final_amount ?? o.est_amount));
-    const money = o.payment_mode === "prepaid_upi" ? { en: "paid online", ta: "ஆன்லைனில் செலுத்தப்பட்டது" } : { en: `collect ₹${amount}`, ta: `₹${amount} வசூலிக்கவும்` };
-    void this.push.toProfiles([r.profile_id as string], {
-      title: `Delivery given to you · ${shop}`,
-      body: `${o.display_id} · ${money.en}. Go to the shop to pick it up.`,
-      ta: { title: `உங்களுக்கு டெலிவரி ஒதுக்கப்பட்டது · ${shop}`, body: `${o.display_id} · ${money.ta}. கடைக்குச் சென்று எடுத்துக்கொள்ளுங்கள்.` },
-      data: { kind: "assigned", orderId },
-      channelId: "orders",
-    });
-    return { assigned: true };
+    const amount = Math.round((given ?? []).filter((x) => x.payment_mode !== "prepaid_upi").reduce((sum, x) => sum + Number(x.final_amount ?? x.est_amount), 0));
+    const money = amount ? { en: `collect ₹${amount}${trip ? " in all" : ""}`, ta: `${trip ? "மொத்தம் " : ""}₹${amount} வசூலிக்கவும்` } : { en: "paid online", ta: "ஆன்லைனில் செலுத்தப்பட்டது" };
+    void this.push.toProfiles(
+      [r.profile_id as string],
+      trip
+        ? {
+            title: `${ids.length} deliveries given to you · ${shop}`,
+            body: `One slot trip · ${money.en}. Go to the shop to pick them up.`,
+            ta: { title: `${ids.length} டெலிவரிகள் உங்களுக்கு ஒதுக்கப்பட்டன · ${shop}`, body: `ஒரே பயணம் · ${money.ta}. கடைக்குச் சென்று எடுத்துக்கொள்ளுங்கள்.` },
+            data: { kind: "assigned", orderId },
+            channelId: "orders",
+          }
+        : {
+            title: `Delivery given to you · ${shop}`,
+            body: `${o.display_id} · ${money.en}. Go to the shop to pick it up.`,
+            ta: { title: `உங்களுக்கு டெலிவரி ஒதுக்கப்பட்டது · ${shop}`, body: `${o.display_id} · ${money.ta}. கடைக்குச் சென்று எடுத்துக்கொள்ளுங்கள்.` },
+            data: { kind: "assigned", orderId },
+            channelId: "orders",
+          },
+    );
+    return { assigned: ids.length };
   }
 
   // ───────────────────────────── catalogue & area ─────────────────────────────

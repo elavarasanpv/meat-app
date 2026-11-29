@@ -17,7 +17,7 @@ export function clock(iso: string) {
 }
 
 /** The slot with its day: "Tomorrow 7:00 am–9:00 am". The shop must see at a glance that an order is not for now. */
-function useSlotLabel() {
+export function useSlotLabel() {
   const t = useT();
   return (slot: { starts_at: string; ends_at: string }) => {
     const start = new Date(slot.starts_at);
@@ -105,7 +105,7 @@ function ItemRow({ it }: { it: DealerOrderItem }) {
 }
 
 /** Status pill: colour says what stage the order is in at a glance. */
-function StagePill({ status, waiting }: { status: DealerOrder["status"]; waiting?: boolean }) {
+function StagePill({ status, waiting, grocery }: { status: DealerOrder["status"]; waiting?: boolean; grocery?: boolean }) {
   const c = useC();
   const t = useT();
   if (waiting) {
@@ -118,7 +118,7 @@ function StagePill({ status, waiting }: { status: DealerOrder["status"]; waiting
   const map: Record<DealerOrder["status"], { key: TKey; bg: string; fg: string }> = {
     DEALER_ASSIGNED: { key: "newOrder", bg: c.tint, fg: c.primary },
     ACCEPTED: { key: "preparing", bg: c.infoBg, fg: c.info },
-    PACKING: { key: "cutting", bg: c.warningBg, fg: c.warning },
+    PACKING: { key: grocery ? "packingStage" : "cutting", bg: c.warningBg, fg: c.warning },
     PACKED: { key: "ready", bg: c.successBg, fg: c.success },
     RIDER_ASSIGNED: { key: "riderComing", bg: c.infoBg, fg: c.info },
   };
@@ -153,6 +153,8 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
   const slotStart = o.delivery_slots ? new Date(o.delivery_slots.starts_at).getTime() : null;
   const meat = o.vertical_type !== "grocery";
   const forLater = meat && slotStart != null && slotStart - now > SCHEDULED_AFTER_MIN * 60_000;
+  // A grocery slot order goes with the slot's other orders: accepted with one tap, no ready-in minutes.
+  const grocerySlot = !meat && !o.is_quick && slotStart != null;
   const remindAt = slotStart != null ? slotStart - PREP_LEAD_MIN * 60_000 : null;
   const waiting = o.status === "ACCEPTED" && meat && remindAt != null && now < remindAt && !!o.ready_by && new Date(o.ready_by).getTime() >= slotStart!;
 
@@ -174,8 +176,15 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
           <Txt bold size={17}>{o.display_id}</Txt>
           {o.delivery_slots && !meat ? <Txt size={13} muted>{slotLabel(o.delivery_slots)}</Txt> : null}
         </View>
-        {isNew && o.accept_deadline ? <Countdown deadline={o.accept_deadline} /> : <StagePill status={o.status} waiting={waiting} />}
+        {isNew && o.accept_deadline ? <Countdown deadline={o.accept_deadline} /> : <StagePill status={o.status} waiting={waiting} grocery={!meat} />}
       </View>
+
+      {o.is_quick ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: c.warningBg }}>
+          <Icon name="scooter" color={c.warning} size={16} />
+          <Txt bold size={12} color={c.warning} style={{ flexShrink: 1 }}>{t("quickBadge")}</Txt>
+        </View>
+      ) : null}
 
       {o.items_added_at ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: c.infoBg }}>
@@ -263,7 +272,7 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
                 kind="success"
                 big
                 onPress={() => {
-                  if (!forLater) return setMode("ready");
+                  if (!forLater && !grocerySlot) return setMode("ready");
                   tap();
                   accept.mutate({ orderId: o.id });
                 }}
@@ -287,7 +296,13 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
         </View>
       ) : null}
 
-      {o.status === "PACKING" ? (
+      {o.status === "PACKING" && !meat ? (
+        <View style={{ gap: 10 }}>
+          {o.delivery_slots && !o.is_quick ? <SlotBox slot={slotLabel(o.delivery_slots)} calm={false} note={t("slotPackGrocery")} /> : null}
+          {o.ready_by ? <ReadyBy readyBy={o.ready_by} /> : null}
+          <Btn label={t("markPacked")} icon="check" kind="success" big onPress={() => { tap(); packed.mutate(o.id); }} loading={packed.isPending} />
+        </View>
+      ) : o.status === "PACKING" ? (
         <View style={{ gap: 10 }}>
           {meat && o.delivery_slots ? <SlotBox slot={slotLabel(o.delivery_slots)} calm={false} note={t("slotPack")} /> : null}
           {o.ready_by ? <ReadyBy readyBy={o.ready_by} /> : null}
@@ -316,7 +331,7 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
       {o.status === "PACKED" ? (
         <View style={{ minHeight: 52, paddingHorizontal: 14, borderRadius: 26, backgroundColor: c.successBg, flexDirection: "row", gap: 10, alignItems: "center", justifyContent: "center" }}>
           <Icon name="scooter" color={c.success} size={30} />
-          <Txt bold size={15} color={c.success} style={{ flexShrink: 1 }}>{t(o.vertical_type === "grocery" ? "packGrocery" : "waitingRider")}</Txt>
+          <Txt bold size={15} color={c.success} style={{ flexShrink: 1 }}>{t(meat ? "waitingRider" : o.is_quick ? "packGrocery" : o.batch_id ? "slotPackedWait" : "waitingRider")}</Txt>
         </View>
       ) : null}
 

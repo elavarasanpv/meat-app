@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Query, UploadedFile, UseInterceptors } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
-import { adminHeadlineSchema, adminOfferSchema, ticketResolveSchema, ticketReplySchema, adminInviteSchema, adminProfileSchema, adminCancelSchema, adminCashVerifySchema, adminReassignShopSchema, adminRiderSchema, adminShopSchema, adminBroadcastSchema, adminSellPriceSchema, adminShopPriceSchema, adminMarginSchema, adminMarketPriceSchema, adminMeatStockSchema, adminMeatProductSchema, adminExpenseSchema, deliveryRuleSchema, deliveryFirstFreeSchema, deliveryTestSchema, appChargeDefaultSchema, appChargeShopSchema } from "@thanjozmart/shared";
+import { adminHeadlineSchema, adminOfferSchema, ticketResolveSchema, ticketReplySchema, adminInviteSchema, adminProfileSchema, adminCancelSchema, adminCashVerifySchema, adminReassignShopSchema, adminRiderSchema, adminShopSchema, adminBroadcastSchema, adminSellPriceSchema, adminShopPriceSchema, adminMarginSchema, adminMarketPriceSchema, adminMeatStockSchema, adminMeatProductSchema, adminExpenseSchema, deliveryRuleSchema, deliveryFirstFreeSchema, deliveryTestSchema, quickDeliverySchema, riderBatchSchema, appChargeDefaultSchema, appChargeShopSchema } from "@thanjozmart/shared";
 import { z, type ZodTypeAny } from "zod";
 import { AdminOpsService } from "./admin-ops.service";
 import { AdminAccountService } from "./admin-account.service";
@@ -525,6 +525,26 @@ export class AdminController {
     return r;
   }
 
+  /** PATCH /admin/delivery/quick — quick delivery for meat or grocery: on/off, charge, minutes. */
+  @Patch("delivery/quick")
+  async deliveryQuick(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
+    const a = await this.guard(auth);
+    const v = parse(quickDeliverySchema, body);
+    const r = await this.delivery.setQuick(v);
+    await this.admin.log(a.id, v.enabled ? "delivery.quick.on" : "delivery.quick.off", v.verticalType, { fee: v.fee, minutes: v.minutes });
+    return r;
+  }
+
+  /** PATCH /admin/delivery/batch — grocery orders of one shop and slot that one rider carries. */
+  @Patch("delivery/batch")
+  async deliveryBatch(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
+    const a = await this.guard(auth);
+    const v = parse(riderBatchSchema, body);
+    const r = await this.delivery.setBatchMax(v.max);
+    await this.admin.log(a.id, "delivery.batch_max", "grocery", { max: v.max });
+    return r;
+  }
+
   /** PATCH /admin/delivery/app-charge — what each shop of a kind gives the app per order (off the shop's amount). */
   @Patch("delivery/app-charge")
   async appChargeDefault(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
@@ -560,6 +580,9 @@ const slotSchema = z.object({
   isActive: z.boolean(),
   meatLimit: z.number().int().min(0).max(500).nullable(),
   groceryLimit: z.number().int().min(0).max(500).nullable(),
+  // grocery: minutes before the slot when the shop is reminded, and when the rider leaves
+  remindMin: z.number().int().min(0).max(240).optional(),
+  releaseMin: z.number().int().min(0).max(240).optional(),
 });
 
 function parse<S extends ZodTypeAny>(schema: S, body: unknown): z.infer<S> {

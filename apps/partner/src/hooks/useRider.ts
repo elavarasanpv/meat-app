@@ -32,6 +32,13 @@ export type RiderOrder = {
   /** Offers only: straight-line km from the rider to the shop and shop to the customer. */
   distance_km?: number | null;
   drop_km?: number | null;
+  /** meat or grocery. */
+  vertical_type?: "meat" | "grocery";
+  /** Quick delivery: the customer wants it now. */
+  is_quick?: boolean;
+  /** Offers only: one shop's orders for one slot, taken together with one accept. */
+  batch_id?: string | null;
+  batch_size?: number;
 };
 
 export type TripStop = {

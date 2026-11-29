@@ -19,12 +19,14 @@ type Row = {
   readyBy: string | null;
   late: boolean;
   noShop: boolean;
+  quick?: boolean;
   customer: string | null;
   customerPhone: string | null;
   pincode: string | null;
   shop: string | null;
   rider: string | null;
 };
+type Trip = { status: string; slot: string; callAt: string; rungAt: string | null; rings: number; rider: string | null; packed: number; waiting: number; orders: { id: string; displayId: string; status: string }[] };
 type Detail = {
   id: string;
   displayId: string;
@@ -32,7 +34,9 @@ type Detail = {
   payment: string;
   paymentStatus: string;
   amount: number;
-  bill: { items: number; delivery: number | null; total: number; shopItems: number | null; appCharge: number | null; appChargeBasis: string | null; shopGets: number | null; priceGap?: number | null; appEarns?: number | null; discount?: number; shopCoupon?: number };
+  quick?: boolean;
+  trip?: Trip | null;
+  bill: { items: number; delivery: number | null; quickFee?: number; total: number; shopItems: number | null; appCharge: number | null; appChargeBasis: string | null; shopGets: number | null; priceGap?: number | null; appEarns?: number | null; discount?: number; shopCoupon?: number };
   cancelReason: string | null;
   createdAt: string;
   readyBy: string | null;
@@ -108,6 +112,7 @@ export function Orders() {
               <span className="font-extrabold">
                 {o.displayId}
                 {o.noShop && <span className="ml-1.5 chip bg-primary text-white">No shop</span>}
+                {o.quick && <span className="ml-1.5 chip bg-warn-bg text-warn">Quick</span>}
               </span>
               <span className="truncate text-muted md:text-ink">
                 {o.customer ?? "Customer"} <span className="text-muted">· {o.pincode}</span>
@@ -156,13 +161,17 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
     <Drawer
       wide
       onClose={onClose}
-      title={o ? <span className="flex items-center gap-2">{o.displayId} <StatusChip status={o.status} /></span> : "Order"}
+      title={o ? <span className="flex items-center gap-2">{o.displayId} <StatusChip status={o.status} />{o.quick && <Chip tone="warn">Quick</Chip>}</span> : "Order"}
       sub={o ? `${when(o.createdAt)} · ${PAY[o.payment] ?? o.payment} · ${inr(o.amount)}` : undefined}
       footer={
         o && (o.can.cancel || o.can.releaseRider) ? (
           <>
             {o.can.releaseRider && (
-              <Btn busy={release.isPending} onClick={async () => (await ask({ title: "Take this order off the rider?", body: "It goes back on offer to nearby riders.", yes: "Release rider" })) && release.mutate()}>
+              <Btn busy={release.isPending} onClick={async () => (await ask(
+                    (o.trip?.orders.filter((x) => x.status === "RIDER_ASSIGNED").length ?? 0) > 1
+                      ? { title: `Take all ${o.trip!.orders.filter((x) => x.status === "RIDER_ASSIGNED").length} orders of this trip off the rider?`, body: "The whole slot trip goes back on offer to nearby riders as one job.", yes: "Release trip" }
+                      : { title: "Take this order off the rider?", body: "It goes back on offer to nearby riders.", yes: "Release rider" },
+                  )) && release.mutate()}>
                 Release rider
               </Btn>
             )}
@@ -220,7 +229,8 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             </div>
           </div>
 
-          {o.can.assignRider && <AssignRider orderId={o.id} onDone={done} />}
+          {o.trip && <TripBox trip={o.trip} orderId={o.id} />}
+          {o.can.assignRider && <AssignRider orderId={o.id} trip={o.trip ?? null} onDone={done} />}
 
           {o.can.reassignShop && (
             <div className="mt-3 rounded-xl border border-line bg-surface p-3">
@@ -272,7 +282,8 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
               <div className="rounded-xl border border-line bg-surface px-3 py-2 text-[12.5px]">
                 <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-muted">Customer pays</div>
                 <BillRow label="Items" value={inr(o.bill.items)} />
-                {o.bill.delivery != null && <BillRow label="Delivery" value={o.bill.delivery > 0 ? inr(o.bill.delivery) : "Free"} />}
+                {o.bill.delivery != null && <BillRow label="Delivery" value={o.bill.delivery - (o.bill.quickFee ?? 0) > 0 ? inr(o.bill.delivery - (o.bill.quickFee ?? 0)) : "Free"} />}
+                {!!o.bill.quickFee && <BillRow label="Quick delivery charge" value={inr(o.bill.quickFee)} />}
                 {!!o.bill.discount && <BillRow label={o.bill.shopCoupon ? "Shop offer coupon" : "Discount"} value={`− ${inr(o.bill.discount)}`} />}
                 <BillRow label="Total" value={inr(o.bill.total)} strong />
               </div>
@@ -388,32 +399,94 @@ function BillRow({ label, value, strong }: { label: string; value: string; stron
 
 type RiderOption = { id: string; name: string; phone: string | null; vehicle: string | null; zone: string | null; inArea: boolean; online: boolean; load: number; full: boolean; km: number | null; seenAt: string | null; skipped: boolean };
 
+/** The slot trip this order rides in: the slot, its orders, and where it stands with riders. */
+function TripBox({ trip, orderId }: { trip: Trip; orderId: string }) {
+  const n = trip.orders.length;
+  const line =
+    trip.status === "open"
+      ? trip.packed < n
+        ? `The shop is still packing. Riders are called when all ${n} are packed, or at ${clock(trip.callAt)} with the packed ones.`
+        : `All packed. Riders are called once no more orders can join this slot, or at ${clock(trip.callAt)}.`
+      : trip.status === "released"
+        ? `Riders called ${trip.rings} time${trip.rings === 1 ? "" : "s"}${trip.rungAt ? `, last ${clock(trip.rungAt)}` : ""}. Nobody has accepted yet.`
+        : trip.rider
+          ? `One rider has the whole trip: ${trip.rider}.`
+          : trip.waiting
+            ? "Back with the riders: nobody has it now."
+            : "This trip has gone out.";
+  return (
+    <div className="mt-3 rounded-xl border border-line bg-surface p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[13px] font-extrabold">Slot trip · {trip.slot}</span>
+        <Chip tone={trip.packed === n ? "ok" : "warn"}>
+          Packed {trip.packed}/{n}
+        </Chip>
+      </div>
+      <div className="mt-0.5 text-[11.5px] text-muted">{line}</div>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {trip.orders.map((x) => (
+          <span key={x.id} className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11.5px] font-bold ${x.id === orderId ? "border-primary/50 bg-primary/5" : "border-line"}`}>
+            {x.displayId} <StatusChip status={x.status} />
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * A packed order nobody took: ring the riders again, or give it to one rider.
  * Riders of the order's area come first, then online ones, then the nearest.
+ * An order of a slot trip goes with every packed order of that trip; while the
+ * trip still waits for its slot this is a quiet "send now", not an alarm.
  */
-function AssignRider({ orderId, onDone }: { orderId: string; onDone: () => void }) {
+function AssignRider({ orderId, trip, onDone }: { orderId: string; trip: Trip | null; onDone: () => void }) {
   const q = useQuery<{ rings: number; rungAt: string | null; riders: RiderOption[] }>({ queryKey: ["admin", "order-riders", orderId], queryFn: () => api(`/admin/orders/${orderId}/riders`), refetchInterval: 20_000 });
   const assign = useMutation({ mutationFn: (riderId: string) => api(`/admin/orders/${orderId}/assign-rider`, { method: "POST", body: { riderId } }), onSuccess: onDone });
   const ring = useMutation({ mutationFn: () => api(`/admin/orders/${orderId}/ring-riders`, { method: "POST" }), onSuccess: () => void q.refetch() });
+  const [open, setOpen] = useState(false);
   const d = q.data;
+  // the trip is still with the shop or with riders: the packed orders move together
+  const live = trip && (trip.status === "open" || trip.status === "released") ? trip : null;
+  const held = live?.status === "open";
+  const n = live ? live.waiting : 1;
+  const left = live ? live.orders.length - live.packed : 0;
+  const what = n > 1 ? `all ${n} packed orders of this trip` : "the order";
   const pick = async (r: RiderOption) => {
-    const warn = [!r.online && `${r.name} is offline`, r.full && `${r.name} already has ${r.load} orders`, r.skipped && `${r.name} skipped this order`].filter(Boolean).join(", ");
-    if (warn && !(await ask({ title: `Give the order to ${r.name} anyway?`, body: `${warn}.`, yes: "Assign anyway" }))) return;
+    const warn = [!r.online && `${r.name} is offline`, r.full && `${r.name} already has ${r.load} order${r.load === 1 ? "" : "s"}`, r.skipped && `${r.name} skipped this order`].filter(Boolean).join(", ");
+    const note = [warn && `${warn}.`, held && "The trip leaves now, before its slot time.", held && left > 0 && `${left} order${left === 1 ? " is" : "s are"} not packed yet and will go separately.`].filter(Boolean).join(" ");
+    if ((note || n > 1) && !(await ask({ title: `Give ${what} to ${r.name}${warn ? " anyway" : ""}?`, body: note || "One rider takes the whole trip.", yes: warn ? "Assign anyway" : "Assign" }))) return;
     assign.mutate(r.id);
   };
+  if (held && !open)
+    return (
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2">
+        <span className="text-[11.5px] text-muted">Nothing to do: this order is packed and waiting for its slot trip.</span>
+        <Btn onClick={() => setOpen(true)}>Send {n > 1 ? `the ${n} packed orders` : "it"} now</Btn>
+      </div>
+    );
   return (
-    <div className="mt-3 rounded-xl border-2 border-primary/40 bg-primary/5 p-3">
+    <div className={`mt-3 rounded-xl border-2 p-3 ${held ? "border-line bg-surface" : "border-primary/40 bg-primary/5"}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <div className="text-[13px] font-extrabold">No rider yet: assign one</div>
+          <div className="text-[13px] font-extrabold">{held ? `Send ${n > 1 ? `the ${n} packed orders` : "this order"} now: pick a rider` : n > 1 ? `No rider yet for this trip of ${n}: assign one` : "No rider yet: assign one"}</div>
           <div className="text-[11.5px] text-muted">
-            {d ? (d.rings ? `Riders rung ${d.rings} time${d.rings === 1 ? "" : "s"}${d.rungAt ? `, last ${clock(d.rungAt)}` : ""}. It rings again every 5 minutes.` : "Riders have not been rung yet.") : "Loading riders…"}
+            {held
+              ? "The rider you pick gets the trip at once, without waiting for the slot."
+              : d
+                ? d.rings
+                  ? `Riders rung ${d.rings} time${d.rings === 1 ? "" : "s"}${d.rungAt ? `, last ${clock(d.rungAt)}` : ""}. It rings again every 5 minutes.`
+                  : "Riders have not been rung yet."
+                : "Loading riders…"}
           </div>
         </div>
-        <Btn busy={ring.isPending} onClick={() => ring.mutate()}>
-          Ring riders again now
-        </Btn>
+        {held ? (
+          <Btn onClick={() => setOpen(false)}>Keep waiting</Btn>
+        ) : (
+          <Btn busy={ring.isPending} onClick={() => ring.mutate()}>
+            Ring riders again now
+          </Btn>
+        )}
       </div>
       <ErrorBox error={q.error ?? assign.error ?? ring.error} />
       {ring.isSuccess && <div className="mt-1 text-[11.5px] font-bold text-ok">Rung again. Riders who skipped it can see it again.</div>}

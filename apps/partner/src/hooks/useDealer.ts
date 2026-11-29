@@ -30,6 +30,10 @@ export type DealerOrder = {
   status: "DEALER_ASSIGNED" | "ACCEPTED" | "PACKING" | "PACKED" | "RIDER_ASSIGNED";
   /** meat (cut · weigh · pack) or grocery (pack while the rider comes). */
   vertical_type?: "meat" | "grocery";
+  /** Quick delivery: the customer wants it now. */
+  is_quick?: boolean;
+  /** Grocery slot order: it goes with the shop's other orders of the slot, one rider for all. */
+  batch_id?: string | null;
   /** Set once a rider has accepted the pickup. */
   rider: RiderInfo | null;
   ready_by: string | null;

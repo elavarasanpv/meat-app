@@ -29,7 +29,8 @@ export function useBill(pincode?: string, addressId?: string) {
   const shopOffers = useGroceryQuote(addressId ?? chosen?.id, items, vertical === "grocery").data;
   const gq = vertical === "grocery" && items.length > 0 ? shopOffers : undefined;
   const discount = vertical === "meat" ? quote.data?.discount ?? 0 : Math.min(gq?.coupon?.discount ?? 0, totals.itemTotal);
-  return { ...totals, vertical, discount, toPay: totals.itemTotal - discount + totals.delivery, quote: vertical === "meat" ? quote.data : undefined, quoting: vertical === "meat" && quote.isFetching, shopOffers: gq };
+  // quickFee: set by the checkout when the customer picks quick delivery (null = a normal slot).
+  return { ...totals, vertical, discount, quickFee: null as number | null, toPay: totals.itemTotal - discount + totals.delivery, quote: vertical === "meat" ? quote.data : undefined, quoting: vertical === "meat" && quote.isFetching, shopOffers: gq };
 }
 
 
@@ -75,6 +76,12 @@ export function BillSummary({ bill }: { bill: ReturnType<typeof useBill> }) {
             <AppText variant="bodyBold" style={{ fontSize: 13 }}>₹ {bill.delivery}</AppText>
           )}
         </View>
+        {bill.quickFee != null ? (
+          <View style={row}>
+            <AppText variant="caption" muted style={{ flex: 1 }}>{t("quickDelivery")}</AppText>
+            {bill.quickFee > 0 ? <AppText variant="bodyBold" style={{ fontSize: 13 }}>₹ {bill.quickFee}</AppText> : <AppText variant="caption" color={c.successText}>{t("free")}</AppText>}
+          </View>
+        ) : null}
         {bill.firstFree ? (
           <AppText variant="caption" color={c.successText} style={{ lineHeight: 16 }}>{t("firstOrderFree")}</AppText>
         ) : bill.delivery > 0 && bill.freeAbove != null && !bill.belowMin ? (

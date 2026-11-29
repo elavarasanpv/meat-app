@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import type { AppChargeDefaultInput, AppChargeShopInput, DeliveryRuleInput, DeliveryTestInput } from "@thanjozmart/shared";
+import type { AppChargeDefaultInput, AppChargeShopInput, DeliveryRuleInput, DeliveryTestInput, QuickDeliveryInput } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 
 const RULE = "id, vertical_type, pincode, min_order, fee, free_above, is_active, updated_at";
@@ -34,7 +34,7 @@ export class DeliverySettingsService {
 
   async get() {
     const [v, r, d, paid] = await Promise.all([
-      this.db.from("verticals").select("type, label, is_active, first_order_free, app_charge_mode, app_charge_value").order("sort"),
+      this.db.from("verticals").select("type, label, is_active, first_order_free, app_charge_mode, app_charge_value, quick_enabled, quick_fee, quick_minutes, batch_max").order("sort"),
       this.db.from("delivery_fee_rules").select(RULE).is("zone_id", null).order("pincode", { nullsFirst: true }),
       this.db.from("dealers").select("id, shop_name, store_type, app_charge_mode, app_charge_value").eq("is_active", true).order("shop_name"),
       this.db.from("orders").select("dealer_id, status, app_charge").gt("app_charge", 0),
@@ -63,6 +63,9 @@ export class DeliverySettingsService {
       firstOrderFree: x.first_order_free as boolean,
       defaultRule: rules.find((q) => q.verticalType === x.type && q.pincode == null) ?? null,
       pincodeRules: rules.filter((q) => q.verticalType === x.type && q.pincode != null),
+      quick: { enabled: x.quick_enabled as boolean, fee: Number(x.quick_fee), minutes: Number(x.quick_minutes) },
+      // Grocery: how many orders of one shop and slot go out with one rider.
+      batchMax: Number(x.batch_max),
       appCharge: { mode: x.app_charge_mode as "none" | "percent" | "flat", value: Number(x.app_charge_value) },
       // Every shop of this kind, with its own app charge when it has one (mode null = the default).
       shops: (d.data ?? [])
@@ -114,6 +117,26 @@ export class DeliverySettingsService {
     if (error) throw error;
     if (!data) throw new NotFoundException("Unknown vertical");
     return { verticalType, on };
+  }
+
+  /** Quick delivery for one category: on or off, the extra charge, and the minutes promised. */
+  async setQuick(input: QuickDeliveryInput) {
+    const { data, error } = await this.db
+      .from("verticals")
+      .update({ quick_enabled: input.enabled, quick_fee: input.fee, quick_minutes: input.minutes })
+      .eq("type", input.verticalType)
+      .select("type")
+      .maybeSingle();
+    if (error) throw new BadRequestException(error.message);
+    if (!data) throw new NotFoundException("Unknown vertical");
+    return input;
+  }
+
+  /** How many grocery orders of one shop and slot one rider carries. */
+  async setBatchMax(max: number) {
+    const { error } = await this.db.from("verticals").update({ batch_max: max }).eq("type", "grocery");
+    if (error) throw new BadRequestException(error.message);
+    return { max };
   }
 
   /** The app charge every shop of this kind gives per order, unless it has its own. */

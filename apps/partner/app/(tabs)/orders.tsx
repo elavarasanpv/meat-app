@@ -4,7 +4,7 @@ import { Pressable, ScrollView, View } from "react-native";
 import { Header } from "@/components/Header";
 import { usePullRefresh } from "@/hooks/usePullRefresh";
 import { Icon } from "@/components/Icon";
-import { OrderCard } from "@/components/OrderCard";
+import { OrderCard, useSlotLabel } from "@/components/OrderCard";
 import { byUrgency, useDealerMe, useDealerOrders, type DealerOrder } from "@/hooks/useDealer";
 import { useT, type TKey } from "@/i18n";
 import { Txt, useC } from "@/ui";
@@ -32,7 +32,15 @@ export default function OrdersScreen() {
 
   const all = orders.data ?? [];
   const countOf = (s: Seg) => all.filter((o) => SEGMENTS.find((x) => x.key === s)!.statuses.includes(o.status)).length;
-  const list = all.filter((o) => SEGMENTS.find((x) => x.key === seg)!.statuses.includes(o.status)).sort(byUrgency);
+  const slotLabel = useSlotLabel();
+  // Grocery orders for a slot go out together with one rider: keep them under their slot.
+  const slotOf = (o: DealerOrder) => (o.vertical_type === "grocery" && !o.is_quick && o.delivery_slots && o.status !== "DEALER_ASSIGNED" ? o.delivery_slots.starts_at : null);
+  const bySlot = (a: DealerOrder, b: DealerOrder) => {
+    const sa = slotOf(a), sb = slotOf(b);
+    if (sa !== sb) return sa == null ? -1 : sb == null ? 1 : new Date(sa).getTime() - new Date(sb).getTime();
+    return byUrgency(a, b);
+  };
+  const list = all.filter((o) => SEGMENTS.find((x) => x.key === seg)!.statuses.includes(o.status)).sort(seg === "new" ? byUrgency : bySlot);
 
   return (
     <View style={{ flex: 1 }}>
@@ -62,7 +70,26 @@ export default function OrdersScreen() {
             <Txt muted>{t("noOrders")}</Txt>
           </View>
         ) : (
-          list.map((o) => <OrderCard key={o.id} o={o} />)
+          list.map((o, i) => {
+            const slot = slotOf(o);
+            const head = slot && (i === 0 || slotOf(list[i - 1]) !== slot);
+            const inSlot = head ? all.filter((x) => slotOf(x) === slot) : [];
+            const done = inSlot.filter((x) => x.status === "PACKED" || x.status === "RIDER_ASSIGNED").length;
+            return (
+              <View key={o.id} style={{ gap: 10 }}>
+                {head ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: i === 0 ? 0 : 6 }}>
+                    <Icon name="clock" color={c.ink} size={18} />
+                    <Txt bold size={15} style={{ flex: 1 }}>{slotLabel(o.delivery_slots!)}</Txt>
+                    <View style={{ paddingHorizontal: 10, minHeight: 26, borderRadius: 13, backgroundColor: done === inSlot.length ? c.successBg : c.warningBg, justifyContent: "center" }}>
+                      <Txt bold size={12} color={done === inSlot.length ? c.success : c.warning}>{t("packedCount")} {done}/{inSlot.length}</Txt>
+                    </View>
+                  </View>
+                ) : null}
+                <OrderCard o={o} />
+              </View>
+            );
+          })
         )}
       </ScrollView>
     </View>

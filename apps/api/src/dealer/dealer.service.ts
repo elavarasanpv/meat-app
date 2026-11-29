@@ -9,6 +9,7 @@ import { OffersService } from "../offers/offers.service";
 import { OrdersService } from "../orders/orders.service";
 import { AssignmentService } from "./assignment.service";
 import { RiderRingService } from "./rider-ring.service";
+import { BatchService } from "./batch.service";
 
 /** Statuses during which the shop is still working on the order. */
 /** Orders the shop still sees: from the offer until the rider collects it. */
@@ -23,6 +24,7 @@ export class DealerService {
     private readonly push: PushService,
     private readonly offers: OffersService,
     private readonly ring: RiderRingService,
+    private readonly batch: BatchService,
   ) {}
 
   /** The caller's dealer row, or 403. */
@@ -62,7 +64,7 @@ export class DealerService {
     const { data: orders, error } = await db
       .from("orders")
       .select(
-        "id, display_id, status, vertical_type, ready_by, est_amount, app_charge, app_charge_basis, discount_amount, discount_shop_share, customer_coupon_id, created_at, items_added_at, rider_id, delivery_slots(starts_at, ends_at), order_items(id, product_id, master_product_id, requested_kg, actual_kg, size, notes, unavailable, unit_price_per_kg, shop_unit_price, is_free, was_price, products(name, name_ta, unit, image_path), master_products(name, name_ta, unit, image_path, brand, pack_size, mrp))",
+        "id, display_id, status, vertical_type, is_quick, batch_id, ready_by, est_amount, app_charge, app_charge_basis, discount_amount, discount_shop_share, customer_coupon_id, created_at, items_added_at, rider_id, delivery_slots(starts_at, ends_at), order_items(id, product_id, master_product_id, requested_kg, actual_kg, size, notes, unavailable, unit_price_per_kg, shop_unit_price, is_free, was_price, products(name, name_ta, unit, image_path), master_products(name, name_ta, unit, image_path, brand, pack_size, mrp))",
       )
       .or(this.visibleTo(dealerId, offered))
       .order("created_at", { ascending: false });
@@ -210,15 +212,18 @@ export class DealerService {
     const db = this.supabase.admin;
     const assignment = await this.pendingAssignment(input.orderId, dealer.id);
 
-    const { data: o } = await db.from("orders").select("vertical_type, est_amount, delivery_slots(starts_at)").eq("id", input.orderId).single();
+    const { data: o } = await db.from("orders").select("vertical_type, est_amount, is_quick, delivery_slots(starts_at, ends_at)").eq("id", input.orderId).single();
     // A meat order for a later slot is accepted for that slot: ready when the
     // slot starts, and the shop is reminded an hour before. No minutes asked.
-    const slot = (Array.isArray(o?.delivery_slots) ? o?.delivery_slots[0] : o?.delivery_slots) as { starts_at: string } | null | undefined;
+    const slot = (Array.isArray(o?.delivery_slots) ? o?.delivery_slots[0] : o?.delivery_slots) as { starts_at: string; ends_at: string } | null | undefined;
     const slotStart = slot ? new Date(slot.starts_at).getTime() : null;
     const scheduled = o?.vertical_type === "meat" && slotStart != null && slotStart - Date.now() > SCHEDULED_AFTER_MIN * 60_000;
-    if (!scheduled && !input.readyMinutes) throw new BadRequestException("Choose when the order will be ready");
-    const readyBy = new Date(scheduled ? slotStart! : Date.now() + input.readyMinutes! * 60_000).toISOString();
-    await this.orders.transition({ orderId: input.orderId, to: "ACCEPTED", actorId: profileId, note: scheduled ? "accepted for the slot" : `ready in ${input.readyMinutes} min` });
+    // A grocery slot order is packed with its slot: it is due when the rider leaves for the slot, so no minutes are asked.
+    const grocerySlot = o?.vertical_type === "grocery" && !o.is_quick && !!slot;
+    if (!scheduled && !grocerySlot && !input.readyMinutes) throw new BadRequestException("Choose when the order will be ready");
+    const slotDue = grocerySlot ? await this.batch.releaseAt(slot!.starts_at) : null;
+    const readyBy = new Date(scheduled ? slotStart! : slotDue ? Math.max(slotDue.getTime(), Date.now()) : Date.now() + input.readyMinutes! * 60_000).toISOString();
+    await this.orders.transition({ orderId: input.orderId, to: "ACCEPTED", actorId: profileId, note: scheduled || grocerySlot ? "accepted for the slot" : `ready in ${input.readyMinutes} min` });
     // The order may have been shown to several shops: it is this shop's now, and the others lose it.
     await db.from("orders").update({ ready_by: readyBy, dealer_id: dealer.id }).eq("id", input.orderId);
     if (o?.vertical_type === "meat") await this.lockMeatCost(input.orderId, dealer.id);
@@ -234,9 +239,9 @@ export class DealerService {
     }
     await db.from("order_assignments").update({ outcome: "accepted", responded_at: new Date().toISOString() }).eq("id", assignment.id);
 
-    // Grocery: nothing to cut or weigh, so accepting is the shop's whole job
-    // before pickup. The bill is the estimate, and riders are rung at once so
-    // one is on the way while the shop packs.
+    // Grocery: nothing to cut or weigh. The bill is the estimate. A slot order
+    // is packed with the rest of its slot and waits for the shop's "Packed";
+    // a quick order rings riders at once so one is on the way while it is packed.
     if (o?.vertical_type === "grocery") {
       const amount = Number(o.est_amount);
       // The app charge is fixed now, from today's rule, so a later change never moves it.
@@ -248,8 +253,14 @@ export class DealerService {
         .from("orders")
         .update({ final_amount: amount, app_charge: appCharge, app_charge_basis: appChargeBasis(rule) || null })
         .eq("id", input.orderId);
-      await this.orders.transition({ orderId: input.orderId, to: "PACKED", actorId: profileId, note: "grocery: ready for a rider" });
-      void this.ring.ring(input.orderId);
+      if (o.is_quick || !slot) {
+        await this.orders.transition({ orderId: input.orderId, to: "PACKED", actorId: profileId, note: "grocery quick: ready for a rider" });
+        void this.ring.ring(input.orderId);
+      } else {
+        await this.orders.transition({ orderId: input.orderId, to: "PACKING", actorId: profileId, note: "grocery: packing for the slot" });
+        // Packing is due when the rider leaves for the slot (ready_by above); past that the admin sees it as late.
+        await this.batch.attach(input.orderId, dealer.id, slot);
+      }
     }
     return { orderId: input.orderId, readyBy, scheduled };
   }
@@ -369,6 +380,16 @@ export class DealerService {
     const db = this.supabase.admin;
     const order = await this.ownedOrder(orderId, dealer.id, ["PACKING"]);
 
+    // Grocery: no scale photos. The bill is the estimate as it stands now
+    // (an item marked unavailable while packing has already come off it).
+    if (order.vertical_type === "grocery") {
+      const finalAmount = Number(order.est_amount);
+      await db.from("orders").update({ final_amount: finalAmount }).eq("id", orderId);
+      const result = await this.orders.transition({ orderId, to: "PACKED", actorId: profileId, note: "grocery: packed" });
+      await this.batch.onPacked(orderId);
+      return { ...result, finalAmount };
+    }
+
     const items = (order.order_items as { id: string; unavailable: boolean; requested_kg: number; unit_price_per_kg: number }[]).filter((i) => !i.unavailable);
     const { data: proofs } = await db.from("order_proofs").select("order_item_id").eq("order_id", orderId).eq("type", "packed");
     const shot = new Set((proofs ?? []).map((p) => p.order_item_id));
@@ -479,7 +500,7 @@ export class DealerService {
   private async ownedOrder(orderId: string, dealerId: string, statuses: string[]) {
     const { data: order } = await this.supabase.admin
       .from("orders")
-      .select("id, status, dealer_id, delivery_fee, order_items(id, product_id, master_product_id, requested_kg, actual_kg, unit_price_per_kg, unavailable)")
+      .select("id, status, dealer_id, vertical_type, est_amount, delivery_fee, order_items(id, product_id, master_product_id, requested_kg, actual_kg, unit_price_per_kg, unavailable)")
       .eq("id", orderId)
       .maybeSingle();
     if (!order || order.dealer_id !== dealerId) throw new NotFoundException("Order not found");

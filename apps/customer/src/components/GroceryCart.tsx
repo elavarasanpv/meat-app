@@ -12,7 +12,7 @@ import type { useBill } from "@/components/BillSummary";
 import type { Address } from "@/hooks/useOrders";
 import { useGroceryCatalog, type GroceryItem } from "@/hooks/useGrocery";
 import { useHomePincode } from "@/hooks/useOffers";
-import { useSlots } from "@/hooks/useOrders";
+import { useQuick, useSlots } from "@/hooks/useOrders";
 import { useLocalName, useT } from "@/i18n";
 import { dayLabel, slotWindow } from "@/lib/format";
 import { groceryImage, groceryThumb } from "@/lib/images";
@@ -45,6 +45,7 @@ export function GroceryCart({ bill, onBack, cta, address }: { bill: ReturnType<t
   const setVertical = useVertical((s) => s.set);
   const catalog = useGroceryCatalog(pincode);
   const slots = useSlots("grocery");
+  const quick = useQuick("grocery");
   const slot = slots.data?.[0];
 
   const freeAbove = bill.freeAbove;
@@ -103,6 +104,13 @@ export function GroceryCart({ bill, onBack, cta, address }: { bill: ReturnType<t
               <AppText variant="label" color="#3D2E00" style={{ fontSize: 12 }}>{t("changeSlot")}</AppText>
             </Pressable>
           </View>
+
+          {quick ? (
+            <Pressable onPress={() => router.push("/checkout")} accessibilityRole="button" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: c.surface2 }}>
+              <Icon name="scooter" color={c.primary} size={18} />
+              <AppText variant="caption" color={c.price} style={{ flex: 1, lineHeight: 16 }}>{t("quickCartHint", { n: quick.minutes })} · {quick.fee > 0 ? t("quickExtra", { amt: quick.fee }) : t("quickNoExtra")}</AppText>
+            </Pressable>
+          ) : null}
 
           {items.map((item, i) => {
             const img = groceryThumb(item.imagePath);

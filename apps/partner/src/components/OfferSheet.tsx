@@ -34,7 +34,12 @@ export function OfferSheet() {
   const y = useRef(new Animated.Value(-300)).current;
   const seen = useRef<Set<string>>(new Set());
 
-  const offer: RiderOrder | undefined = (offers.data ?? []).find((o) => o.id !== taken);
+  // Slot trips first: they must leave by their slot. Otherwise the oldest order first.
+  const list = [...(offers.data ?? [])].sort((a, b) => Number((b.batch_size ?? 1) > 1) - Number((a.batch_size ?? 1) > 1));
+  const offer: RiderOrder | undefined = list.find((o) => o.id !== taken);
+  // A slot trip: all of one shop's orders for the slot come as one offer.
+  const group = offer?.batch_id && (offer.batch_size ?? 1) > 1 ? (offers.data ?? []).filter((o) => o.batch_id === offer.batch_id) : [];
+  const trip = group.length > 1;
 
   useEffect(() => {
     Animated.spring(y, { toValue: offer || skipped ? 0 : -300, useNativeDriver: true, friction: 8 }).start();
@@ -49,6 +54,9 @@ export function OfferSheet() {
 
   const items = (offer?.order_items ?? []).map((it) => (lang === "ta" && it.products.name_ta ? it.products.name_ta : it.products.name)).join(", ");
   const cod = offer?.payment_mode !== "prepaid_upi";
+  const tripCash = group.filter((o) => o.payment_mode !== "prepaid_upi").reduce((sum, o) => sum + amountDue(o), 0);
+  const tripFar = group.reduce((m, o) => Math.max(m, o.drop_km ?? 0), 0);
+  const slotTime = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true });
 
   async function onAccept() {
     if (!offer) return;
@@ -86,22 +94,32 @@ export function OfferSheet() {
                 <Icon name="rider" color={c.primary} size={30} />
               </View>
               <View style={{ flex: 1 }}>
-                <Txt bold size={17}>{t("newOffer")}</Txt>
-                <Txt size={13} muted numberOfLines={1}>{offer.dealers?.shop_name} · {offer.display_id}</Txt>
+                <Txt bold size={17}>{trip ? `${t("slotTrip")} · ${group.length} ${t("deliveries")}` : t("newOffer")}</Txt>
+                <Txt size={13} muted>{offer.dealers?.shop_name}{trip ? "" : ` · ${offer.display_id}`}</Txt>
+                {trip && offer.delivery_slots ? <Txt size={13} muted>{slotTime(offer.delivery_slots.starts_at)} – {slotTime(offer.delivery_slots.ends_at)}</Txt> : null}
               </View>
+              {offer.is_quick ? (
+                <View style={{ paddingHorizontal: 10, minHeight: 26, borderRadius: 13, backgroundColor: c.warningBg, justifyContent: "center" }}>
+                  <Txt bold size={12} color={c.warning}>{t("quick")}</Txt>
+                </View>
+              ) : null}
             </View>
-            <View style={{ flexDirection: "row", gap: 8 }}>
+            <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
               <Pill label={`${offer.distance_km ?? "–"} km ${t("toShop")}`} />
-              <Pill label={`${offer.drop_km ?? "–"} km ${t("drop")}`} />
-              <Pill label={cod ? `${t("collect")} ₹${amountDue(offer)}` : t("paidOnline")} strong />
+              {trip ? <Pill label={`${t("farthestDrop")} ${tripFar} km`} /> : <Pill label={`${offer.drop_km ?? "–"} km ${t("drop")}`} />}
+              {trip ? (
+                <Pill label={tripCash > 0 ? `${t("collect")} ₹${tripCash}` : t("paidOnline")} strong />
+              ) : (
+                <Pill label={cod ? `${t("collect")} ₹${amountDue(offer)}` : t("paidOnline")} strong />
+              )}
             </View>
-            <Txt size={13} muted numberOfLines={2}>{items}</Txt>
+            {trip ? <Txt size={13} muted>{t("slotTripNote")}</Txt> : <Txt size={13} muted numberOfLines={2}>{items}</Txt>}
             <View style={{ flexDirection: "row", gap: 10 }}>
               <Btn label={t("skip")} icon="x" kind="outlineDanger" big onPress={() => {
-                  setSkipped({ id: offer.id, label: offer.display_id });
+                  setSkipped({ id: offer.id, label: trip ? `${group.length} ${t("deliveries")}` : offer.display_id });
                   reject.mutate(offer.id);
                 }} style={{ flex: 1 }} />
-              <Btn label={t("accept")} icon="check" kind="success" big onPress={onAccept} loading={accept.isPending} style={{ flex: 1.4 }} />
+              <Btn label={trip ? `${t("acceptAll")} (${group.length})` : t("accept")} icon="check" kind="success" big onPress={onAccept} loading={accept.isPending} style={{ flex: 1.4 }} />
             </View>
           </>
         ) : null}

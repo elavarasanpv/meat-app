@@ -21,7 +21,10 @@ export const deliverySlotSchema = z.object({
 
 export const placeOrderSchema = z.object({
   addressId: z.string().uuid(),
-  slot: deliverySlotSchema,
+  /** Left out for a quick delivery: the server sets the time itself. */
+  slot: deliverySlotSchema.optional(),
+  /** Quick delivery: as soon as possible, for the extra charge the admin set. */
+  quick: z.boolean().optional(),
   /** Prepaid UPI comes with the payment gateway later. */
   paymentMode: z.enum(["cod", "upi_on_delivery"]),
   items: z.array(orderItemInputSchema).min(1).max(20),
@@ -29,7 +32,7 @@ export const placeOrderSchema = z.object({
   couponCode: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{3,20}$/).optional(),
   /** One id per checkout, sent with every attempt; the server never makes a second order for the same id. */
   requestId: z.string().uuid().optional(),
-});
+}).refine((o) => o.quick || !!o.slot, { message: "Pick a delivery time" });
 
 /** Items the customer adds to an order they already placed (allowed until the shop accepts). */
 export const addOrderItemsSchema = z.object({
@@ -45,12 +48,14 @@ export const groceryOrderItemSchema = z.object({
 /** POST /orders/grocery — items for the address's pincode; the server picks the shop(s). No coupons in G2. */
 export const placeGroceryOrderSchema = z.object({
   addressId: z.string().uuid(),
-  slot: deliverySlotSchema,
+  /** Left out for a quick delivery: the server sets the time itself. */
+  slot: deliverySlotSchema.optional(),
+  quick: z.boolean().optional(),
   paymentMode: z.enum(["cod", "upi_on_delivery"]),
   items: z.array(groceryOrderItemSchema).min(1).max(40),
   /** One id per checkout, sent with every attempt; the server never makes a second order for the same id. */
   requestId: z.string().uuid().optional(),
-});
+}).refine((o) => o.quick || !!o.slot, { message: "Pick a delivery time" });
 export type PlaceGroceryOrderInput = z.infer<typeof placeGroceryOrderSchema>;
 
 export const addressInputSchema = z.object({
@@ -90,7 +95,8 @@ export const DELIVERY_FAIL_REASONS = ["no_answer", "refused", "wrong_address", "
 
 /** Pick up one or more RIDER_ASSIGNED orders at the same shop; starts a trip. */
 export const riderPickupSchema = z.object({
-  orderIds: z.array(z.string().uuid()).min(1).max(3),
+  // up to 3 single orders, or one slot batch (as many as the admin allows per trip)
+  orderIds: z.array(z.string().uuid()).min(1).max(30),
 });
 
 /** Hand over one stop: the customer's OTP plus how they paid. */
@@ -563,6 +569,16 @@ export const deliveryRuleSchema = z.object({
 });
 export type DeliveryRuleInput = z.infer<typeof deliveryRuleSchema>;
 export const deliveryFirstFreeSchema = z.object({ verticalType: verticalSchema, on: z.boolean() });
+/** Quick delivery for one category: on or off, its extra charge, and how soon it is promised. */
+export const quickDeliverySchema = z.object({
+  verticalType: verticalSchema,
+  enabled: z.boolean(),
+  fee: z.number().min(0).max(1_000),
+  minutes: z.number().int().min(10).max(180),
+});
+export type QuickDeliveryInput = z.infer<typeof quickDeliverySchema>;
+/** How many grocery orders of one shop and slot a rider carries in one trip. */
+export const riderBatchSchema = z.object({ max: z.number().int().min(1).max(30) });
 export const deliveryTestSchema = z.object({
   verticalType: verticalSchema,
   pincode: z.string().regex(/^\d{6}$/, "6-digit pincode").nullable().optional(),

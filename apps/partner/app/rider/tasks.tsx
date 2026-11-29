@@ -36,6 +36,18 @@ export default function TasksScreen() {
   // Failed packets go back only after every other stop is handled.
   const canReturn = openStops === 0;
 
+  // Cash to take at the doors for everything collected here.
+  const cashAll = toCollect.filter((o) => o.payment_mode !== "prepaid_upi").reduce((sum, o) => sum + amountDue(o), 0);
+  // Stops still to drop, in trip order: Google Maps gets them all as one route.
+  const ahead = onTrip.filter((o) => o.status === "OUT_FOR_DELIVERY");
+  const openRoute = () => {
+    const pts = ahead.map((o) => ({ lat: o.addresses?.lat, lng: o.addresses?.lng }));
+    if (pts.length) navigateTo(pts[pts.length - 1], pts.slice(0, -1));
+  };
+  // Slot orders go out together: the rider sees the time the customers were promised.
+  const slotOrder = toCollect.find((o) => o.delivery_slots);
+  const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true });
+  const slotText = slotOrder?.delivery_slots ? `${clock(slotOrder.delivery_slots.starts_at)} – ${clock(slotOrder.delivery_slots.ends_at)}` : null;
   const selected = toCollect.filter((o) => picking.size === 0 || picking.has(o.id));
   const shop = toCollect[0]?.dealers;
 
@@ -58,8 +70,9 @@ export default function TasksScreen() {
                 <Icon name="shop" color={c.primary} size={22} />
               </View>
               <View style={{ flex: 1 }}>
-                <Txt bold size={17} numberOfLines={1}>{shop?.shop_name ?? t("atShop")}</Txt>
+                <Txt bold size={17}>{shop?.shop_name ?? t("atShop")}</Txt>
                 <Txt size={13} muted>{t("pickupHint")}</Txt>
+                {slotText ? <Txt bold size={13} color={c.primary}>{t("deliverBy")} {slotText}</Txt> : null}
               </View>
               <Btn label={t("navigate")} icon="navigate" kind="soft" onPress={() => navigateTo({ lat: shop?.lat, lng: shop?.lng })} />
             </View>
@@ -67,14 +80,36 @@ export default function TasksScreen() {
               {toCollect.map((o) => {
                 const on = picking.size === 0 || picking.has(o.id);
                 return (
-                  <View key={o.id} style={{ flexDirection: "row", alignItems: "center", gap: 10, padding: 10, borderRadius: 14, backgroundColor: on ? c.tintSoft : c.surface2 }}>
-                    <Icon name="box" color={on ? c.primary : c.muted} size={20} filled={on} />
-                    <Txt bold size={14} style={{ flex: 1 }}>{o.display_id}</Txt>
-                    <Txt size={13} muted>{o.order_items.length} {t(o.order_items.length === 1 ? "item" : "items")} · ₹{amountDue(o)}</Txt>
+                  <View key={o.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, padding: 10, borderRadius: 14, backgroundColor: on ? c.tintSoft : c.surface2 }}>
+                    <View style={{ marginTop: 1 }}>
+                      <Icon name="box" color={on ? c.primary : c.muted} size={20} filled={on} />
+                    </View>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <Txt bold size={14}>{o.display_id}</Txt>
+                        {o.is_quick ? (
+                          <View style={{ paddingHorizontal: 8, minHeight: 20, borderRadius: 10, backgroundColor: c.warningBg, justifyContent: "center" }}>
+                            <Txt bold size={11} color={c.warning}>{t("quick")}</Txt>
+                          </View>
+                        ) : null}
+                      </View>
+                      {o.addresses ? <Txt size={13} muted>{o.addresses.label ? `${o.addresses.label} · ` : ""}{o.addresses.address_text}</Txt> : null}
+                    </View>
+                    <Txt size={13} muted style={{ textAlign: "right" }}>
+                      {o.order_items.length} {t(o.order_items.length === 1 ? "item" : "items")}
+                      {"\n"}
+                      {o.payment_mode === "prepaid_upi" ? t("paidOnline") : `₹${amountDue(o)}`}
+                    </Txt>
                   </View>
                 );
               })}
             </View>
+            {toCollect.length > 1 ? (
+              <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 10, paddingHorizontal: 4 }}>
+                <Txt size={14} muted style={{ flex: 1 }}>{toCollect.length} {t("deliveries")}</Txt>
+                <Txt bold size={14} color={c.primary}>{cashAll > 0 ? `${t("collectAll")} ₹${cashAll}` : t("paidOnline")}</Txt>
+              </View>
+            ) : null}
             <Btn
               label={selected.length > 1 ? t("pickedUpN").replace("{n}", String(selected.length)) : t("pickedUp")}
               icon="check"
@@ -85,6 +120,17 @@ export default function TasksScreen() {
               disabled={!!trip || selected.length === 0}
             />
             {trip ? <Txt size={12} muted style={{ textAlign: "center" }}>{t("tripDone")} → {t("pickedUp")}</Txt> : null}
+          </View>
+        ) : null}
+
+        {ahead.length > 1 ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: 20, backgroundColor: c.infoBg }}>
+            <Icon name="navigate" color={c.info} size={22} />
+            <View style={{ flex: 1 }}>
+              <Txt bold size={15} color={c.info}>{t("routeStopsLeft").replace("{n}", String(ahead.length))}</Txt>
+              <Txt size={12} color={c.info}>{t("routeHint")}</Txt>
+            </View>
+            <Btn label={t("fullRoute")} icon="navigate" kind="soft" onPress={openRoute} />
           </View>
         ) : null}
 

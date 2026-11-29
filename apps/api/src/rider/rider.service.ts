@@ -20,7 +20,7 @@ import { withProductShapes, type MasterLite } from "../orders/item-shape";
 const RIDER_ACTIVE = ["RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY", "DELIVERY_FAILED"];
 
 const ORDER_SELECT =
-  "id, display_id, status, est_amount, final_amount, payment_mode, rider_fee, created_at, pickup_lat, pickup_lng, arrived_at, rider_rung_at, " +
+  "id, display_id, status, vertical_type, is_quick, batch_id, est_amount, final_amount, payment_mode, rider_fee, created_at, pickup_lat, pickup_lng, arrived_at, rider_rung_at, " +
   "dealers(shop_name, lat, lng), addresses(label, address_text, landmark, lat, lng, receiver_name), " +
   "delivery_slots(starts_at, ends_at), order_items(id, requested_kg, size, notes, unavailable, products(name, name_ta, unit), master_products(name, name_ta, unit))";
 
@@ -134,7 +134,11 @@ export class RiderService {
   /** Show a skipped order again (the rider changed their mind). */
   async unskip(profileId: string, orderId: string) {
     const rider = await this.resolveRider(profileId);
-    await this.supabase.admin.from("rider_offers").delete().eq("order_id", orderId).eq("rider_id", rider.id).eq("outcome", "rejected");
+    const db = this.supabase.admin;
+    const { data: o } = await db.from("orders").select("batch_id").eq("id", orderId).maybeSingle();
+    const { data: rest } = o?.batch_id ? await db.from("orders").select("id").eq("batch_id", o.batch_id) : { data: null };
+    const ids = [...new Set([orderId, ...(rest ?? []).map((r) => r.id as string)])];
+    await db.from("rider_offers").delete().in("order_id", ids).eq("rider_id", rider.id).eq("outcome", "rejected");
     return { ok: true };
   }
 
@@ -144,12 +148,12 @@ export class RiderService {
     const db = this.supabase.admin;
     if (!rider.is_online) return none;
 
-    const { count: active } = await db
-      .from("orders")
-      .select("id", { count: "exact", head: true })
-      .eq("rider_id", rider.id)
-      .in("status", RIDER_ACTIVE);
-    if ((active ?? 0) >= RIDER_MAX_ACTIVE_ORDERS) return none;
+    const { data: inHand } = await db.from("orders").select("id, batch_id").eq("rider_id", rider.id).in("status", RIDER_ACTIVE);
+    const active = inHand?.length ?? 0;
+    if (active >= RIDER_MAX_ACTIVE_ORDERS) return none;
+    // On a slot trip the rider follows its route to the end: nothing new until it is done.
+    if ((inHand ?? []).some((o) => o.batch_id)) return none;
+    const free = !active;
 
     const { data: loc } = await db.from("rider_locations").select("lat, lng").eq("rider_id", rider.id).maybeSingle();
 
@@ -160,7 +164,17 @@ export class RiderService {
       .is("rider_id", null)
       .order("created_at");
     type Row = { id: string; dealers: unknown; addresses: unknown } & Record<string, unknown>;
-    const packed = (data ?? []).map(normaliseItems) as unknown as Row[];
+    const all = (data ?? []).map(normaliseItems) as unknown as Row[];
+    // Slot batches: hidden while the shop still packs; then one job of several
+    // orders, offered only to a rider with nothing in hand.
+    const batchIds = [...new Set(all.map((o) => o.batch_id as string | null).filter(Boolean))] as string[];
+    const { data: batches } = batchIds.length ? await db.from("delivery_batches").select("id, status").in("id", batchIds) : { data: [] as { id: string; status: string }[] };
+    const held = new Set((batches ?? []).filter((b) => b.status === "open").map((b) => b.id as string));
+    const size = new Map<string, number>();
+    for (const o of all) if (o.batch_id && !held.has(o.batch_id as string)) size.set(o.batch_id as string, (size.get(o.batch_id as string) ?? 0) + 1);
+    const packed = all
+      .filter((o) => !o.batch_id || (!held.has(o.batch_id as string) && (free || size.get(o.batch_id as string) === 1)))
+      .map((o): Row => ({ ...o, batch_size: o.batch_id ? size.get(o.batch_id as string) ?? 1 : 1 }));
     if (!packed.length) return none;
 
     // Orders this rider skipped stay hidden until riders are rung again for them.
@@ -185,7 +199,10 @@ export class RiderService {
     return { open: near.filter((o) => !hidden.has(o.id)), skipped: near.filter((o) => hidden.has(o.id)) };
   }
 
-  /** First tap wins: claim is a single conditional update, so exactly one rider gets it. */
+  /**
+   * First tap wins: the claim is a single conditional update, so exactly one
+   * rider gets it. An order of a slot batch brings the whole batch with it.
+   */
   async accept(profileId: string, orderId: string) {
     const rider = await this.resolveRider(profileId);
     const db = this.supabase.admin;
@@ -197,26 +214,47 @@ export class RiderService {
       .in("status", RIDER_ACTIVE);
     if ((active ?? 0) >= RIDER_MAX_ACTIVE_ORDERS) throw new BadRequestException("You already have the maximum orders");
 
-    // Claim, status change and history happen together; if another rider got it first, we lose cleanly.
-    let claimed = true;
-    try {
-      await this.orders.transition({ orderId, to: "RIDER_ASSIGNED", actorId: rider.profile_id, note: "Rider accepted", riderId: rider.id });
-    } catch (e) {
-      if (!(e instanceof ConflictException || e instanceof BadRequestException)) throw e;
-      claimed = false; // taken by someone else, or no longer PACKED
+    const { data: target } = await db.from("orders").select("batch_id").eq("id", orderId).maybeSingle();
+    let ids = [orderId];
+    if (target?.batch_id) {
+      const { data: rows } = await db.from("orders").select("id").eq("batch_id", target.batch_id).eq("status", "PACKED").is("rider_id", null).order("created_at");
+      if ((rows?.length ?? 0) > 1) {
+        if (active) throw new BadRequestException("Finish your current deliveries first; these go together in one trip");
+        // the whole batch goes to one rider: whoever flips it first
+        const { data: won } = await db.from("delivery_batches").update({ status: "taken", rider_id: rider.id, updated_at: new Date().toISOString() }).eq("id", target.batch_id).eq("status", "released").select("id");
+        if (!won?.length) return { accepted: false, reason: "taken" };
+        ids = rows!.map((r) => r.id as string);
+      }
     }
 
-    await db.from("rider_offers").upsert({ order_id: orderId, rider_id: rider.id, outcome: claimed ? "won" : "lost" }, { onConflict: "order_id,rider_id" });
-    if (!claimed) return { accepted: false, reason: "taken" };
-    return { accepted: true };
+    // Claim, status change and history happen together; if another rider got it first, we lose cleanly.
+    let taken = 0;
+    for (const id of ids) {
+      let claimed = true;
+      try {
+        await this.orders.transition({ orderId: id, to: "RIDER_ASSIGNED", actorId: rider.profile_id, note: ids.length > 1 ? "Rider accepted the slot batch" : "Rider accepted", riderId: rider.id });
+      } catch (e) {
+        if (!(e instanceof ConflictException || e instanceof BadRequestException)) throw e;
+        claimed = false; // taken by someone else, or no longer PACKED
+      }
+      if (claimed) taken += 1;
+      await db.from("rider_offers").upsert({ order_id: id, rider_id: rider.id, outcome: claimed ? "won" : "lost" }, { onConflict: "order_id,rider_id" });
+    }
+    if (!taken) return { accepted: false, reason: "taken" };
+    if (target?.batch_id && ids.length === 1) await db.from("delivery_batches").update({ status: "taken", rider_id: rider.id, updated_at: new Date().toISOString() }).eq("id", target.batch_id).eq("status", "released");
+    return { accepted: true, orders: taken };
   }
 
   /** Hide a broadcast order from this rider's list. */
   async reject(profileId: string, orderId: string) {
     const rider = await this.resolveRider(profileId);
-    await this.supabase.admin
-      .from("rider_offers")
-      .upsert({ order_id: orderId, rider_id: rider.id, outcome: "rejected", created_at: new Date().toISOString() }, { onConflict: "order_id,rider_id" });
+    const db = this.supabase.admin;
+    // Skipping one order of a slot batch skips the batch.
+    const { data: o } = await db.from("orders").select("batch_id").eq("id", orderId).maybeSingle();
+    const { data: rest } = o?.batch_id ? await db.from("orders").select("id").eq("batch_id", o.batch_id).eq("status", "PACKED").is("rider_id", null) : { data: null };
+    const ids = [...new Set([orderId, ...(rest ?? []).map((r) => r.id as string)])];
+    const at = new Date().toISOString();
+    await db.from("rider_offers").upsert(ids.map((id) => ({ order_id: id, rider_id: rider.id, outcome: "rejected", created_at: at })), { onConflict: "order_id,rider_id" });
     return { rejected: true };
   }
 
@@ -245,7 +283,7 @@ export class RiderService {
   }
 
   /**
-   * Pick up 1–3 assigned orders at the same shop in one go: each moves
+   * Pick up the assigned orders at the same shop in one go (up to 3, or a whole slot batch): each moves
    * PICKED_UP → OUT_FOR_DELIVERY and together they form a trip whose stops
    * are sequenced oldest customer first.
    */

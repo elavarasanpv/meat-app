@@ -76,8 +76,8 @@ export function StopCard({ o, stop, canReturn, isNext = true }: { o: RiderOrder;
           {delivered ? <Icon name="check" color={c.success} size={20} strokeWidth={3} /> : failed ? <Icon name="x" color={c.danger} size={20} strokeWidth={3} /> : <Txt bold size={16} color="#FFFFFF">{stop?.seq ?? "•"}</Txt>}
         </View>
         <View style={{ flex: 1 }}>
-          <Txt bold size={16} numberOfLines={1}>{contact.data?.name || o.addresses?.label || t("stop")} · {o.display_id}</Txt>
-          <Txt size={13} muted numberOfLines={2}>{o.addresses?.address_text}{o.addresses?.landmark ? ` · ${o.addresses.landmark}` : ""}</Txt>
+          <Txt bold size={16}>{contact.data?.name || o.addresses?.label || t("stop")} · {o.display_id}</Txt>
+          <Txt size={13} muted>{o.addresses?.address_text}{o.addresses?.landmark ? ` · ${o.addresses.landmark}` : ""}</Txt>
         </View>
         {delivered ? (
           <Txt bold size={12} color={c.success}>{t("delivered")}</Txt>
@@ -112,7 +112,7 @@ export function StopCard({ o, stop, canReturn, isNext = true }: { o: RiderOrder;
       <View style={{ borderTopWidth: 1, borderTopColor: c.border, paddingTop: 10, gap: 4 }}>
         {items.map((it) => (
           <View key={it.id} style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
-            <Txt size={14} style={{ flex: 1 }} numberOfLines={1}>{lang === "ta" && it.products.name_ta ? it.products.name_ta : it.products.name}</Txt>
+            <Txt size={14} style={{ flex: 1 }}>{lang === "ta" && it.products.name_ta ? it.products.name_ta : it.products.name}</Txt>
             <Txt size={14} muted>{it.products.unit === "kg" ? `${it.requested_kg} ${t("kg")}` : `${Math.round(it.requested_kg)} ${t("pieces")}`}</Txt>
           </View>
         ))}

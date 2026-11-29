@@ -1,5 +1,5 @@
 import { SlotsService } from "../slots/slots.service";
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, Param, ParseUUIDPipe, Post, Query } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Headers, Param, ParseUUIDPipe, Post, Query } from "@nestjs/common";
 import { z } from "zod";
 import { addOrderItemsSchema, cancelOrderSchema, orderStatusSchema, placeGroceryOrderSchema, placeOrderSchema, rateOrderSchema } from "@thanjozmart/shared";
 import { OrdersService } from "./orders.service";
@@ -67,6 +67,30 @@ export class OrdersController {
     await this.slotsSvc.check(vertical, input.slot);
   }
 
+  /**
+   * The delivery time of this checkout. A quick delivery skips the slots: it
+   * starts now and is due within the minutes the admin promised.
+   */
+  private async timing<T extends { slot?: { startsAt: string; endsAt: string }; quick?: boolean; requestId?: string | null }>(customerId: string, vertical: "meat" | "grocery", input: T) {
+    if (!input.quick) {
+      await this.slotCheck(customerId, vertical, { slot: input.slot!, requestId: input.requestId });
+      return { input: { ...input, slot: input.slot! }, quick: null };
+    }
+    const quick = await this.orders.quickSettings(vertical);
+    if (!quick.enabled) throw new ConflictException("Quick delivery is not available right now. Please pick a delivery time.");
+    const now = Date.now();
+    // A minute ahead: the database only takes a slot that has not started.
+    const slot = { startsAt: new Date(now + 60_000).toISOString(), endsAt: new Date(now + quick.minutes * 60_000).toISOString() };
+    return { input: { ...input, slot }, quick };
+  }
+
+  /** GET /orders/quick — quick delivery per category: is it on, what it costs, how soon. */
+  @Get("quick")
+  async quick() {
+    const [meat, grocery] = await Promise.all([this.orders.quickSettings("meat"), this.orders.quickSettings("grocery")]);
+    return { meat, grocery };
+  }
+
   /** GET /orders/slots?vertical=meat|grocery — delivery windows the customer can pick right now (full ones left out for that category). */
   @Get("slots")
   slots(@Query("vertical") vertical?: string) {
@@ -91,9 +115,9 @@ export class OrdersController {
   @Post()
   async place(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const user = await requireUser(this.supabase, auth);
-    const input = parse(placeOrderSchema, body);
-    await this.slotCheck(user.id, "meat", input);
+    const { input, quick } = await this.timing(user.id, "meat", parse(placeOrderSchema, body));
     const result = await this.orders.placeOrder(user.id, input);
+    if (quick && !result.replayed) await this.orders.applyQuick(result.orderId, quick.fee);
     // Best single offer (automatic or the typed coupon) comes off the items total.
     // A repeat of a checkout already placed: the offer and the shop were handled the first time.
     if (!result.replayed) await this.offers.applyToOrder(user.id, result.orderId, input.couponCode).catch((e) => console.error("[offers] apply", e));
@@ -108,9 +132,14 @@ export class OrdersController {
   @Post("grocery")
   async placeGrocery(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const user = await requireUser(this.supabase, auth);
-    const input = parse(placeGroceryOrderSchema, body);
-    await this.slotCheck(user.id, "grocery", input);
+    const { input, quick } = await this.timing(user.id, "grocery", parse(placeGroceryOrderSchema, body));
     const result = await this.orders.placeGroceryOrder(user.id, input);
+    // The quick charge rides on the first order, like the delivery fee.
+    if (quick && !result.replayed) {
+      await this.orders.applyQuick(result.orderId, quick.fee);
+      result.orders[0].estAmount += quick.fee;
+      result.estAmount += quick.fee;
+    }
     // Shop offers: free items, the coupon this order earns, and the customer's own coupon.
     if (!result.replayed) {
       const amounts = await this.groceryOffers.applyToOrders(user.id, result.orders).catch((e) => (console.error("[offers] grocery apply", e), null));

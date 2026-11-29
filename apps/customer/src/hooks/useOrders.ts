@@ -183,6 +183,19 @@ export function useSlots(vertical?: "meat" | "grocery") {
   });
 }
 
+export type QuickTerms = { enabled: boolean; fee: number; minutes: number };
+
+/** Quick delivery (now, not a slot) per category: is it on, the extra charge and how soon. */
+export function useQuick(vertical: "meat" | "grocery") {
+  const q = useQuery({
+    queryKey: ["quick"],
+    queryFn: () => api<{ meat: QuickTerms; grocery: QuickTerms }>("/orders/quick"),
+    staleTime: 60_000,
+  });
+  const terms = q.data?.[vertical];
+  return terms?.enabled ? terms : null;
+}
+
 export type PlaceOrderResult = { orderId: string; displayId: string; estAmount: number; otp: string };
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -246,7 +259,7 @@ export function usePlaceOrder() {
 export function usePlaceGroceryOrder() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { addressId: string; slot: { startsAt: string; endsAt: string }; paymentMode: "cod" | "upi_on_delivery"; items: { masterProductId: string; qty: number; notes?: string }[] }) =>
+    mutationFn: (body: { addressId: string; slot?: { startsAt: string; endsAt: string }; quick?: boolean; paymentMode: "cod" | "upi_on_delivery"; items: { masterProductId: string; qty: number; notes?: string }[] }) =>
       submitOrder("/orders/grocery", body),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["delivery"] });

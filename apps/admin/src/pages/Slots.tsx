@@ -13,15 +13,15 @@ import { IconPlus, IconX } from "../ui/icons";
  */
 
 type Booked = { meat: number; grocery: number };
-type Slot = { id: string; startHour: number; endHour: number; isActive: boolean; meatLimit: number | null; groceryLimit: number | null; today: Booked; tomorrow: Booked };
-type Draft = { startHour: number; endHour: number; isActive: boolean; meatLimit: string; groceryLimit: string };
+type Slot = { id: string; startHour: number; endHour: number; isActive: boolean; meatLimit: number | null; groceryLimit: number | null; remindMin: number; releaseMin: number; today: Booked; tomorrow: Booked };
+type Draft = { startHour: number; endHour: number; isActive: boolean; meatLimit: string; groceryLimit: string; remindMin: string; releaseMin: string };
 type Offered = { startsAt: string; endsAt: string; day: "today" | "tomorrow"; label: string };
 
 const KEY = ["admin", "slots"];
 const h12 = (h: number) => `${h % 12 === 0 ? 12 : h % 12} ${h < 12 || h === 24 ? "AM" : "PM"}`;
 const HOURS = Array.from({ length: 25 }, (_, h) => h);
-const toDraft = (s: Slot): Draft => ({ startHour: s.startHour, endHour: s.endHour, isActive: s.isActive, meatLimit: s.meatLimit == null ? "" : String(s.meatLimit), groceryLimit: s.groceryLimit == null ? "" : String(s.groceryLimit) });
-const body = (d: Draft) => ({ startHour: d.startHour, endHour: d.endHour, isActive: d.isActive, meatLimit: d.meatLimit === "" ? null : Number(d.meatLimit), groceryLimit: d.groceryLimit === "" ? null : Number(d.groceryLimit) });
+const toDraft = (s: Slot): Draft => ({ startHour: s.startHour, endHour: s.endHour, isActive: s.isActive, meatLimit: s.meatLimit == null ? "" : String(s.meatLimit), groceryLimit: s.groceryLimit == null ? "" : String(s.groceryLimit), remindMin: String(s.remindMin ?? 45), releaseMin: String(s.releaseMin ?? 30) });
+const body = (d: Draft) => ({ startHour: d.startHour, endHour: d.endHour, isActive: d.isActive, meatLimit: d.meatLimit === "" ? null : Number(d.meatLimit), groceryLimit: d.groceryLimit === "" ? null : Number(d.groceryLimit), remindMin: Number(d.remindMin || 0), releaseMin: Number(d.releaseMin || 0) });
 
 export function SlotsPage() {
   const qc = useQueryClient();
@@ -60,9 +60,9 @@ export function SlotsPage() {
     <div className="pb-6">
       <PageHeader
         title="Delivery slots"
-        sub="The delivery times customers pick at checkout, in Indian time. Customers see today's and tomorrow's slots that start at least an hour from now. A limit stops new orders once a slot has that many; leave it empty for no limit."
+        sub="The delivery times customers pick at checkout, in Indian time. Customers see today's and tomorrow's slots that start at least an hour from now. A limit stops new orders once a slot has that many; leave it empty for no limit. For grocery, one rider takes all of a shop's orders for a slot: the shop is reminded to finish packing, then the rider is sent."
         actions={
-          <Btn kind="primary" onClick={() => setAdding({ startHour: nextFree(), endHour: Math.min(nextFree() + 1, 24), isActive: true, meatLimit: "", groceryLimit: "" })}>
+          <Btn kind="primary" onClick={() => setAdding({ startHour: nextFree(), endHour: Math.min(nextFree() + 1, 24), isActive: true, meatLimit: "", groceryLimit: "", remindMin: "45", releaseMin: "30" })}>
             <IconPlus size={14} /> Add slot
           </Btn>
         }
@@ -147,6 +147,7 @@ function SlotRow({
   bare?: boolean;
 }) {
   const bad = d.endHour <= d.startHour;
+  const badTimes = Number(d.releaseMin || 0) > Number(d.remindMin || 0) || Number(d.remindMin || 0) > 240;
   const use = (b: Booked | undefined, k: "meat" | "grocery", limit: string) => `${b?.[k] ?? 0}${limit === "" ? "" : ` / ${limit}`}`;
   return (
     <section className={bare ? "" : `card p-4 ${d.isActive ? "" : "opacity-70"}`}>
@@ -184,6 +185,14 @@ function SlotRow({
           Grocery orders, max
           <input inputMode="numeric" className={`${inputCls} mt-1 text-right font-bold`} placeholder="no limit" value={d.groceryLimit} onChange={(e) => onDraft({ ...d, groceryLimit: e.target.value.replace(/\D/g, "") })} />
         </label>
+        <label className="w-40 text-[11px] font-extrabold uppercase tracking-wide text-muted">
+          Remind shop, min before
+          <input inputMode="numeric" className={`${inputCls} mt-1 text-right font-bold`} value={d.remindMin} onChange={(e) => onDraft({ ...d, remindMin: e.target.value.replace(/\D/g, "") })} />
+        </label>
+        <label className="w-40 text-[11px] font-extrabold uppercase tracking-wide text-muted">
+          Send rider, min before
+          <input inputMode="numeric" className={`${inputCls} mt-1 text-right font-bold`} value={d.releaseMin} onChange={(e) => onDraft({ ...d, releaseMin: e.target.value.replace(/\D/g, "") })} />
+        </label>
         {booked && (
           <div className="text-[12px] text-muted">
             <div>
@@ -197,13 +206,14 @@ function SlotRow({
         <div className={`ml-auto flex items-center gap-2 ${bare ? "w-full justify-end pt-2" : ""}`}>
           {onCancel && <Btn onClick={onCancel} disabled={busy}>Cancel</Btn>}
           {onSave && (
-            <Btn kind="primary" onClick={onSave} busy={busy} disabled={bad}>
+            <Btn kind="primary" onClick={onSave} busy={busy} disabled={bad || badTimes}>
               {bare ? "Add slot" : "Save"}
             </Btn>
           )}
         </div>
       </div>
       {bad && <div className="mt-2 text-[12px] font-bold text-bad">The slot must end after it starts.</div>}
+      {badTimes && <div className="mt-2 text-[12px] font-bold text-bad">The reminder must come before the rider is sent, and at most 240 minutes before the slot.</div>}
       <div className="mt-2">
         <ErrorBox error={error} />
       </div>

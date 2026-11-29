@@ -5,8 +5,8 @@ import { useT, type TKey } from "@/i18n";
 import { palette, useTheme } from "@/theme";
 
 /** Small pill with the order status in the right colour family. */
-/** Grocery: accept and pack are one step for the shop, so the in-shop statuses all read "Packing". */
-const GROCERY_LABEL: Partial<Record<OrderStatus, TKey>> = { ACCEPTED: "stg_packing", PACKING: "stg_packing", PACKED: "stg_packing" };
+/** Grocery: accepted reads "Packing" (the shop starts packing at once); packed reads "Packed". */
+const GROCERY_LABEL: Partial<Record<OrderStatus, TKey>> = { ACCEPTED: "stg_packing", PACKING: "stg_packing" };
 
 /** The words for a status ("Delivered", "Packing"...). */
 export function statusKey(status: OrderStatus, vertical?: "meat" | "grocery"): TKey {

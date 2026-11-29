@@ -261,7 +261,7 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
     try {
       const { data: o } = await this.supabase.admin
         .from("orders")
-        .select("display_id, vertical_type, delivery_slots(starts_at, ends_at), order_items(id, unavailable)")
+        .select("display_id, vertical_type, is_quick, delivery_slots(starts_at, ends_at), order_items(id, unavailable)")
         .eq("id", orderId)
         .single();
       const n = ((o?.order_items as { unavailable: boolean }[]) ?? []).filter((i) => !i.unavailable).length;
@@ -276,8 +276,12 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
       if (waitingSince != null) {
         const mins = Math.max(1, Math.round((Date.now() - waitingSince) / 60_000));
         const waited = mins < 60 ? { en: `${mins} min`, ta: `${mins} நிமிடம்` } : { en: `${Math.floor(mins / 60)} hr ${mins % 60} min`, ta: `${Math.floor(mins / 60)} மணி ${mins % 60} நிமிடம்` };
-        en = { title: `Order ${id} is waiting`, body: `${when ? `For ${when.en} · ` : ""}waiting ${waited.en} · please accept` };
+        en = { title: `${o?.is_quick ? "Quick order" : "Order"} ${id} is waiting`, body: `${when ? `For ${when.en} · ` : ""}waiting ${waited.en} · please accept` };
         ta = { title: `ஆர்டர் ${id} காத்திருக்கிறது`, body: `${when ? `${when.ta} · ` : ""}${waited.ta} காத்திருக்கிறது · ஏற்றுக்கொள்ளுங்கள்` };
+      } else if (o?.is_quick) {
+        // Quick delivery: the customer paid extra to get it fast.
+        en = { title: `Quick order ${id}`, body: `${items.en} · accept and pack it right away` };
+        ta = { title: `விரைவு ஆர்டர் ${id}`, body: `${items.ta} · உடனே ஏற்று பேக் செய்யுங்கள்` };
       } else if (later && when) {
         en = { title: `New order ${id} for ${when.en}`, body: `${items.en} · accept now, prepare later` };
         ta = { title: `புதிய ஆர்டர் ${id} · ${when.ta}`, body: `${items.ta} · இப்போது ஏற்கவும், பிறகு தயார் செய்யவும்` };

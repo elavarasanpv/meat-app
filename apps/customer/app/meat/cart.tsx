@@ -10,7 +10,7 @@ import { EmptyCart } from "@/components/EmptyCart";
 import { GlassDock } from "@/components/GlassDock";
 import { Icon } from "@/components/Icon";
 import { useHomePincode } from "@/hooks/useOffers";
-import { usePlaceOrder, useSelectedAddress, useSlots } from "@/hooks/useOrders";
+import { usePlaceOrder, useQuick, useSelectedAddress, useSlots } from "@/hooks/useOrders";
 import { useLocalName, useT } from "@/i18n";
 import { dayLabel, slotWindow } from "@/lib/format";
 import { cartImage } from "@/lib/images";
@@ -42,6 +42,7 @@ export default function MeatCartScreen() {
   const setVertical = useVertical((s) => s.set);
   const bill = useBill(useHomePincode());
   const slots = useSlots("meat");
+  const quick = useQuick("meat");
   const place = usePlaceOrder();
   const [error, setError] = useState<string | null>(null);
 
@@ -117,6 +118,13 @@ export default function MeatCartScreen() {
             </Pressable>
           </View>
 
+          {quick ? (
+            <Pressable onPress={() => router.push("/checkout")} accessibilityRole="button" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: c.surface2 }}>
+              <Icon name="scooter" color={c.primary} size={18} />
+              <AppText variant="caption" color={c.price} style={{ flex: 1, lineHeight: 16 }}>{t("quickCartHint", { n: quick.minutes })} · {quick.fee > 0 ? t("quickExtra", { amt: quick.fee }) : t("quickNoExtra")}</AppText>
+            </Pressable>
+          ) : null}
+
           {items.map((item, i) => {
             const img = cartImage(item);
             const step = qtyStep(item.unit, item.step);
@@ -178,7 +186,7 @@ export default function MeatCartScreen() {
           <ShopClosedNote productIds={items.map((i) => i.productId)} />
           {error ? <AppText variant="caption" color={c.danger} style={{ textAlign: "center", fontSize: 11.5 }}>{error}</AppText> : null}
           {single ? (
-            <Button label={`${t("placeOrder")} · ₹ ${bill.toPay}`} onPress={placeNow} loading={place.isPending} disabled={bill.belowMin || !slot} />
+            <Button label={`${t("placeOrder")} · ₹ ${bill.toPay}`} onPress={slot || !quick ? placeNow : () => router.push("/checkout")} loading={place.isPending} disabled={bill.belowMin || (!slot && !quick)} />
           ) : (
             <Button label={t("selectAddress")} onPress={() => router.push("/checkout")} disabled={bill.belowMin} />
           )}

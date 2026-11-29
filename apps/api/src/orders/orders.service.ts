@@ -2,9 +2,12 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { couponsAfterTransition } from "../grocery-offers/order-hooks";
 import { randomInt } from "node:crypto";
 import * as bcrypt from "bcryptjs";
-import { CUSTOMER_CANCELLABLE, canTransition, type AddOrderItemsInput, type CancelOrderInput, type OrderStatus, type PlaceGroceryOrderInput, type PlaceOrderInput, type RateOrderInput } from "@thanjozmart/shared";
+import { CUSTOMER_CANCELLABLE, canTransition, type AddOrderItemsInput, type CancelOrderInput, type DeliverySlotInput, type OrderStatus, type PlaceGroceryOrderInput, type PlaceOrderInput, type RateOrderInput } from "@thanjozmart/shared";
 import { PushService } from "../push/push.service";
 import { SupabaseService } from "../supabase.service";
+
+/** An order input whose delivery time is settled (picked by the customer, or set for a quick delivery). */
+type Slotted = { slot: DeliverySlotInput };
 
 @Injectable()
 export class OrdersService {
@@ -19,7 +22,7 @@ export class OrdersService {
    * history). A repeat of the same checkout (same requestId) returns the order
    * made the first time, with `replayed: true`.
    */
-  async placeOrder(customerId: string, input: PlaceOrderInput) {
+  async placeOrder(customerId: string, input: PlaceOrderInput & Slotted) {
     const { rows, otp } = await this.placeOnce(customerId, "meat", input, input.items.map((i) => ({ product_id: i.productId, qty: i.qty, size: i.size ?? null, notes: i.notes ?? null })));
     const row = rows[0];
     return { orderId: row.order_id, displayId: row.display_id, estAmount: Number(row.est_amount), otp, replayed: row.replayed };
@@ -31,14 +34,14 @@ export class OrdersService {
    * and returns one row per order. Same OTP for the whole group, fee read from
    * delivery_fee_rules. Repeats of the same checkout get the same orders back.
    */
-  async placeGroceryOrder(customerId: string, input: PlaceGroceryOrderInput) {
+  async placeGroceryOrder(customerId: string, input: PlaceGroceryOrderInput & Slotted) {
     const { rows, otp } = await this.placeOnce(customerId, "grocery", input, input.items.map((i) => ({ master_product_id: i.masterProductId, qty: i.qty, notes: i.notes ?? null })));
     const orders = rows.map((r) => ({ orderId: r.order_id, displayId: r.display_id, estAmount: Number(r.est_amount), dealerId: r.dealer_id as string }));
     // The first order carries the fee and the most lines; the app opens that one.
     return { ...orders[0], estAmount: orders.reduce((s, o) => s + o.estAmount, 0), otp, orders, replayed: rows[0].replayed };
   }
 
-  private async placeOnce(customerId: string, vertical: "meat" | "grocery", input: Pick<PlaceOrderInput, "addressId" | "slot" | "paymentMode" | "requestId">, items: unknown[]) {
+  private async placeOnce(customerId: string, vertical: "meat" | "grocery", input: Pick<PlaceOrderInput, "addressId" | "paymentMode" | "requestId"> & Slotted, items: unknown[]) {
     const otp = String(randomInt(1000, 10000)); // 4 digits, never leading zero
     const otpHash = await bcrypt.hash(otp, 8);
     const { data, error } = await this.supabase.admin.rpc("place_order_once", {
@@ -61,6 +64,29 @@ export class OrdersService {
     const rows = (Array.isArray(data) ? data : [data]) as { order_id: string; display_id: string; est_amount: number; dealer_id: string | null; otp: string | null; replayed: boolean }[];
     // A repeat carries the OTP stored the first time, not the one generated just now.
     return { rows, otp: rows[0].replayed ? (rows[0].otp ?? "") : otp };
+  }
+
+  /** Quick delivery as the admin set it for this category. */
+  async quickSettings(vertical: "meat" | "grocery") {
+    const { data } = await this.supabase.admin.from("verticals").select("quick_enabled, quick_fee, quick_minutes").eq("type", vertical).maybeSingle();
+    return { enabled: !!data?.quick_enabled, fee: Number(data?.quick_fee ?? 0), minutes: Number(data?.quick_minutes ?? 30) };
+  }
+
+  /**
+   * Mark a just-placed order as quick and add its charge. The charge goes into
+   * delivery_fee (and so into the estimate), with quick_fee keeping the part
+   * that is the quick charge. Only the first call changes anything.
+   */
+  async applyQuick(orderId: string, fee: number) {
+    const db = this.supabase.admin;
+    const { data: o } = await db.from("orders").select("est_amount, delivery_fee, is_quick").eq("id", orderId).maybeSingle();
+    if (!o || o.is_quick) return;
+    const { error } = await db
+      .from("orders")
+      .update({ is_quick: true, quick_fee: fee, delivery_fee: Number(o.delivery_fee ?? 0) + fee, est_amount: Number(o.est_amount) + fee })
+      .eq("id", orderId)
+      .eq("is_quick", false);
+    if (error) throw new BadRequestException(error.message);
   }
 
   /** The order a checkout id became, or null if that attempt never reached the database. */
@@ -244,9 +270,10 @@ export function cashLine(paymentMode: string | null | undefined, amount: number)
   return { en: "", ta: "" };
 }
 
-/** Grocery overrides: the shop accepts and packs in one go, so PACKED (automatic) stays silent. */
+/** Grocery overrides: accepting starts the packing, so PACKING and PACKED stay silent (the next news is the rider). */
 const GROCERY_STATUS_PUSH: Partial<Record<OrderStatus, PushMaker | undefined>> = {
   ACCEPTED: () => ({ title: "Shop accepted your order", body: "They're packing it now; a rider will be assigned soon.", ta: { title: "கடை உங்கள் ஆர்டரை ஏற்றது", body: "இப்போது பேக் செய்கிறார்கள்; விரைவில் ரைடர் ஒதுக்கப்படுவார்." } }),
+  PACKING: undefined,
   PACKED: undefined,
 };
 /** PICKED_UP is silent: pickup moves the order straight on to OUT_FOR_DELIVERY, which carries the "on the way" push. */

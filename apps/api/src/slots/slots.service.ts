@@ -3,7 +3,7 @@ import { upcomingSlots, type DeliverySlot } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 
 type Vertical = "meat" | "grocery";
-type Window = { id: string; start_hour: number; end_hour: number; is_active: boolean; meat_limit: number | null; grocery_limit: number | null };
+type Window = { id: string; start_hour: number; end_hour: number; is_active: boolean; meat_limit: number | null; grocery_limit: number | null; remind_min: number; release_min: number };
 
 /**
  * Delivery time slots, set by the admin (slot_windows). Customers get today's
@@ -21,7 +21,7 @@ export class SlotsService {
 
   private async windows(fresh = false): Promise<Window[]> {
     if (!fresh && this.cache && Date.now() - this.cache.at < 30_000) return this.cache.rows;
-    const { data, error } = await this.db.from("slot_windows").select("id, start_hour, end_hour, is_active, meat_limit, grocery_limit").order("start_hour").order("end_hour");
+    const { data, error } = await this.db.from("slot_windows").select("id, start_hour, end_hour, is_active, meat_limit, grocery_limit, remind_min, release_min").order("start_hour").order("end_hour");
     if (error) throw new BadRequestException(error.message);
     this.cache = { at: Date.now(), rows: (data ?? []) as Window[] };
     return this.cache.rows;
@@ -87,12 +87,14 @@ export class SlotsService {
       isActive: w.is_active,
       meatLimit: w.meat_limit,
       groceryLimit: w.grocery_limit,
+      remindMin: w.remind_min,
+      releaseMin: w.release_min,
       today: used.get(atIst(days[0], w.start_hour)) ?? { meat: 0, grocery: 0 },
       tomorrow: used.get(atIst(days[1], w.start_hour)) ?? { meat: 0, grocery: 0 },
     }));
   }
 
-  async save(input: { startHour: number; endHour: number; isActive: boolean; meatLimit: number | null; groceryLimit: number | null }, id?: string) {
+  async save(input: { startHour: number; endHour: number; isActive: boolean; meatLimit: number | null; groceryLimit: number | null; remindMin?: number; releaseMin?: number }, id?: string) {
     if (input.endHour <= input.startHour) throw new BadRequestException("The slot must end after it starts");
     const ws = await this.windows(true);
     if (id && !ws.some((w) => w.id === id)) throw new NotFoundException("Slot not found");
@@ -100,7 +102,10 @@ export class SlotsService {
       const clash = ws.find((w) => w.id !== id && w.is_active && w.start_hour < input.endHour && input.startHour < w.end_hour);
       if (clash) throw new ConflictException(`It overlaps the ${label(clash.start_hour, clash.end_hour)} slot`);
     }
-    const row = { start_hour: input.startHour, end_hour: input.endHour, is_active: input.isActive, meat_limit: input.meatLimit, grocery_limit: input.groceryLimit };
+    const remind = input.remindMin ?? 45;
+    const release = input.releaseMin ?? 30;
+    if (release > remind) throw new BadRequestException("The reminder must come before the rider leaves");
+    const row = { start_hour: input.startHour, end_hour: input.endHour, is_active: input.isActive, meat_limit: input.meatLimit, grocery_limit: input.groceryLimit, remind_min: remind, release_min: release };
     const { error } = id ? await this.db.from("slot_windows").update(row).eq("id", id) : await this.db.from("slot_windows").insert(row);
     if (error) throw new BadRequestException(error.message);
     this.cache = null;

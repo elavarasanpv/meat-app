@@ -7,7 +7,7 @@ import { Button } from "@/components/Button";
 import { ConfirmSheet } from "@/components/ConfirmSheet";
 import { Icon } from "@/components/Icon";
 import { ErrorState, Skeleton } from "@/components/States";
-import { useAddresses, useDeleteAddress, usePlaceGroceryOrder, usePlaceOrder, useSelectedAddress, useSlots, type Slot } from "@/hooks/useOrders";
+import { useAddresses, useDeleteAddress, usePlaceGroceryOrder, usePlaceOrder, useQuick, useSelectedAddress, useSlots, type Slot } from "@/hooks/useOrders";
 import { useChosenAddress } from "@/store/address";
 import { useT } from "@/i18n";
 import { ShopClosedNote } from "@/components/ShopClosedNote";
@@ -38,6 +38,10 @@ export default function CheckoutScreen() {
   const addressId = chosen?.id ?? null;
   const setAddressId = useChosenAddress((s) => s.set);
   const [slot, setSlot] = useState<Slot | null>(null);
+  // Quick delivery: now instead of a slot, for an extra charge. Only when the admin has it on.
+  const quickTerms = useQuick(vertical === "grocery" ? "grocery" : "meat");
+  const [wantQuick, setWantQuick] = useState(false);
+  const quick = wantQuick ? quickTerms : null;
   const [payment, setPayment] = useState<Payment>("cod");
   const [error, setError] = useState<string | null>(null);
 
@@ -51,29 +55,35 @@ export default function CheckoutScreen() {
   useEffect(() => {
     if (!slot && slots.data?.length) setSlot(slots.data[0]);
   }, [slots.data]);
+  // No slot left but quick delivery is on: start on quick.
+  useEffect(() => {
+    if (quickTerms && slots.data && slots.data.length === 0) setWantQuick(true);
+  }, [quickTerms?.enabled, slots.data]);
 
   const pincode = (addresses.data ?? []).find((a) => a.id === addressId)?.pincode;
-  const bill = useBill(pincode, addressId ?? undefined);
+  const base = useBill(pincode, addressId ?? undefined);
+  const bill = quick ? { ...base, quickFee: quick.fee, toPay: base.toPay + quick.fee } : base;
   const { toPay } = bill;
   const coupon = useCart((s) => s.coupon);
 
-  const canPlace = items.length > 0 && !!addressId && !!slot && !bill.belowMin && !place.isPending && !placeGrocery.isPending;
+  const canPlace = items.length > 0 && !!addressId && (!!slot || !!quick) && !bill.belowMin && !place.isPending && !placeGrocery.isPending;
 
   async function placeOrder() {
-    if (!addressId || !slot) return;
+    if (!addressId || (!slot && !quick)) return;
     setError(null);
+    const when = quick ? { quick: true } : { slot: { startsAt: slot!.startsAt, endsAt: slot!.endsAt } };
     try {
       const result =
         vertical === "grocery"
           ? await placeGrocery.mutateAsync({
               addressId,
-              slot: { startsAt: slot.startsAt, endsAt: slot.endsAt },
+              ...when,
               paymentMode: payment,
               items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty, notes: i.notes })),
             })
           : await place.mutateAsync({
               addressId,
-              slot: { startsAt: slot.startsAt, endsAt: slot.endsAt },
+              ...when,
               paymentMode: payment,
               items: items.map((i) => ({ productId: i.productId, qty: i.qty, size: i.size, notes: i.notes })),
               couponCode: coupon ?? undefined,
@@ -193,6 +203,28 @@ export default function CheckoutScreen() {
         {/* Slot */}
         <View style={card}>
           <AppText variant="subtitle" numberOfLines={1} style={{ height: 24 }}>{t("deliverySlot")}</AppText>
+          {quickTerms ? (
+            <Pressable
+              onPress={() => setWantQuick(!wantQuick)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: wantQuick }}
+              style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 12, borderRadius: 14, borderWidth: 1.5, borderColor: wantQuick ? c.primary : c.border, backgroundColor: wantQuick ? c.tintSoft : c.surface }}
+            >
+              <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: c.tint, alignItems: "center", justifyContent: "center" }}>
+                <Icon name="scooter" color={c.primary} size={24} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <AppText variant="bodyBold">{t("quickDelivery")}</AppText>
+                <AppText variant="caption" muted style={{ lineHeight: 16 }}>
+                  {t("quickWithin", { n: quickTerms.minutes })} · {quickTerms.fee > 0 ? t("quickExtra", { amt: quickTerms.fee }) : t("quickNoExtra")}
+                </AppText>
+              </View>
+              <View style={{ width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: wantQuick ? c.primary : c.border, alignItems: "center", justifyContent: "center" }}>
+                {wantQuick ? <View style={{ width: 11, height: 11, borderRadius: 6, backgroundColor: c.primary }} /> : null}
+              </View>
+            </Pressable>
+          ) : null}
+          {quickTerms ? <AppText variant="label" muted>{t("quickOrPick")}</AppText> : null}
           {queryState(slots).loading ? (
             <View style={{ flexDirection: "row", gap: 8 }}>
               <Skeleton style={{ width: 90, height: 46, borderRadius: 23 }} />
@@ -202,7 +234,7 @@ export default function CheckoutScreen() {
           ) : queryState(slots).failed ? (
             <ErrorState compact onRetry={() => slots.refetch()} />
           ) : slots.data && slots.data.length === 0 ? (
-            <AppText muted>{t("noSlots")}</AppText>
+            <AppText muted>{t(quickTerms ? "noSlotsQuick" : "noSlots")}</AppText>
           ) : (
             (["today", "tomorrow"] as const).map((day) =>
               byDay(day).length ? (
@@ -210,9 +242,9 @@ export default function CheckoutScreen() {
                   <AppText variant="label" muted numberOfLines={1}>{t(day)}</AppText>
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                     {byDay(day).map((s) => {
-                      const selected = slot?.startsAt === s.startsAt;
+                      const selected = !wantQuick && slot?.startsAt === s.startsAt;
                       return (
-                        <Pressable key={s.startsAt} onPress={() => setSlot(s)} accessibilityRole="button" style={chip(selected)}>
+                        <Pressable key={s.startsAt} onPress={() => (setSlot(s), setWantQuick(false))} accessibilityRole="button" style={chip(selected)}>
                           <AppText variant="bodyBold" color={selected ? c.price : c.ink} numberOfLines={1} style={{ fontSize: 13 }}>{s.label}</AppText>
                         </Pressable>
                       );

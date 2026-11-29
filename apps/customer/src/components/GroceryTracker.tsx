@@ -40,6 +40,8 @@ export function GroceryTracker({ status, window }: { status: OrderStatus; window
   const t = useT();
   const idx = STOP_OF[status] ?? 0;
   const onTheWay = status === "OUT_FOR_DELIVERY";
+  // Packed and waiting for its rider: same stop as packing, its own words.
+  const head: TKey = onTheWay ? "gt_onway" : status === "PACKED" ? "gt_packed" : TITLE[idx];
 
   // A light tap when the stage moves on; the line itself is static (rural phones, no jank).
   const last = useRef(idx);
@@ -54,7 +56,7 @@ export function GroceryTracker({ status, window }: { status: OrderStatus; window
   return (
     <View style={{ borderRadius: 24, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, padding: 18, gap: 14 }}>
       <View style={{ gap: 2 }}>
-        <AppText variant="title" numberOfLines={1} style={{ fontSize: 22, lineHeight: 28 }}>{t(onTheWay ? "gt_onway" : TITLE[idx])}</AppText>
+        <AppText variant="title" style={{ fontSize: 22, lineHeight: 28 }}>{t(head)}</AppText>
         {window ? (
           <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
             <AppText variant="caption" muted numberOfLines={1}>{t(idx === 3 ? "gt_deliveredSub" : "gt_arrives")}</AppText>
@@ -81,7 +83,7 @@ export function GroceryTracker({ status, window }: { status: OrderStatus; window
         </View>
       </View>
 
-      <AppText variant="caption" muted numberOfLines={2}>{t(onTheWay ? "gt_onway_body" : (`${TITLE[idx]}_body` as TKey))}</AppText>
+      <AppText variant="caption" muted>{t(`${head}_body` as TKey)}</AppText>
     </View>
   );
 }

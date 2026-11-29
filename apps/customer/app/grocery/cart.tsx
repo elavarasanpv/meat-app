@@ -7,7 +7,7 @@ import { useBill } from "@/components/BillSummary";
 import { EmptyCart } from "@/components/EmptyCart";
 import { GroceryCart } from "@/components/GroceryCart";
 import { useHomePincode } from "@/hooks/useOffers";
-import { usePlaceGroceryOrder, useSelectedAddress, useSlots } from "@/hooks/useOrders";
+import { usePlaceGroceryOrder, useQuick, useSelectedAddress, useSlots } from "@/hooks/useOrders";
 import { useT } from "@/i18n";
 import { orderErrorMessage } from "@/lib/network";
 import { useCart } from "@/store/cart";
@@ -28,6 +28,7 @@ export default function GroceryCartScreen() {
   const pincode = useHomePincode();
   const bill = useBill(pincode);
   const slots = useSlots("grocery");
+  const quick = useQuick("grocery");
   const items = useCart((s) => s.items);
   const clearCart = useCart((s) => s.clear);
   const setVertical = useVertical((s) => s.set);
@@ -77,7 +78,7 @@ export default function GroceryCartScreen() {
           onBack={back}
           cta={
             single
-              ? { label: `${t("placeOrder")} · ₹ ${bill.toPay}`, onPress: placeNow, busy: place.isPending, disabled: bill.belowMin || !slot }
+              ? { label: `${t("placeOrder")} · ₹ ${bill.toPay}`, onPress: slot || !quick ? placeNow : () => router.push("/checkout"), busy: place.isPending, disabled: bill.belowMin || (!slot && !quick) }
               : { label: t("selectAddress"), onPress: () => router.push("/checkout"), disabled: bill.belowMin }
           }
           address={single}

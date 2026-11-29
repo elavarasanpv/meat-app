@@ -16,7 +16,7 @@ import { ask } from "../ui/confirm";
 type Rule = { id: string; verticalType: string; pincode: string | null; minOrder: number; fee: number; freeAbove: number | null; isActive: boolean; updatedAt: string | null };
 type ChargeMode = "none" | "percent" | "flat";
 type ShopCharge = { id: string; name: string; mode: ChargeMode | null; value: number | null; earned?: number; orders?: number; pending?: number };
-type VerticalTerms = { type: string; label: string; isLive: boolean; firstOrderFree: boolean; defaultRule: Rule | null; pincodeRules: Rule[]; appCharge: { mode: ChargeMode; value: number }; shops: ShopCharge[] };
+type VerticalTerms = { type: string; label: string; isLive: boolean; firstOrderFree: boolean; defaultRule: Rule | null; pincodeRules: Rule[]; appCharge: { mode: ChargeMode; value: number }; shops: ShopCharge[]; quick: { enabled: boolean; fee: number; minutes: number }; batchMax: number };
 type TestResult = {
   rule: "none" | "default" | "pincode";
   rulePincode: string | null;
@@ -115,6 +115,10 @@ function VerticalPanel({ v }: { v: VerticalTerms }) {
             </ul>
           )}
         </section>
+
+        <QuickCard v={v} onSaved={refresh} />
+
+        {v.type === "grocery" && <SlotTripCard v={v} onSaved={refresh} />}
 
         {v.type === "grocery" && <AppChargeCard v={v} onSaved={refresh} />}
 
@@ -234,6 +238,100 @@ function PincodeModal({ vertical, draft, onClose, onSaved }: { vertical: string;
         </div>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Quick delivery: the customer asks for the order now instead of a time slot
+ * and pays an extra charge on top of the delivery fee. The shop is told to
+ * pack it right away.
+ */
+function QuickCard({ v, onSaved }: { v: VerticalTerms; onSaved: () => void }) {
+  const cur = v.quick;
+  const [fee, setFee] = useState(String(cur.fee));
+  const [minutes, setMinutes] = useState(String(cur.minutes));
+  useEffect(() => {
+    setFee(String(cur.fee));
+    setMinutes(String(cur.minutes));
+  }, [cur.fee, cur.minutes]);
+  const save = useMutation({
+    mutationFn: (enabled: boolean) => api("/admin/delivery/quick", { method: "PATCH", body: { verticalType: v.type, enabled, fee: num(fee), minutes: num(minutes) } }),
+    onSuccess: onSaved,
+  });
+  const f = num(fee);
+  const m = num(minutes);
+  const bad = !Number.isFinite(f) || f < 0 || f > 1000 ? "The charge must be between ₹0 and ₹1,000." : !Number.isInteger(m) || m < 10 || m > 180 ? "The time must be 10 to 180 minutes." : null;
+  const changed = f !== cur.fee || m !== cur.minutes;
+  const name = v.label.toLowerCase();
+  return (
+    <section className="card">
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="card-title">Quick delivery</div>
+          <div className="card-sub">
+            At checkout the customer can ask for the order now instead of picking a time. They pay this charge on top of the delivery fee, even when delivery is free. The shop
+            is told to pack it right away.
+          </div>
+        </div>
+        <Chip tone={cur.enabled ? "ok" : "mute"}>{cur.enabled ? "On" : "Off"}</Chip>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Quick delivery charge (₹)" hint="0 = no extra charge.">
+          <input className={inputCls} type="number" min={0} inputMode="numeric" value={fee} onChange={(e) => setFee(e.target.value)} />
+        </Field>
+        <Field label="Delivered within (minutes)" hint="The time shown to the customer.">
+          <input className={inputCls} type="number" min={10} max={180} inputMode="numeric" value={minutes} onChange={(e) => setMinutes(e.target.value)} />
+        </Field>
+      </div>
+      <ErrorBox error={bad ? new Error(bad) : save.error} />
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        {changed && <Btn onClick={() => { setFee(String(cur.fee)); setMinutes(String(cur.minutes)); }}>Undo</Btn>}
+        <Btn busy={save.isPending} disabled={!changed || !!bad} onClick={() => save.mutate(cur.enabled)}>
+          Save
+        </Btn>
+        <Btn
+          kind={cur.enabled ? "ghost" : "primary"}
+          disabled={save.isPending || !!bad}
+          onClick={async () => {
+            if (cur.enabled) return save.mutate(false);
+            if (await ask({ title: `Switch on quick delivery for ${name}?`, body: `Customers will see it at checkout: delivery within ${m} minutes for ${f > 0 ? `${inr(f)} extra` : "no extra charge"}.`, yes: "Switch on" })) save.mutate(true);
+          }}
+        >
+          {cur.enabled ? "Switch off" : "Switch on"}
+        </Btn>
+      </div>
+    </section>
+  );
+}
+
+/** How many grocery slot orders one rider collects from a shop in one trip. */
+function SlotTripCard({ v, onSaved }: { v: VerticalTerms; onSaved: () => void }) {
+  const [max, setMax] = useState(String(v.batchMax));
+  useEffect(() => setMax(String(v.batchMax)), [v.batchMax]);
+  const save = useMutation({ mutationFn: () => api("/admin/delivery/batch", { method: "PATCH", body: { max: num(max) } }), onSuccess: onSaved });
+  const n = num(max);
+  const bad = !Number.isInteger(n) || n < 1 || n > 30 ? "Enter 1 to 30 orders." : null;
+  return (
+    <section className="card">
+      <div className="mb-3">
+        <div className="card-title">Slot trips · one rider per shop and slot</div>
+        <div className="card-sub">
+          A shop's grocery orders for the same delivery time go with one rider. The rider is called when all of them are packed. More orders than this number are split
+          into a second trip. The reminder and leaving times are set for each slot on the Delivery slots page.
+        </div>
+      </div>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-48">
+          <Field label="Orders per rider trip">
+            <input className={inputCls} type="number" min={1} max={30} inputMode="numeric" value={max} onChange={(e) => setMax(e.target.value)} />
+          </Field>
+        </div>
+        <Btn kind="primary" busy={save.isPending} disabled={!!bad || n === v.batchMax} onClick={() => save.mutate()}>
+          Save
+        </Btn>
+      </div>
+      <ErrorBox error={bad ? new Error(bad) : save.error} />
+    </section>
   );
 }
 
