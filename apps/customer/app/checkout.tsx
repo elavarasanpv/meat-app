@@ -7,7 +7,7 @@ import { Button } from "@/components/Button";
 import { ConfirmSheet } from "@/components/ConfirmSheet";
 import { Icon } from "@/components/Icon";
 import { ErrorState, Skeleton } from "@/components/States";
-import { useAddresses, useDeleteAddress, usePlaceGroceryOrder, usePlaceOrder, useQuick, useSelectedAddress, useSlots, type Slot } from "@/hooks/useOrders";
+import { useAddresses, useDeleteAddress, usePlaceGroceryOrder, usePlaceOrder, useQuick, useChosenSlot, useSelectedAddress, type Slot } from "@/hooks/useOrders";
 import { useChosenAddress } from "@/store/address";
 import { useT } from "@/i18n";
 import { ShopClosedNote } from "@/components/ShopClosedNote";
@@ -31,13 +31,13 @@ export default function CheckoutScreen() {
   const place = usePlaceOrder();
   const placeGrocery = usePlaceGroceryOrder();
   const vertical = cartVertical(items);
-  const slots = useSlots(vertical === "grocery" ? "grocery" : "meat");
+  // The time picked in the cart; changing it here changes it there too.
+  const { slots, slot, setSlot } = useChosenSlot(vertical === "grocery" ? "grocery" : "meat");
 
   // Starts on the chosen delivery address; picking another one here changes it everywhere.
   const chosen = useSelectedAddress();
   const addressId = chosen?.id ?? null;
   const setAddressId = useChosenAddress((s) => s.set);
-  const [slot, setSlot] = useState<Slot | null>(null);
   // Quick delivery: now instead of a slot, for an extra charge. Only when the admin has it on.
   const quickTerms = useQuick(vertical === "grocery" ? "grocery" : "meat");
   const [wantQuick, setWantQuick] = useState(false);
@@ -52,9 +52,6 @@ export default function CheckoutScreen() {
     await removeAddress.mutateAsync(deleteId).catch(() => {});
     setDeleteId(null);
   }
-  useEffect(() => {
-    if (!slot && slots.data?.length) setSlot(slots.data[0]);
-  }, [slots.data]);
   // No slot left but quick delivery is on: start on quick.
   useEffect(() => {
     if (quickTerms && slots.data && slots.data.length === 0) setWantQuick(true);

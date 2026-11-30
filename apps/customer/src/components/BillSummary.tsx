@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { View } from "react-native";
 import { AppText } from "./AppText";
 import { Icon } from "./Icon";
@@ -34,7 +35,7 @@ export function useBill(pincode?: string, addressId?: string) {
 }
 
 
-export function BillSummary({ bill }: { bill: ReturnType<typeof useBill> }) {
+export function BillSummary({ bill, beforeBill }: { bill: ReturnType<typeof useBill>; beforeBill?: ReactNode }) {
   const { c } = useTheme();
   const t = useT();
   const q = bill.quote;
@@ -48,6 +49,7 @@ export function BillSummary({ bill }: { bill: ReturnType<typeof useBill> }) {
         </View>
       ) : null}
       <BasketPerks quote={bill.shopOffers} />
+      {beforeBill}
       <View style={{ padding: 16, borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, gap: 8 }}>
         <View style={row}>
           <AppText variant="caption" muted>{t("itemTotal")}</AppText>

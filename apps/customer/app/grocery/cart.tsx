@@ -7,7 +7,7 @@ import { useBill } from "@/components/BillSummary";
 import { EmptyCart } from "@/components/EmptyCart";
 import { GroceryCart } from "@/components/GroceryCart";
 import { useHomePincode } from "@/hooks/useOffers";
-import { usePlaceGroceryOrder, useQuick, useSelectedAddress, useSlots } from "@/hooks/useOrders";
+import { usePlaceGroceryOrder, useChosenSlot, useQuick, useSelectedAddress } from "@/hooks/useOrders";
 import { useT } from "@/i18n";
 import { orderErrorMessage } from "@/lib/network";
 import { useCart } from "@/store/cart";
@@ -17,7 +17,7 @@ import { Accent, useTheme, withAccent } from "@/theme";
 /**
  * Full-screen grocery cart (no tab bar): back arrow to Home. The bottom
  * button depends on the address book — exactly one address places the
- * order right here (shown slot, cash on delivery); none or several sends
+ * order right here (picked slot, cash on delivery); none or several sends
  * the customer to checkout to pick one.
  */
 export default function GroceryCartScreen() {
@@ -27,7 +27,7 @@ export default function GroceryCartScreen() {
   const router = useRouter();
   const pincode = useHomePincode();
   const bill = useBill(pincode);
-  const slots = useSlots("grocery");
+  const { slot } = useChosenSlot("grocery");
   const quick = useQuick("grocery");
   const items = useCart((s) => s.items);
   const clearCart = useCart((s) => s.clear);
@@ -36,7 +36,6 @@ export default function GroceryCartScreen() {
   const [error, setError] = useState<string | null>(null);
 
   const single = useSelectedAddress();
-  const slot = slots.data?.[0];
 
   const back = () => {
     setVertical("grocery");

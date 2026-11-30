@@ -512,6 +512,7 @@ export const ta: Record<keyof typeof en, string> = {
   selectAddress: "முகவரி தேர்வு",
   oneItem: "1 பொருள்",
   changeSlot: "நேரம் மாற்று",
+  deliverAt: "டெலிவரி எப்போது?",
   change: "மாற்று",
   deliveringTo: "டெலிவரி முகவரி",
   select: "தேர்வு",

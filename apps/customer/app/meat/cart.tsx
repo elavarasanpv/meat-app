@@ -10,9 +10,8 @@ import { EmptyCart } from "@/components/EmptyCart";
 import { GlassDock } from "@/components/GlassDock";
 import { Icon } from "@/components/Icon";
 import { useHomePincode } from "@/hooks/useOffers";
-import { usePlaceOrder, useQuick, useSelectedAddress, useSlots } from "@/hooks/useOrders";
+import { usePlaceOrder, useChosenSlot, useQuick, useSelectedAddress } from "@/hooks/useOrders";
 import { useLocalName, useT } from "@/i18n";
-import { dayLabel, slotWindow } from "@/lib/format";
 import { cartImage } from "@/lib/images";
 import { orderErrorMessage } from "@/lib/network";
 import { formatQty, lineTotal, qtyStep, useCart } from "@/store/cart";
@@ -20,12 +19,13 @@ import { useVertical } from "@/store/vertical";
 import { radius, useTheme } from "@/theme";
 import { Photo } from "@/components/Photo";
 import { ShopClosedNote } from "@/components/ShopClosedNote";
+import { SlotCard } from "@/components/SlotCard";
 
 /**
  * Full-screen meat cart (no tab bar), laid out like the grocery one: back
- * arrow to Home, the slot box with the lines inside it, "Forgot something?",
- * coupon + bill, and one full-width button pinned at the bottom. Exactly one
- * saved address places the order right here (shown slot, cash on delivery);
+ * arrow to Home, the lines, "Forgot something?", coupon, the delivery time
+ * right above the bill, and one full-width button pinned at the bottom. Exactly one
+ * saved address places the order right here (picked slot, cash on delivery);
  * none or several sends the customer to checkout to pick one.
  */
 export default function MeatCartScreen() {
@@ -41,13 +41,12 @@ export default function MeatCartScreen() {
   const coupon = useCart((s) => s.coupon);
   const setVertical = useVertical((s) => s.set);
   const bill = useBill(useHomePincode());
-  const slots = useSlots("meat");
+  const { slots, slot, setSlot } = useChosenSlot("meat");
   const quick = useQuick("meat");
   const place = usePlaceOrder();
   const [error, setError] = useState<string | null>(null);
 
   const single = useSelectedAddress();
-  const slot = slots.data?.[0];
 
   const back = () => {
     setVertical("meat");
@@ -101,30 +100,8 @@ export default function MeatCartScreen() {
       </View>
 
       <ScrollView contentContainerStyle={{ padding: 16, paddingTop: 4, gap: 12, paddingBottom: dockH + 16 }} showsVerticalScrollIndicator={false}>
-        {/* Slot + lines */}
+        {/* Lines */}
         <View style={box}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 12, borderBottomWidth: 1, borderBottomColor: c.surface2 }}>
-            <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: c.tint, alignItems: "center", justifyContent: "center" }}>
-              <Icon name="clock" color={c.primary} size={20} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <AppText variant="caption" muted>{t("gt_arrives")} · {items.length === 1 ? t("oneItem") : t("itemsCount", { n: items.length })}</AppText>
-              <AppText variant="bodyBold" style={{ fontSize: 14 }}>
-                {slot ? `${dayLabel(slot.startsAt, { today: t("today"), tomorrow: t("tomorrow") })} · ${slotWindow(slot.startsAt, slot.endsAt)}` : "—"}
-              </AppText>
-            </View>
-            <Pressable onPress={() => router.push("/checkout")} accessibilityRole="button" style={{ height: 34, paddingHorizontal: 12, borderRadius: 10, backgroundColor: c.tintSoft, borderWidth: 1, borderColor: c.tint, flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <AppText variant="label" color={c.price} style={{ fontSize: 12 }}>{t("changeSlot")}</AppText>
-            </Pressable>
-          </View>
-
-          {quick ? (
-            <Pressable onPress={() => router.push("/checkout")} accessibilityRole="button" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: c.surface2 }}>
-              <Icon name="scooter" color={c.primary} size={18} />
-              <AppText variant="caption" color={c.price} style={{ flex: 1, lineHeight: 16 }}>{t("quickCartHint", { n: quick.minutes })} · {quick.fee > 0 ? t("quickExtra", { amt: quick.fee }) : t("quickNoExtra")}</AppText>
-            </Pressable>
-          ) : null}
-
           {items.map((item, i) => {
             const img = cartImage(item);
             const step = qtyStep(item.unit, item.step);
@@ -176,8 +153,8 @@ export default function MeatCartScreen() {
           </Pressable>
         </View>
 
-        {/* Coupon + bill */}
-        <BillSummary bill={bill} />
+        {/* Coupon, delivery time, bill */}
+        <BillSummary bill={bill} beforeBill={<SlotCard slots={slots.data} slot={slot} onPick={setSlot} quick={quick} onQuick={() => router.push("/checkout")} />} />
       </ScrollView>
 
       <GlassDock onHeight={setDockH}>

@@ -523,6 +523,7 @@ export const en = {
   selectAddress: "Select address",
   oneItem: "1 item",
   changeSlot: "Change slot",
+  deliverAt: "Deliver at",
   change: "Change",
   deliveringTo: "Delivering to",
   select: "Select",

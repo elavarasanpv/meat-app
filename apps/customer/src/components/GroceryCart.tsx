@@ -6,26 +6,26 @@ import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
 import { DeliverTo } from "@/components/DeliverTo";
 import { GlassDock } from "@/components/GlassDock";
-import { GROCERY, MiniCard } from "@/components/GroceryHome";
+import { MiniCard } from "@/components/GroceryHome";
 import { Icon } from "@/components/Icon";
 import type { useBill } from "@/components/BillSummary";
 import type { Address } from "@/hooks/useOrders";
 import { useGroceryCatalog, type GroceryItem } from "@/hooks/useGrocery";
 import { useHomePincode } from "@/hooks/useOffers";
-import { useQuick, useSlots } from "@/hooks/useOrders";
+import { useChosenSlot, useQuick } from "@/hooks/useOrders";
 import { useLocalName, useT } from "@/i18n";
-import { dayLabel, slotWindow } from "@/lib/format";
 import { groceryImage, groceryThumb } from "@/lib/images";
 import { formatQty, lineTotal, qtyStep, useCart, type CartItem } from "@/store/cart";
 import { useVertical } from "@/store/vertical";
 import { radius, useTheme } from "@/theme";
 import { Photo } from "@/components/Photo";
 import { BasketPerks, FreeLines, OFFER_LOOK } from "@/components/GroceryOffers";
+import { SlotCard } from "@/components/SlotCard";
 
 /**
- * Grocery basket (GroceryCart design): the slot box with the lines inside it,
- * the free-delivery milestones with items that get the customer there, the
- * bill, and a pinned Place order. Rendered under the grocery Accent, so every
+ * Grocery basket (GroceryCart design): the lines, the free-delivery
+ * milestones with items that get the customer there, the delivery time
+ * right above the bill, and a pinned Place order. Rendered under the grocery Accent, so every
  * `c.primary` here is green.
  */
 type Cta = { label: string; onPress: () => void; busy?: boolean; disabled?: boolean };
@@ -44,9 +44,8 @@ export function GroceryCart({ bill, onBack, cta, address }: { bill: ReturnType<t
   const upsert = useCart((s) => s.upsert);
   const setVertical = useVertical((s) => s.set);
   const catalog = useGroceryCatalog(pincode);
-  const slots = useSlots("grocery");
+  const { slots, slot, setSlot } = useChosenSlot("grocery");
   const quick = useQuick("grocery");
-  const slot = slots.data?.[0];
 
   const freeAbove = bill.freeAbove;
   const remaining = freeAbove != null ? Math.max(0, freeAbove - bill.itemTotal) : 0;
@@ -88,30 +87,8 @@ export function GroceryCart({ bill, onBack, cta, address }: { bill: ReturnType<t
       </View>
 
       <ScrollView contentContainerStyle={{ padding: 16, paddingTop: 4, gap: 12, paddingBottom: dockH + 16 }} showsVerticalScrollIndicator={false}>
-        {/* Slot + lines */}
+        {/* Lines */}
         <View style={box}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 12, borderBottomWidth: 1, borderBottomColor: c.surface2 }}>
-            <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: c.tint, alignItems: "center", justifyContent: "center" }}>
-              <Icon name="clock" color={c.primary} size={20} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <AppText variant="caption" muted>{t("gt_arrives")} · {items.length === 1 ? t("oneItem") : t("itemsCount", { n: items.length })}</AppText>
-              <AppText variant="bodyBold" style={{ fontSize: 14 }}>
-                {slot ? `${dayLabel(slot.startsAt, { today: t("today"), tomorrow: t("tomorrow") })} · ${slotWindow(slot.startsAt, slot.endsAt)}` : "—"}
-              </AppText>
-            </View>
-            <Pressable onPress={() => router.push("/checkout")} accessibilityRole="button" style={{ height: 34, paddingHorizontal: 12, borderRadius: 10, backgroundColor: GROCERY.accentSoft, borderWidth: 1, borderColor: GROCERY.accent, flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <AppText variant="label" color="#3D2E00" style={{ fontSize: 12 }}>{t("changeSlot")}</AppText>
-            </Pressable>
-          </View>
-
-          {quick ? (
-            <Pressable onPress={() => router.push("/checkout")} accessibilityRole="button" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: c.surface2 }}>
-              <Icon name="scooter" color={c.primary} size={18} />
-              <AppText variant="caption" color={c.price} style={{ flex: 1, lineHeight: 16 }}>{t("quickCartHint", { n: quick.minutes })} · {quick.fee > 0 ? t("quickExtra", { amt: quick.fee }) : t("quickNoExtra")}</AppText>
-            </Pressable>
-          ) : null}
-
           {items.map((item, i) => {
             const img = groceryThumb(item.imagePath);
             const deal = bill.shopOffers?.priced?.find((p) => p.masterProductId === item.productId);
@@ -198,6 +175,9 @@ export function GroceryCart({ bill, onBack, cta, address }: { bill: ReturnType<t
         )}
 
         <BasketPerks quote={bill.shopOffers} />
+
+        {/* Delivery time, right above the bill */}
+        <SlotCard slots={slots.data} slot={slot} onPick={setSlot} quick={quick} onQuick={() => router.push("/checkout")} />
 
         {/* Bill */}
         <View style={{ ...box, padding: 14, paddingHorizontal: 16, gap: 8 }}>

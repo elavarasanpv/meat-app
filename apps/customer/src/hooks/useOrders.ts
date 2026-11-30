@@ -5,6 +5,7 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/store/auth";
 import { useChosenAddress } from "@/store/address";
 import { newRequestId, useCheckout } from "@/store/checkout";
+import { usePickedSlot } from "@/store/slot";
 
 export type Address = {
   id: string;
@@ -180,7 +181,21 @@ export function useSlots(vertical?: "meat" | "grocery") {
     queryKey: ["slots", vertical ?? "any"],
     queryFn: () => api<Slot[]>(vertical ? `/orders/slots?vertical=${vertical}` : "/orders/slots"),
     staleTime: 60_000,
+    // Slots fill up and close while the cart is open: keep the list (and the default pick) current.
+    refetchInterval: 60_000,
   });
+}
+
+/**
+ * The delivery time the order goes in: the one the customer picked while it
+ * is still offered, otherwise the earliest (today first).
+ */
+export function useChosenSlot(vertical: "meat" | "grocery") {
+  const slots = useSlots(vertical);
+  const picked = usePickedSlot((s) => s[vertical]);
+  const set = usePickedSlot((s) => s.set);
+  const slot = slots.data?.find((s) => s.startsAt === picked) ?? slots.data?.[0];
+  return { slots, slot, setSlot: (s: Slot) => set(vertical, s.startsAt) };
 }
 
 export type QuickTerms = { enabled: boolean; fee: number; minutes: number };
