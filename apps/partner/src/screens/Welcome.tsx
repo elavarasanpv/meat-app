@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { Animated, Easing, View } from "react-native";
+import { Animated, Easing, Image, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import { Icon } from "@/components/Icon";
 import { useT } from "@/i18n";
 import { Txt } from "@/ui";
 
 const HERO = ["#2A1410", "#7A1E0E", "#E4461F"] as const;
+const SHOP = require("../../assets/illustrations/shop.webp");
+const RIDER = require("../../assets/illustrations/rider.webp");
 
 /**
- * Full-screen hello right after sign-in: the role's icon pops in, the shop or
+ * Full-screen hello right after sign-in: the shop or rider picture pops in, the shop or
  * rider name, then it fades away onto the home tabs. Shown once per login,
  * and it stays up until the profile has loaded (the API can take a while to
  * wake), so the tabs underneath never show empty.
@@ -39,13 +40,16 @@ export function Welcome({ role, name, ready, onDone }: { role: "dealer" | "rider
       <LinearGradient colors={[...HERO]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 32 }}>
         <View pointerEvents="none" style={{ position: "absolute", right: -80, top: -60, width: 260, height: 260, borderRadius: 130, backgroundColor: "rgba(255,255,255,0.07)" }} />
         <View pointerEvents="none" style={{ position: "absolute", left: -60, bottom: -80, width: 220, height: 220, borderRadius: 110, backgroundColor: "rgba(255,255,255,0.06)" }} />
-        <Animated.View style={{ width: 112, height: 112, borderRadius: 36, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center", transform: [{ scale: pop }] }}>
-          <Icon name={role === "rider" ? "scooter" : "shop"} color="#E4461F" size={role === "rider" ? 68 : 54} strokeWidth={2.2} />
+        {/* The shop or rider picture on a soft light disc, so its outline stands out on the red. */}
+        <Animated.View style={{ width: 250, height: 250, alignItems: "center", justifyContent: "center", transform: [{ scale: pop }] }}>
+          <View style={{ position: "absolute", width: 230, height: 230, borderRadius: 115, backgroundColor: "rgba(255,255,255,0.14)" }} />
+          <Image source={role === "rider" ? RIDER : SHOP} resizeMode="contain" style={{ width: 230, height: 230 }} accessibilityIgnoresInvertColors />
         </Animated.View>
-        <Animated.View style={{ alignItems: "center", marginTop: 26, gap: 6, opacity: name === undefined ? 0 : text, transform: [{ translateY: text.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }] }}>
-          <Txt bold size={15} color="rgba(255,255,255,0.75)">{t("welcomeBack")}</Txt>
-          <Txt bold size={30} color="#FFFFFF" numberOfLines={2} style={{ textAlign: "center", lineHeight: 38 }}>{role === "rider" ? first ?? t("riderApp") : name ?? t("appName")}</Txt>
-          <Txt size={15} color="rgba(255,255,255,0.8)" style={{ textAlign: "center", marginTop: 6 }}>{t(role === "rider" ? "welcomeRider" : "welcomeShop")}</Txt>
+        <Animated.View style={{ alignSelf: "stretch", alignItems: "center", marginTop: 26, gap: 6, opacity: name === undefined ? 0 : text, transform: [{ translateY: text.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }] }}>
+          {/* Full width and centred lines: a line sized to its own text gets cut on Android ("Welcome back" showed as "Welcome"). */}
+          <Txt bold size={15} color="rgba(255,255,255,0.75)" style={{ alignSelf: "stretch", textAlign: "center" }}>{t("welcomeBack")}</Txt>
+          <Txt bold size={30} color="#FFFFFF" numberOfLines={2} style={{ alignSelf: "stretch", textAlign: "center", lineHeight: 38 }}>{role === "rider" ? first ?? t("riderApp") : name ?? t("appName")}</Txt>
+          <Txt size={15} color="rgba(255,255,255,0.8)" style={{ alignSelf: "stretch", textAlign: "center", marginTop: 6 }}>{t(role === "rider" ? "welcomeRider" : "welcomeShop")}</Txt>
         </Animated.View>
       </LinearGradient>
     </Animated.View>
