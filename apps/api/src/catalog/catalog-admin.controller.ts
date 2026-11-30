@@ -108,6 +108,12 @@ export class CatalogAdminController {
     });
   }
 
+  @Get("brands")
+  async brands(@Headers("authorization") auth: string | undefined, @Query("vertical") vertical?: string) {
+    await this.guard(auth);
+    return this.catalog.listBrands(vertical as "meat" | "grocery" | undefined);
+  }
+
   @Post("master")
   async createMaster(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const a = await this.guard(auth);

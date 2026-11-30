@@ -58,6 +58,11 @@ export function useGroceryCategories() {
   });
 }
 
+/** One brand however it is typed ("AACHI ", "Aachi"); "" for no brand. */
+export function brandKey(brand: string | null | undefined): string {
+  return (brand ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 /** One row per item some shop serving the pincode sells; price = cheapest in-stock listing. */
 export type GroceryItem = {
   master_product_id: string;

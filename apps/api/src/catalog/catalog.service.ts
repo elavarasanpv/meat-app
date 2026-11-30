@@ -69,6 +69,15 @@ const LISTING_COLS =
 
 const money = (n: number) => Math.round(n * 100) / 100;
 
+/** A brand as stored: no spaces around it, single spaces inside; null when empty. */
+function cleanBrand(brand: string | null | undefined): string | null {
+  return (brand ?? "").trim().replace(/\s+/g, " ") || null;
+}
+
+function mostUsed(spellings: Map<string, number>): string {
+  return [...spellings.entries()].sort((a, b) => b[1] - a[1])[0][0];
+}
+
 @Injectable()
 export class CatalogService {
   constructor(private readonly supabase: SupabaseService) {}
@@ -168,6 +177,42 @@ export class CatalogService {
     };
   }
 
+  /** Every brand in use, one spelling each (the most used one), A to Z. */
+  async listBrands(vertical?: Vertical): Promise<string[]> {
+    const seen = new Map<string, Map<string, number>>();
+    for (let from = 0; from < 20_000; from += 1000) {
+      let q = this.db.from("master_products").select("brand").eq("is_active", true).not("brand", "is", null);
+      if (vertical) q = q.eq("vertical_type", vertical);
+      const { data, error } = await q.order("id").range(from, from + 999);
+      if (error) throw error;
+      for (const r of data ?? []) {
+        const b = cleanBrand(r.brand);
+        if (!b) continue;
+        const spellings = seen.get(b.toLowerCase()) ?? new Map<string, number>();
+        spellings.set(b, (spellings.get(b) ?? 0) + 1);
+        seen.set(b.toLowerCase(), spellings);
+      }
+      if ((data?.length ?? 0) < 1000) break;
+    }
+    return [...seen.values()].map(mostUsed).sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" }));
+  }
+
+  /** The spelling already in use for a brand ("aachi" → "Aachi"); a new brand is kept as typed. */
+  private async canonBrand(brand: string | null | undefined, exceptId?: string): Promise<string | null> {
+    const b = cleanBrand(brand);
+    if (!b) return null;
+    // Not the product being edited: its own old spelling must not win over the correction.
+    let q = this.db.from("master_products").select("brand").eq("is_active", true).ilike("brand", b.replace(/[\\%_]/g, "\\$&"));
+    if (exceptId) q = q.neq("id", exceptId);
+    const { data } = await q.limit(1000);
+    const spellings = new Map<string, number>();
+    for (const r of data ?? []) {
+      const have = cleanBrand(r.brand);
+      if (have && have.toLowerCase() === b.toLowerCase()) spellings.set(have, (spellings.get(have) ?? 0) + 1);
+    }
+    return spellings.size ? mostUsed(spellings) : b;
+  }
+
   async createMaster(input: MasterProductInput, actor: Actor) {
     if (input.barcode) await this.assertBarcodeFree(input.barcode);
     const { data, error } = await this.db
@@ -178,7 +223,7 @@ export class CatalogService {
         barcode: input.barcode ?? null,
         name: input.name,
         name_ta: input.nameTa ?? null,
-        brand: input.brand ?? null,
+        brand: await this.canonBrand(input.brand),
         pack_size: input.packSize ?? null,
         unit: input.unit ?? "piece",
         min_qty: input.minQty ?? (input.unit === "kg" ? 0.25 : 1),
@@ -229,7 +274,7 @@ export class CatalogService {
     }
     if (input.name !== undefined) patch.name = input.name;
     if (input.nameTa !== undefined) patch.name_ta = input.nameTa;
-    if (input.brand !== undefined) patch.brand = input.brand;
+    if (input.brand !== undefined) patch.brand = await this.canonBrand(input.brand, id);
     if (input.packSize !== undefined) patch.pack_size = input.packSize;
     if (input.unit !== undefined) patch.unit = input.unit;
     if (input.minQty !== undefined) patch.min_qty = input.minQty;
@@ -501,7 +546,7 @@ export class CatalogService {
         barcode: input.barcode ?? null,
         name: input.name,
         name_ta: input.nameTa ?? null,
-        brand: input.brand ?? null,
+        brand: await this.canonBrand(input.brand),
         description: input.description ?? null,
         description_ta: input.descriptionTa ?? null,
         pack_size: input.packSize ?? null,
@@ -554,7 +599,7 @@ export class CatalogService {
     const patch: Record<string, unknown> = {};
     if (input.name !== undefined) patch.name = input.name;
     if (input.nameTa !== undefined) patch.name_ta = input.nameTa;
-    if (input.brand !== undefined) patch.brand = input.brand;
+    if (input.brand !== undefined) patch.brand = await this.canonBrand(input.brand, masterId);
     if (input.description !== undefined) patch.description = input.description;
     if (input.descriptionTa !== undefined) patch.description_ta = input.descriptionTa;
     if (input.categoryId !== undefined) patch.category_id = input.categoryId;

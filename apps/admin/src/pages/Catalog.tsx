@@ -428,15 +428,34 @@ function MasterTab({ status }: { status: "approved" | "pending" }) {
 export function ProductEditor({ initial, onClose, onChanged }: { initial: Partial<Master>; onClose: () => void; onChanged: () => void }) {
   const [editing, setEditing] = useState<Partial<Master>>(initial);
   const cats = useQuery({ queryKey: ["catalog", "categories"], queryFn: () => api<Category[]>(`/admin/catalog/categories?vertical=${VERTICAL}`) });
+  const qc = useQueryClient();
+  const brands = useQuery({ queryKey: ["catalog", "brands"], queryFn: () => api<string[]>(`/admin/catalog/brands?vertical=${VERTICAL}`) });
+  // A new product's photo waits here until the product is saved and has an id.
+  const [photo, setPhoto] = useState<File | null>(null);
+  const photoUrl = useMemo(() => (photo ? URL.createObjectURL(photo) : null), [photo]);
   const save = useMutation({
-    mutationFn: (m: Partial<Master>) => {
+    mutationFn: async (m: Partial<Master>) => {
       const body = { name: m.name, nameTa: m.name_ta ?? null, brand: m.brand ?? null, packSize: m.pack_size ?? null, unit: m.unit ?? "piece", mrp: m.mrp ?? null, description: m.description ?? null, descriptionTa: m.description_ta ?? null, barcode: m.barcode || null, categoryId: m.category_id ?? null, cardBg: m.card_bg ?? "green" };
-      return m.id ? api(`/admin/catalog/master/${m.id}`, { method: "PATCH", body }) : api("/admin/catalog/master", { method: "POST", body: { ...body, verticalType: VERTICAL } });
+      if (m.id) return api(`/admin/catalog/master/${m.id}`, { method: "PATCH", body });
+      const made = await api<Master>("/admin/catalog/master", { method: "POST", body: { ...body, verticalType: VERTICAL } });
+      if (!photo) return made;
+      try {
+        await upload(`/admin/catalog/master/${made.id}/image`, photo);
+      } catch (e) {
+        // The product is saved: stay open on it, so the photo can be tried again without making a second product.
+        setEditing({ ...m, id: made.id });
+        setPhoto(null);
+        onChanged();
+        throw new Error(`Product saved, but the photo did not upload (${(e as Error).message}). Add the photo again.`);
+      }
+      return made;
     },
     onSuccess: () => {
       onChanged();
       onClose();
     },
+    // A new brand joins the list for the next product.
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["catalog", "brands"] }),
   });
   return (
     <Modal pad title={editing.id ? "Edit product" : "New product"} sub="Name and MRP are what customers see; the barcode is what shops scan." onClose={onClose}>
@@ -444,9 +463,9 @@ export function ProductEditor({ initial, onClose, onChanged }: { initial: Partia
         {editing.id ? (
           <ImageField path={editing.image_path} endpoint={`/admin/catalog/master/${editing.id}/image`} onChange={(p) => { setEditing({ ...editing, image_path: p }); onChanged(); }} />
         ) : (
-          <div className="text-[11.5px] text-muted">Save the product first, then add its photo.</div>
+          <ImageField path={null} onPick={setPhoto} />
         )}
-        <CardBgPicker value={editing.card_bg ?? "green"} photo={imageUrl(editing.image_path, true)} name={editing.name ?? ""} onChange={(v) => setEditing({ ...editing, card_bg: v })} />
+        <CardBgPicker value={editing.card_bg ?? "green"} photo={photoUrl ?? imageUrl(editing.image_path, true)} name={editing.name ?? ""} onChange={(v) => setEditing({ ...editing, card_bg: v })} />
         <Field label="Name (English)">
           <input className={inputCls} value={editing.name ?? ""} onChange={(e) => setEditing({ ...editing, name: e.target.value })} placeholder="Aachi Chilli Powder" />
         </Field>
@@ -455,7 +474,7 @@ export function ProductEditor({ initial, onClose, onChanged }: { initial: Partia
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Brand">
-            <input className={inputCls} value={editing.brand ?? ""} onChange={(e) => setEditing({ ...editing, brand: e.target.value })} />
+            <BrandInput value={editing.brand ?? ""} brands={brands.data ?? []} onChange={(v) => setEditing({ ...editing, brand: v })} />
           </Field>
           <Field label="Pack size">
             <PackSize value={editing.pack_size ?? null} onChange={(v) => setEditing({ ...editing, pack_size: v })} />
@@ -504,6 +523,53 @@ export function ProductEditor({ initial, onClose, onChanged }: { initial: Partia
         </div>
       </div>
     </Modal>
+  );
+}
+
+const sameBrand = (a: string, b: string) => a.trim().replace(/\s+/g, " ").toLowerCase() === b.trim().replace(/\s+/g, " ").toLowerCase();
+
+/**
+ * Brand: type to search the brands already in use and pick one, or keep a new
+ * name. Typing a known brand in any case ("aachi") takes its saved spelling.
+ */
+function BrandInput({ value, brands, onChange }: { value: string; brands: string[]; onChange: (v: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const typed = value.trim().toLowerCase();
+  const exact = brands.find((b) => sameBrand(b, value));
+  const matches = (typed ? brands.filter((b) => b.toLowerCase().includes(typed)) : brands).slice(0, 8);
+  return (
+    <div className="relative">
+      <input
+        className={inputCls}
+        value={value}
+        placeholder="Type or pick a brand"
+        autoComplete="off"
+        onFocus={() => setOpen(true)}
+        onChange={(e) => {
+          setOpen(true);
+          onChange(e.target.value);
+        }}
+        onBlur={() => {
+          setOpen(false);
+          if (exact && exact !== value) onChange(exact);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setOpen(false);
+          if (e.key === "Enter" && matches.length && !exact) onChange(matches[0]);
+        }}
+      />
+      {open && (matches.length > 0 || (typed && !exact)) && (
+        <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-auto rounded-xl border border-line bg-surface py-1 shadow-lg">
+          {matches.map((b) => (
+            // onMouseDown: picks before the input's blur closes the list.
+            <button key={b} type="button" onMouseDown={(e) => { e.preventDefault(); onChange(b); setOpen(false); }} className={`block w-full truncate px-3 py-1.5 text-left text-[13px] hover:bg-surface-2 ${b === exact ? "font-bold" : ""}`}>
+              {b}
+            </button>
+          ))}
+          {typed && !exact && <div className="px-3 py-1.5 text-[11.5px] text-muted">New brand "{value.trim()}" is added when you save.</div>}
+        </div>
+      )}
+    </div>
   );
 }
 

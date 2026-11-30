@@ -14,8 +14,10 @@ export function imageUrl(path: string | null | undefined, thumb = false): string
  * Photo for a catalogue row. Uploads straight to the API (which resizes to
  * WebP and stores it), so the row's image_path is live the moment it returns.
  * `endpoint` is the row's image route, e.g. /admin/catalog/master/<id>/image.
+ * A row that is not saved yet has no route: leave `endpoint` out and take the
+ * picked file from `onPick`, to upload once the row exists.
  */
-export function ImageField({ path, endpoint, onChange, label = "Photo" }: { path: string | null | undefined; endpoint: string; onChange: (path: string | null) => void; label?: string }) {
+export function ImageField({ path, endpoint, onChange, onPick, label = "Photo" }: { path: string | null | undefined; endpoint?: string; onChange?: (path: string | null) => void; onPick?: (file: File | null) => void; label?: string }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -24,11 +26,16 @@ export function ImageField({ path, endpoint, onChange, label = "Photo" }: { path
 
   async function send(file: File) {
     setError(null);
+    if (!endpoint) {
+      setPreview(URL.createObjectURL(file));
+      onPick?.(file);
+      return;
+    }
     setBusy(true);
     setPreview(URL.createObjectURL(file));
     try {
       const r = await upload<{ image_path: string | null }>(endpoint, file);
-      onChange(r.image_path);
+      onChange?.(r.image_path);
     } catch (e) {
       setError((e as Error).message);
       setPreview(null);
@@ -38,11 +45,16 @@ export function ImageField({ path, endpoint, onChange, label = "Photo" }: { path
   }
   async function clear() {
     setError(null);
+    if (!endpoint) {
+      setPreview(null);
+      onPick?.(null);
+      return;
+    }
     setBusy(true);
     try {
       await api(endpoint, { method: "DELETE" });
       setPreview(null);
-      onChange(null);
+      onChange?.(null);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -66,7 +78,7 @@ export function ImageField({ path, endpoint, onChange, label = "Photo" }: { path
           {url ? <img src={url} alt="" className="h-full w-full object-contain" /> : "+ Add"}
         </button>
         <div className="min-w-0 flex-1 text-[11.5px] text-muted">
-          {url ? "Shown on the product card and page." : "Drop a JPG/PNG here or click. Up to 6 MB; we resize it."}
+          {url ? (endpoint ? "Shown on the product card and page." : "Uploads when you save.") : "Drop a JPG/PNG here or click. Up to 6 MB; we resize it."}
           {error && <div className="mt-1 font-bold text-bad">{error}</div>}
         </div>
         <div className="flex shrink-0 flex-col gap-1">

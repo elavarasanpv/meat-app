@@ -5,7 +5,7 @@ import Svg, { Circle, Path, Rect } from "react-native-svg";
 const RIDER = require("@thanjozmart/assets/images/icon-rider.webp");
 
 export type IconName =
-  | "search" | "mic" | "bell" | "pin" | "chevronDown" | "back" | "sparkle"
+  | "search" | "mic" | "bell" | "pin" | "chevronDown" | "chevronRight" | "back" | "sparkle"
   | "home" | "orders" | "cart" | "phone" | "truck" | "logout" | "clock" | "receipt" | "chevronUp" | "edit" | "trash" | "check" | "cut" | "scooter" | "shop" | "camera" | "chat" | "tag" | "close" | "user";
 
 type Props = { name: IconName; size?: number; color: string; strokeWidth?: number };
@@ -32,6 +32,7 @@ export function Icon({ name, size = 22, color, strokeWidth = 2.2 }: Props) {
       {name === "clock" && (<><Circle cx={12} cy={12} r={9} {...p} /><Path d="M12 7v5l3 2" {...p} /></>)}
       {name === "receipt" && (<><Path d="M6 3h12v18l-3-2-3 2-3-2-3 2z" {...p} /><Path d="M9 8h6" {...p} /><Path d="M9 12h6" {...p} /></>)}
       {name === "chevronUp" && <Path d="M6 15l6-6 6 6" {...p} />}
+      {name === "chevronRight" && <Path d="M9 6l6 6-6 6" {...p} />}
       {name === "check" && <Path d="M5 12.5l4.5 4.5L19 7.5" {...p} />}
       {name === "shop" && (<>
         <Path d="M3 9.5 4.5 5h15L21 9.5" {...p} />

@@ -4,13 +4,14 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "@/components/AppText";
+import { BrandMark } from "@/components/BrandMark";
 import { Button } from "@/components/Button";
 import { BasketConfirm, GROCERY, MiniCard } from "@/components/GroceryHome";
 import { Icon, type IconName } from "@/components/Icon";
 import { Photo } from "@/components/Photo";
 import { ErrorState, Skeleton } from "@/components/States";
 import { OfferBadge } from "@/components/GroceryOffers";
-import { offerBadge, useGroceryCatalog, useGroceryItem, type GroceryItem } from "@/hooks/useGrocery";
+import { brandKey, offerBadge, useGroceryCatalog, useGroceryItem, type GroceryItem } from "@/hooks/useGrocery";
 import { useGroceryBasket } from "@/hooks/useGroceryBasket";
 import { useHomePincode } from "@/hooks/useOffers";
 import { useSlots } from "@/hooks/useOrders";
@@ -64,15 +65,19 @@ export default function GroceryItemScreen() {
   const scrollY = useRef(new Animated.Value(0)).current;
 
   const item = catalog.data?.find((r) => r.master_product_id === id);
-  const { alike, sameBrand } = useMemo(() => {
+  const { alike, sameBrand, brandTotal } = useMemo(() => {
     const rest = (catalog.data ?? []).filter((r) => r.master_product_id !== id);
     // In-stock first, so the row never opens on things the customer can't add.
     const inStockFirst = (a: GroceryItem, b: GroceryItem) => Number(b.in_stock) - Number(a.in_stock);
     const alike = rest.filter((r) => r.category_id && r.category_id === item?.category_id).sort(inStockFirst).slice(0, ROW_MAX);
     const shown = new Set(alike.map((r) => r.master_product_id));
-    const sameBrand = item?.brand ? rest.filter((r) => r.brand === item.brand && !shown.has(r.master_product_id)).sort(inStockFirst).slice(0, ROW_MAX) : [];
-    return { alike, sameBrand };
+    const key = brandKey(item?.brand);
+    const ofBrand = key ? rest.filter((r) => brandKey(r.brand) === key) : [];
+    const sameBrand = ofBrand.filter((r) => !shown.has(r.master_product_id)).sort(inStockFirst).slice(0, ROW_MAX);
+    // This item and the rest of its brand: the brand card shows once there is more than this one.
+    return { alike, sameBrand, brandTotal: ofBrand.length + 1 };
   }, [catalog.data, id, item?.category_id, item?.brand]);
+  const openBrand = () => item?.brand && router.push(`/grocery/brand/${encodeURIComponent(item.brand.trim())}`);
 
   if (!item) {
     return (
@@ -201,6 +206,15 @@ export default function GroceryItemScreen() {
                 ) : null}
               </View>
 
+              {/* The brand, and every product of it */}
+              {item.brand && brandTotal > 1 ? (
+                <Pressable onPress={openBrand} accessibilityRole="button" style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 14, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, opacity: pressed ? 0.85 : 1 })}>
+                  <BrandMark brand={item.brand} size={30} />
+                  <AppText variant="bodyBold" numberOfLines={1} style={{ flex: 1 }}>{t("brandViewAll", { brand: item.brand.trim() })}</AppText>
+                  <Icon name="chevronRight" color={c.muted} size={20} />
+                </Pressable>
+              ) : null}
+
               {/* Description */}
               {descText ? (
                 <View style={{ gap: 4, paddingTop: 2 }}>
@@ -216,7 +230,7 @@ export default function GroceryItemScreen() {
             </View>
 
             {alike.length > 0 ? row(t("pdSimilar"), alike, item.category_id ? () => router.push(`/grocery/category/${item.category_id}`) : undefined) : null}
-            {sameBrand.length > 0 ? row(t("pdMoreFrom", { brand: item.brand ?? "" }), sameBrand) : null}
+            {sameBrand.length > 0 ? row(t("pdMoreFrom", { brand: item.brand ?? "" }), sameBrand, openBrand) : null}
           </View>
         </Animated.ScrollView>
 
