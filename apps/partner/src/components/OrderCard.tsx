@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import * as Haptics from "expo-haptics";
-import { DEALER_REJECT_REASONS, PREP_LEAD_MIN, SCHEDULED_AFTER_MIN } from "@thanjozmart/shared";
+import { DEALER_REJECT_REASONS, slotSendAt } from "@thanjozmart/shared";
 import { useAccept, usePacked, useReject, useStartCutting, type DealerOrder, type DealerOrderItem } from "@/hooks/useDealer";
 import { useLang, useT, type TKey } from "@/i18n";
 import { Btn, Chip, Txt, useC } from "@/ui";
@@ -148,15 +148,19 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
     return () => clearInterval(h);
   }, []);
 
-  // A meat order for a later slot (tomorrow morning, this evening): accepted
-  // for the slot with no ready-in minutes, and prepared when the slot is near.
   const slotStart = o.delivery_slots ? new Date(o.delivery_slots.starts_at).getTime() : null;
   const meat = o.vertical_type !== "grocery";
-  const forLater = meat && slotStart != null && slotStart - now > SCHEDULED_AFTER_MIN * 60_000;
+  // A meat slot order comes here just before its slot and is packed by a set
+  // time ("Pack by"), so the shop never says how many minutes it needs.
+  const meatSlot = meat && !o.is_quick && slotStart != null;
+  // Sent ahead of its time (by Thanjoz Mart): accept now, cut when reminded.
+  const remindAt = meatSlot ? slotSendAt(o.delivery_slots!.starts_at).getTime() : null;
+  const forLater = remindAt != null && now < remindAt;
   // A grocery slot order goes with the slot's other orders: accepted with one tap, no ready-in minutes.
   const grocerySlot = !meat && !o.is_quick && slotStart != null;
-  const remindAt = slotStart != null ? slotStart - PREP_LEAD_MIN * 60_000 : null;
-  const waiting = o.status === "ACCEPTED" && meat && remindAt != null && now < remindAt && !!o.ready_by && new Date(o.ready_by).getTime() >= slotStart!;
+  const waiting = o.status === "ACCEPTED" && forLater;
+  // Meat and grocery slot orders both have a set "Pack by" time.
+  const dueLabel = meatSlot || grocerySlot ? t("packBy") : undefined;
 
   const items = o.order_items.filter((i) => !i.unavailable);
   const itemsTotal = items.reduce((s, i) => s + Math.round(i.shop_price_per_kg * i.requested_kg), 0);
@@ -168,6 +172,13 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
   const isNew = o.status === "DEALER_ASSIGNED";
   const late = !!o.ready_by && (o.status === "ACCEPTED" || o.status === "PACKING") && readyState(o.ready_by, Date.now()).phase === "late";
   const tap = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+  // Once accepted the shop lands on the order's own page with "Order accepted",
+  // so the card is never mistaken for a new order still waiting.
+  const acceptOrder = (readyMinutes?: number) =>
+    accept
+      .mutateAsync({ orderId: o.id, readyMinutes })
+      .then(() => (noDetails ? router.setParams({ accepted: "1" }) : router.push(`/order/${o.id}?accepted=1` as Href)))
+      .catch(() => {});
 
   return (
     <View style={{ borderRadius: 22, borderWidth: isNew || late ? 2 : 1, borderColor: isNew ? c.primary : late ? c.danger : c.border, backgroundColor: c.surface, padding: 16, gap: 12 }}>
@@ -244,7 +255,7 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
                     if (accept.isPending) return;
                     tap();
                     setReadyPick(m);
-                    accept.mutate({ orderId: o.id, readyMinutes: m });
+                    acceptOrder(m);
                   }}
                 />
               ))}
@@ -263,7 +274,7 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
           </View>
         ) : (
           <View style={{ gap: 10 }}>
-            {meat && o.delivery_slots ? <SlotBox slot={slotLabel(o.delivery_slots)} calm={forLater} note={t(forLater ? "forLaterNew" : "slotNew")} /> : null}
+            {meatSlot ? <SlotBox slot={slotLabel(o.delivery_slots!)} calm={forLater} note={t(forLater ? "forLaterNew" : "slotNew")} /> : null}
             <View style={{ flexDirection: "row", gap: 10 }}>
               <Btn label={t("reject")} icon="x" kind="outlineDanger" big onPress={() => setMode("reject")} style={{ flex: 1 }} />
               <Btn
@@ -272,9 +283,10 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
                 kind="success"
                 big
                 onPress={() => {
-                  if (!forLater && !grocerySlot) return setMode("ready");
+                  // Only a grocery quick order asks for minutes. Meat is accepted with one tap.
+                  if (!meat && !grocerySlot) return setMode("ready");
                   tap();
-                  accept.mutate({ orderId: o.id });
+                  acceptOrder();
                 }}
                 style={{ flex: 1 }}
                 loading={accept.isPending}
@@ -290,8 +302,8 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
         </SlotBox>
       ) : o.status === "ACCEPTED" ? (
         <View style={{ gap: 8 }}>
-          {meat && o.delivery_slots ? <SlotBox slot={slotLabel(o.delivery_slots)} calm={false} note={t("slotPack")} /> : null}
-          {o.ready_by ? <ReadyBy readyBy={o.ready_by} /> : null}
+          {meatSlot ? <SlotBox slot={slotLabel(o.delivery_slots!)} calm={false} note={t("slotPack")} /> : null}
+          {o.ready_by ? <ReadyBy readyBy={o.ready_by} label={dueLabel} /> : null}
           <Btn label={t("startCutting")} big onPress={() => { tap(); cutting.mutate(o.id); }} loading={cutting.isPending} />
         </View>
       ) : null}
@@ -299,13 +311,13 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
       {o.status === "PACKING" && !meat ? (
         <View style={{ gap: 10 }}>
           {o.delivery_slots && !o.is_quick ? <SlotBox slot={slotLabel(o.delivery_slots)} calm={false} note={t("slotPackGrocery")} /> : null}
-          {o.ready_by ? <ReadyBy readyBy={o.ready_by} /> : null}
+          {o.ready_by ? <ReadyBy readyBy={o.ready_by} label={dueLabel} /> : null}
           <Btn label={t("markPacked")} icon="check" kind="success" big onPress={() => { tap(); packed.mutate(o.id); }} loading={packed.isPending} />
         </View>
       ) : o.status === "PACKING" ? (
         <View style={{ gap: 10 }}>
-          {meat && o.delivery_slots ? <SlotBox slot={slotLabel(o.delivery_slots)} calm={false} note={t("slotPack")} /> : null}
-          {o.ready_by ? <ReadyBy readyBy={o.ready_by} /> : null}
+          {meatSlot ? <SlotBox slot={slotLabel(o.delivery_slots!)} calm={false} note={t("slotPack")} /> : null}
+          {o.ready_by ? <ReadyBy readyBy={o.ready_by} label={dueLabel} /> : null}
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Icon name="camera" color={c.muted} size={16} />
             <Txt size={13} muted style={{ flex: 1 }}>{t("weighNote")}</Txt>

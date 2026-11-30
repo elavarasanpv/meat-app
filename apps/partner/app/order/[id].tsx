@@ -1,5 +1,5 @@
 import { Image, Pressable, ScrollView, View } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter, type Href } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "@/components/Icon";
 import { OrderCard, clock } from "@/components/OrderCard";
@@ -50,11 +50,14 @@ export default function OrderDetails() {
   const t = useT();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, accepted } = useLocalSearchParams<{ id: string; accepted?: string }>();
   const me = useDealerMe();
   const orders = useDealerOrders(me.data?.id);
   const o = orders.data?.find((x) => x.id === id);
   const back = () => (router.canGoBack() ? router.back() : router.replace("/"));
+  // Other new orders still waiting for Accept or Reject.
+  const waiting = (orders.data ?? []).filter((x) => x.status === "DEALER_ASSIGNED" && x.id !== id);
+  const justAccepted = accepted === "1" && !!o && o.status !== "DEALER_ASSIGNED";
 
   return (
     <View style={{ flex: 1, backgroundColor: c.ground }}>
@@ -78,6 +81,31 @@ export default function OrderDetails() {
       {o ? (
         <>
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 14 }}>
+            {justAccepted ? (
+              <View style={{ borderRadius: 20, backgroundColor: c.successBg, borderWidth: 1.5, borderColor: c.success, padding: 14, gap: 12 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                  <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: c.success, alignItems: "center", justifyContent: "center" }}>
+                    <Icon name="check" color="#FFFFFF" size={24} strokeWidth={2.6} />
+                  </View>
+                  <View style={{ flex: 1, gap: 1 }}>
+                    <Txt bold size={18} color={c.success}>{t("acceptedTitle")}</Txt>
+                    <Txt size={13} color={c.success}>
+                      {o.ready_by ? `${t("acceptedPackBy")} ${clock(o.ready_by)}` : t("acceptedNext")}
+                    </Txt>
+                  </View>
+                </View>
+                {waiting.length ? (
+                  <Btn
+                    label={t(waiting.length === 1 ? "nextNewOne" : "nextNewN").replace("{n}", String(waiting.length))}
+                    icon="chevronRight"
+                    kind="primary"
+                    onPress={() => router.replace(`/order/${waiting[0].id}` as Href)}
+                  />
+                ) : (
+                  <Btn label={t("backToOrders")} kind="soft" onPress={back} />
+                )}
+              </View>
+            ) : null}
             <Txt bold size={15} muted>{o.order_items.length} {t(o.order_items.length === 1 ? "item" : "items")}</Txt>
             <View style={{ borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, overflow: "hidden" }}>
               {o.order_items.map((it, i) => (

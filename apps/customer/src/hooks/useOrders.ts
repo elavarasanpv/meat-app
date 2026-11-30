@@ -55,6 +55,7 @@ function normaliseItems<T extends { order_items: ({ products?: unknown; master_p
 }
 
 export type OrderDetail = Omit<OrderSummary, "order_items"> & {
+  is_quick?: boolean | null;
   rider_id: string | null;
   /** Delivery charge saved when the order was placed (null on very old orders). */
   delivery_fee: number | null;
@@ -345,7 +346,7 @@ export function useOrder(id: string | undefined) {
     queryFn: async () => {
       // PostgREST rejects whitespace in select and duplicate embeds, so build it compact.
       const select = [
-        "id,display_id,status,vertical_type,dealer_id,est_amount,final_amount,delivery_fee,discount_amount,payment_mode,created_at,rider_id,arrived_at,cancel_reason,pickup_lat,pickup_lng",
+        "id,display_id,status,vertical_type,is_quick,dealer_id,est_amount,final_amount,delivery_fee,discount_amount,payment_mode,created_at,rider_id,arrived_at,cancel_reason,pickup_lat,pickup_lng",
         "delivery_slots(starts_at,ends_at)",
         "addresses(label,address_text,landmark,lat,lng)",
         "order_items(id,requested_kg,actual_kg,unit_price_per_kg,size,notes,is_free,products(name,name_ta,unit),master_products(name,name_ta,unit,pack_size))",

@@ -1,5 +1,5 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
-import { SCHEDULED_AFTER_MIN, SHOP_REGION_KM, haversineKm, shopServes } from "@thanjozmart/shared";
+import { SCHEDULED_AFTER_MIN, SHOP_REGION_KM, haversineKm, isHeldSlotOrder, shopServes } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { PushService } from "../push/push.service";
 import { OrdersService } from "../orders/orders.service";
@@ -11,8 +11,14 @@ import { OrdersService } from "../orders/orders.service";
  */
 export const ACCEPT_WINDOW_MIN = 5;
 const SWEEP_MS = 30_000;
-/** How long an order that no shop could take keeps being retried. */
+/** How long an order with no slot that no shop could take keeps being retried. A slot order is retried until its slot ends. */
 const RETRY_FOR_H = 24;
+/** Placed meat orders older than this are not looked at any more (slots are for today and tomorrow). */
+const WAITING_FOR_H = 72;
+/** The last minutes before the packing deadline ring every minute. */
+const PACK_RING_EACH_MIN = 5;
+/** The rider is reminded this many minutes before the slot ends (0: when it ends). */
+const DELIVER_RING_MIN = [30, 15, 5, 0];
 /** A shop that has not answered is rung again this often… */
 const RERING_EVERY_MIN = 5;
 /** …for this long after the offer… */
@@ -22,16 +28,30 @@ const SLOT_RING_MIN = 120;
 
 const IST_MS = 5.5 * 3600_000;
 type Slot = { starts_at: string; ends_at: string };
+type Addr = { pincode: string; lat: number | null; lng: number | null };
+type Shop = { id: string; profile_id: string; lat: number | null; lng: number | null; is_open: boolean; closed_until: string | null };
 const one = <T>(x: T | T[] | null | undefined): T | null => (Array.isArray(x) ? x[0] ?? null : x ?? null);
 
 /**
- * Offers each new meat order to the nearest shop that
+ * A slot order waits until 15 minutes before its slot starts and only then
+ * goes to a shop: meat is cut fresh, and grocery is not packed hours early and
+ * mislaid. While it waits a meat order is kept for the nearest shop that serves
+ * the address and has the items; a grocery order already has the shop the
+ * customer picked. That shop sees only a count on its Home screen. Quick
+ * orders, and orders placed after that time, go at once.
+ *
+ * Sending: the order is offered to the nearest shop that
  * serves the address (pincode on its list, or within 5 km) → is open right now → has every item in stock.
  * The offer stays in that shop's New tab until someone accepts or rejects it.
  * After 5 minutes with no answer every other shop that can serve it is offered
  * it too (first to accept gets it) and waiting shops are rung again. A shop
  * that rejects is not asked again. The sweeper also keeps trying orders no
- * shop could take when they were placed.
+ * shop could take, until the slot ends.
+ *
+ * Accepted slot orders, meat and grocery, are packed by the time the rider
+ * leaves ("Send rider" minutes before the slot ends). From "Remind shop"
+ * minutes before the slot ends the shop is rung until everything for the slot
+ * is packed.
  */
 @Injectable()
 export class AssignmentService implements OnModuleInit, OnModuleDestroy {
@@ -49,6 +69,98 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
   }
   onModuleDestroy() {
     if (this.timer) clearInterval(this.timer);
+  }
+
+  /** A new order: keep it for its slot, or send it to a shop now when it is due (or quick). */
+  async place(orderId: string): Promise<{ assigned: boolean; held?: boolean; dealerId?: string }> {
+    const { data: o } = await this.supabase.admin.from("orders").select("status, vertical_type, is_quick, delivery_slots(starts_at, ends_at)").eq("id", orderId).maybeSingle();
+    const slot = one(o?.delivery_slots as Slot | Slot[] | null | undefined);
+    if (o && isHeldSlotOrder({ vertical: o.vertical_type, quick: o.is_quick, status: o.status, slotStart: slot?.starts_at })) {
+      // Grocery keeps the shop the customer picked.
+      if (o.vertical_type === "grocery") return { assigned: false, held: true };
+      const dealerId = await this.reserve(orderId);
+      return { assigned: false, held: true, dealerId: dealerId ?? undefined };
+    }
+    return this.offer(orderId);
+  }
+
+  /** A new grocery order and its shop: keep it for its slot (on that shop), or offer it now. */
+  async placeGrocery(orderId: string, dealerId: string): Promise<{ assigned: boolean; held?: boolean; dealerId?: string }> {
+    const db = this.supabase.admin;
+    const { data: o } = await db.from("orders").select("status, vertical_type, is_quick, delivery_slots(starts_at, ends_at)").eq("id", orderId).maybeSingle();
+    const slot = one(o?.delivery_slots as Slot | Slot[] | null | undefined);
+    if (o && isHeldSlotOrder({ vertical: o.vertical_type, quick: o.is_quick, status: o.status, slotStart: slot?.starts_at })) {
+      await db.from("orders").update({ dealer_id: dealerId }).eq("id", orderId).eq("status", "PLACED");
+      return { assigned: false, held: true, dealerId };
+    }
+    return this.offerTo(orderId, dealerId);
+  }
+
+  /**
+   * Keep a waiting order for the nearest shop that serves the address and has
+   * the items. Nothing is offered and nobody is rung: the shop only sees it
+   * under "Coming up". A shop closed right now still counts, the slot is later.
+   */
+  async reserve(orderId: string): Promise<string | null> {
+    const db = this.supabase.admin;
+    const { data: order } = await db
+      .from("orders")
+      .select("id, status, dealer_id, addresses(pincode, lat, lng), order_items(product_id, unavailable)")
+      .eq("id", orderId)
+      .maybeSingle();
+    if (!order || order.status !== "PLACED") return null;
+    const addr = order.addresses as unknown as Addr | null;
+    if (!addr) return null;
+    const needed = (order.order_items as { product_id: string; unavailable: boolean }[]).filter((i) => !i.unavailable).map((i) => i.product_id);
+    const shops = await this.shopsFor(addr, needed, { openNow: false });
+    const dealerId = shops[0]?.id ?? null;
+    if (dealerId !== order.dealer_id) await db.from("orders").update({ dealer_id: dealerId }).eq("id", orderId).eq("status", "PLACED");
+    return dealerId;
+  }
+
+  /** Active meat shops that serve the address and stock every item, nearest first. */
+  private async shopsFor(addr: Addr, needed: string[], opts: { openNow: boolean; skip?: Set<string> }): Promise<Shop[]> {
+    const db = this.supabase.admin;
+    const now = new Date().toISOString();
+    const { data: rows } = await db
+      .from("dealers")
+      .select("id, profile_id, lat, lng, is_open, closed_until, dealer_pincodes(pincode)")
+      .eq("is_active", true)
+      .eq("store_type", "meat");
+    let shops = ((rows ?? []) as unknown as (Shop & { dealer_pincodes: { pincode: string }[] })[])
+      .filter((d) => shopServes({ lat: d.lat, lng: d.lng, pincodes: d.dealer_pincodes.map((x) => x.pincode) }, addr, SHOP_REGION_KM))
+      .filter((d) => !opts.openNow || (d.is_open && (!d.closed_until || d.closed_until <= now)))
+      .filter((d) => !opts.skip?.has(d.id));
+
+    // Every needed item must be stocked (a dealer_products row, not out of stock)
+    if (shops.length && needed.length) {
+      const { data: stock } = await db
+        .from("dealer_products")
+        .select("dealer_id, product_id, out_of_stock_until")
+        .in("dealer_id", shops.map((d) => d.id))
+        .in("product_id", needed);
+      const inStock = new Map<string, Set<string>>();
+      for (const s of stock ?? []) {
+        if (s.out_of_stock_until && s.out_of_stock_until > now) continue;
+        if (!inStock.has(s.dealer_id)) inStock.set(s.dealer_id, new Set());
+        inStock.get(s.dealer_id)!.add(s.product_id);
+      }
+      shops = shops.filter((d) => needed.every((p) => inStock.get(d.id)?.has(p)));
+    }
+    // Nearest first (haversine; shops without a pin go last)
+    return shops.sort((a, b) => this.distance(a, addr) - this.distance(b, addr));
+  }
+
+  /** The slot's two buffers, set by the admin. Both count back from the slot END. */
+  async slotRules(slotStart: string): Promise<{ remindMin: number; releaseMin: number }> {
+    const hour = new Date(new Date(slotStart).getTime() + IST_MS).getUTCHours();
+    const { data: w } = await this.supabase.admin.from("slot_windows").select("remind_min, release_min").eq("start_hour", hour).order("is_active", { ascending: false }).limit(1).maybeSingle();
+    return { remindMin: Number(w?.remind_min ?? 45), releaseMin: Number(w?.release_min ?? 30) };
+  }
+
+  /** When a slot order must be packed: the rider leaves this long before the slot ends. */
+  async packBy(slot: Slot): Promise<Date> {
+    return new Date(new Date(slot.ends_at).getTime() - (await this.slotRules(slot.starts_at)).releaseMin * 60_000);
   }
 
   /** Offer the order to the best shop that has not been tried yet. */
@@ -71,43 +183,20 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
       }
       return this.offerTo(orderId, order.dealer_id);
     }
-    const addr = order.addresses as unknown as { pincode: string; lat: number | null; lng: number | null } | null;
+    const addr = order.addresses as unknown as Addr | null;
     if (!addr) return { assigned: false };
 
     const needed = (order.order_items as { product_id: string; unavailable: boolean }[])
       .filter((i) => !i.unavailable)
       .map((i) => i.product_id);
 
-    // Meat shops serving this address (the region rule) and open right now
-    const now = new Date().toISOString();
-    const { data: rows } = await db
-      .from("dealers")
-      .select("id, profile_id, lat, lng, is_open, closed_until, dealer_pincodes(pincode)")
-      .eq("is_active", true)
-      .eq("store_type", "meat");
-    const open = ((rows ?? []) as unknown as { id: string; profile_id: string; lat: number | null; lng: number | null; is_open: boolean; closed_until: string | null; dealer_pincodes: { pincode: string }[] }[])
-      .filter((d) => shopServes({ lat: d.lat, lng: d.lng, pincodes: d.dealer_pincodes.map((x) => x.pincode) }, addr, SHOP_REGION_KM))
-      .filter((d) => d.is_open && (!d.closed_until || d.closed_until <= now));
-
     // Already-tried shops are out
     const { data: tried } = await db.from("order_assignments").select("dealer_id").eq("order_id", orderId);
-    const triedIds = new Set((tried ?? []).map((t) => t.dealer_id));
-    let candidates = open.filter((d) => !triedIds.has(d.id));
-
-    // Every needed item must be stocked (a dealer_products row, not out of stock)
-    if (candidates.length && needed.length) {
-      const { data: stock } = await db
-        .from("dealer_products")
-        .select("dealer_id, product_id, out_of_stock_until")
-        .in("dealer_id", candidates.map((d) => d.id))
-        .in("product_id", needed);
-      const inStock = new Map<string, Set<string>>();
-      for (const s of stock ?? []) {
-        if (s.out_of_stock_until && s.out_of_stock_until > now) continue;
-        if (!inStock.has(s.dealer_id)) inStock.set(s.dealer_id, new Set());
-        inStock.get(s.dealer_id)!.add(s.product_id);
-      }
-      candidates = candidates.filter((d) => needed.every((p) => inStock.get(d.id)?.has(p)));
+    const candidates = await this.shopsFor(addr, needed, { openNow: true, skip: new Set((tried ?? []).map((t) => t.dealer_id as string)) });
+    // The shop the order was kept for (it saw it under "Coming up") goes first.
+    if (order.status === "PLACED" && order.dealer_id) {
+      const kept = candidates.findIndex((d) => d.id === order.dealer_id);
+      if (kept > 0) candidates.unshift(...candidates.splice(kept, 1));
     }
 
     // Shops still holding an open offer for this order.
@@ -127,8 +216,6 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
       return { assigned: false };
     }
 
-    // Nearest first (haversine; shops without a pin go last)
-    candidates.sort((a, b) => this.distance(a, addr) - this.distance(b, addr));
     // One shop at first; once it has not answered in time, everyone who can serve it.
     const chosen = opts.all ? candidates : [candidates[0]];
 
@@ -219,22 +306,32 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
         if (profileId) void this.ringShop(a.order_id, profileId, new Date(a.offered_at).getTime());
       }
 
-      // Orders no shop could take when placed (all closed, or none had the
-      // items) wait with no shop. Try them again, so a shop that opens or
-      // restocks later gets them without an admin stepping in.
-      const since = new Date(Date.now() - RETRY_FOR_H * 3600_000).toISOString();
+      // Placed orders not with a shop yet. One still waiting for its slot
+      // stays put (a meat one is kept for a shop if it has none). One that is
+      // due is sent; if no meat shop could take it (all closed, or none had the
+      // items) it is tried again until the slot ends, so a shop that opens or
+      // restocks gets it without an admin stepping in. Grocery here is only
+      // slot orders: the rest went to their shop when placed.
+      const t = Date.now();
       const { data: waiting } = await db
         .from("orders")
-        .select("id")
+        .select("id, dealer_id, vertical_type, is_quick, created_at, delivery_slots(starts_at, ends_at)")
         .eq("status", "PLACED")
-        .eq("vertical_type", "meat")
-        .is("dealer_id", null)
-        .gte("created_at", since)
+        .in("vertical_type", ["meat", "grocery"])
+        .gte("created_at", new Date(t - WAITING_FOR_H * 3600_000).toISOString())
         .order("created_at")
-        .limit(20);
+        .limit(100);
       for (const o of waiting ?? []) {
+        const slot = one(o.delivery_slots as Slot | Slot[] | null);
+        if (o.vertical_type === "grocery" && (o.is_quick || !slot)) continue;
+        if (isHeldSlotOrder({ vertical: o.vertical_type, quick: o.is_quick, status: "PLACED", slotStart: slot?.starts_at }, t)) {
+          if (!o.dealer_id && o.vertical_type === "meat") await this.reserve(o.id);
+          continue;
+        }
+        const live = slot && !o.is_quick ? t <= new Date(slot.ends_at).getTime() : t - new Date(o.created_at).getTime() <= RETRY_FOR_H * 3600_000;
+        if (!live) continue;
         const r = await this.offer(o.id, { retry: true });
-        if (r.assigned) console.log(`[assign] order ${o.id} offered on retry`);
+        if (r.assigned) console.log(`[assign] order ${o.id} sent to a shop`);
       }
 
       // For-later orders the shop accepted earlier: ring it when it is time to prepare.
@@ -251,8 +348,164 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
         const slot = one(o.delivery_slots as { starts_at: string; ends_at: string } | { starts_at: string; ends_at: string }[] | null);
         if (profileId) void this.remindShop(o.id, o.display_id, profileId, slot ?? null);
       }
+
+      await this.packRings().catch((e) => console.error("[assign] pack rings", e));
+      await this.deliverRings().catch((e) => console.error("[assign] deliver rings", e));
     } finally {
       this.sweeping = false;
+    }
+  }
+
+  /**
+   * Accepted slot orders (meat and grocery) not packed yet: ring the shop from "Remind shop"
+   * minutes before the slot ends, again 10 and 5 minutes before the packing
+   * deadline, then every minute until the deadline. One ring per shop and slot,
+   * however many orders it has; packing everything stops the rings. The
+   * reminder last rung is kept on the orders (pack_rung_at), so a restart or a
+   * second server never rings the same one again.
+   */
+  private async packRings() {
+    const { data } = await this.supabase.admin
+      .from("orders")
+      .select("id, dealer_id, pack_rung_at, delivery_slots!inner(starts_at, ends_at), dealers(profile_id)")
+      .in("vertical_type", ["meat", "grocery"])
+      .eq("is_quick", false)
+      .in("status", ["ACCEPTED", "PACKING"])
+      .limit(300);
+    const groups = new Map<string, { slot: Slot; profileId: string | null; ids: string[]; rung: number }>();
+    for (const o of data ?? []) {
+      const slot = one(o.delivery_slots as unknown as Slot | Slot[] | null);
+      if (!slot || !o.dealer_id) continue;
+      const key = `${o.dealer_id}|${slot.starts_at}`;
+      const g = groups.get(key) ?? { slot, profileId: one(o.dealers as unknown as { profile_id: string } | { profile_id: string }[] | null)?.profile_id ?? null, ids: [], rung: 0 };
+      g.ids.push(o.id);
+      if (o.pack_rung_at) g.rung = Math.max(g.rung, new Date(o.pack_rung_at).getTime());
+      groups.set(key, g);
+    }
+    const now = Date.now();
+    const min = 60_000;
+    const rules = new Map<string, { remindMin: number; releaseMin: number }>();
+    for (const g of groups.values()) {
+      if (!rules.has(g.slot.starts_at)) rules.set(g.slot.starts_at, await this.slotRules(g.slot.starts_at));
+      const r = rules.get(g.slot.starts_at)!;
+      const end = new Date(g.slot.ends_at).getTime();
+      const packBy = end - r.releaseMin * min;
+      const first = Math.min(end - r.remindMin * min, packBy);
+      // Not time yet, or the deadline has passed (late orders are the admin's to chase).
+      if (now < first || now >= packBy + min) continue;
+      const ticks = [first, packBy - 10 * min];
+      for (let m = PACK_RING_EACH_MIN; m >= 0; m--) ticks.push(packBy - m * min);
+      const tick = Math.max(...ticks.filter((x) => x >= first && x <= now));
+      if (g.rung >= tick) continue;
+      // Claim this reminder on the orders first: only the sweep that marks them rings.
+      const at = new Date(tick).toISOString();
+      const { data: claimed, error } = await this.supabase.admin
+        .from("orders")
+        .update({ pack_rung_at: at })
+        .in("id", g.ids)
+        .or(`pack_rung_at.is.null,pack_rung_at.lt.${at}`)
+        .select("id");
+      if (error) {
+        console.warn("[assign] pack reminder claim", error.message);
+        continue;
+      }
+      if (!claimed?.length) continue;
+      if (g.profileId) void this.ringPack(g.ids, g.profileId, g.slot, packBy);
+    }
+  }
+
+  private async ringPack(orderIds: string[], profileId: string, slot: Slot, packBy: number) {
+    try {
+      const n = orderIds.length;
+      const left = Math.max(0, Math.round((packBy - Date.now()) / 60_000));
+      const by = clockIst(new Date(packBy).toISOString());
+      const window = `${clockIst(slot.starts_at)} – ${clockIst(slot.ends_at)}`;
+      await this.push.toProfiles([profileId], {
+        title: `Pack ${n} order${n === 1 ? "" : "s"} by ${by}`,
+        body: left > 0 ? `${left} min left · slot ${window} · the rider is coming` : `Time is up · slot ${window} · the rider is coming`,
+        ta: {
+          title: `${n} ஆர்டர் · ${by}-க்குள் பேக் செய்யுங்கள்`,
+          body: left > 0 ? `${left} நிமிடம் உள்ளது · டெலிவரி நேரம் ${window} · ரைடர் வருகிறார்` : `நேரம் முடிந்தது · டெலிவரி நேரம் ${window} · ரைடர் வருகிறார்`,
+        },
+        data: { kind: "pack_reminder", orderId: orderIds[0] },
+        channelId: "orders",
+      });
+      console.log(`[assign] pack reminder: ${n} order(s), ${left} min left`);
+    } catch (e) {
+      console.warn("[push] ringPack", (e as Error).message);
+    }
+  }
+
+  /**
+   * Slot orders a rider has taken and not delivered yet: remind the rider 30,
+   * 15 and 5 minutes before the slot ends, and when it ends. One reminder per
+   * rider and slot, however many orders; delivering them all stops it. The
+   * reminder last sent is kept on the orders (deliver_rung_at), like pack_rung_at.
+   */
+  private async deliverRings() {
+    const { data, error: readError } = await this.supabase.admin
+      .from("orders")
+      .select("id, rider_id, deliver_rung_at, delivery_slots!inner(starts_at, ends_at)")
+      .eq("is_quick", false)
+      .not("rider_id", "is", null)
+      .in("status", ["RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY"])
+      .limit(300);
+    if (readError) return void console.warn("[assign] deliver reminder read", readError.message);
+    const groups = new Map<string, { slot: Slot; riderId: string; ids: string[]; rung: number }>();
+    for (const o of data ?? []) {
+      const slot = one(o.delivery_slots as unknown as Slot | Slot[] | null);
+      if (!slot || !o.rider_id) continue;
+      const key = `${o.rider_id}|${slot.ends_at}`;
+      const g = groups.get(key) ?? { slot, riderId: o.rider_id as string, ids: [], rung: 0 };
+      g.ids.push(o.id);
+      if (o.deliver_rung_at) g.rung = Math.max(g.rung, new Date(o.deliver_rung_at).getTime());
+      groups.set(key, g);
+    }
+    const now = Date.now();
+    const min = 60_000;
+    for (const g of groups.values()) {
+      const end = new Date(g.slot.ends_at).getTime();
+      const ticks = DELIVER_RING_MIN.map((m) => end - m * min).filter((x) => x <= now);
+      // Not time yet, or the slot ended a while ago (late orders are the admin's to chase).
+      if (!ticks.length || now >= end + 5 * min) continue;
+      const tick = Math.max(...ticks);
+      if (g.rung >= tick) continue;
+      const at = new Date(tick).toISOString();
+      const { data: claimed, error } = await this.supabase.admin
+        .from("orders")
+        .update({ deliver_rung_at: at })
+        .in("id", g.ids)
+        .or(`deliver_rung_at.is.null,deliver_rung_at.lt.${at}`)
+        .select("id");
+      if (error) {
+        console.warn("[assign] deliver reminder claim", error.message);
+        continue;
+      }
+      if (!claimed?.length) continue;
+      void this.ringDeliver(g.ids, g.riderId, g.slot);
+    }
+  }
+
+  private async ringDeliver(orderIds: string[], riderId: string, slot: Slot) {
+    try {
+      const { data: rider } = await this.supabase.admin.from("delivery_partners").select("profile_id").eq("id", riderId).maybeSingle();
+      if (!rider?.profile_id) return;
+      const n = orderIds.length;
+      const left = Math.max(0, Math.round((new Date(slot.ends_at).getTime() - Date.now()) / 60_000));
+      const by = clockIst(slot.ends_at);
+      await this.push.toProfiles([rider.profile_id as string], {
+        title: `Deliver ${n} order${n === 1 ? "" : "s"} by ${by}`,
+        body: left > 0 ? `${left} min left · the customer is waiting` : "Time is up · deliver now, the customer is waiting",
+        ta: {
+          title: `${n} ஆர்டர் · ${by}-க்குள் டெலிவரி செய்யுங்கள்`,
+          body: left > 0 ? `${left} நிமிடம் உள்ளது · வாடிக்கையாளர் காத்திருக்கிறார்` : "நேரம் முடிந்தது · உடனே டெலிவரி செய்யுங்கள், வாடிக்கையாளர் காத்திருக்கிறார்",
+        },
+        data: { kind: "deliver_reminder", orderId: orderIds[0] },
+        channelId: "orders",
+      });
+      console.log(`[assign] deliver reminder: ${n} order(s), ${left} min left`);
+    } catch (e) {
+      console.warn("[push] ringDeliver", (e as Error).message);
     }
   }
 

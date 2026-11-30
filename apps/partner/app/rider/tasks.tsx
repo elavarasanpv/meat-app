@@ -5,13 +5,16 @@ import { Header } from "@/components/Header";
 import { Icon } from "@/components/Icon";
 import { StopCard } from "@/components/StopCard";
 import { usePullRefreshKeys } from "@/hooks/usePullRefresh";
-import { amountDue, usePickup, useRiderMe, useTasks, type RiderOrder } from "@/hooks/useRider";
+import { DeliverBanner } from "@/components/DeliverBanner";
+import { OfferCard } from "@/components/OfferCard";
+import { amountDue, offerJobs, useOffers, usePickup, useRiderMe, useTasks, type RiderOrder } from "@/hooks/useRider";
 import { navigateTo } from "@/lib/maps";
 import { useT } from "@/i18n";
 import { Btn, Txt, useC } from "@/ui";
 
 /**
- * The rider's work, top to bottom:
+ * The rider's work, top to bottom (above it all: the time left to deliver,
+ * and every order still waiting for a rider, so none hides behind another):
  *  1. orders accepted but not yet collected → "At the shop" card with Picked up;
  *  2. the open trip → one StopCard per customer in sequence;
  *  3. failed stops → Return to shop once the other stops are done.
@@ -23,6 +26,8 @@ export default function TasksScreen() {
   const me = useRiderMe();
   const tasks = useTasks(me.data?.id);
   const pickup = usePickup();
+  const offers = useOffers(me.data?.isOnline);
+  const jobs = me.data?.isOnline ? offerJobs(offers.data ?? []) : [];
   const [picking, setPicking] = useState<Set<string>>(new Set());
 
   const orders = tasks.data?.orders ?? [];
@@ -57,12 +62,26 @@ export default function TasksScreen() {
     setPicking(new Set());
   }
 
-  const empty = !toCollect.length && !onTrip.length && !toReturn.length;
+  const empty = !toCollect.length && !onTrip.length && !toReturn.length && !jobs.length;
 
   return (
     <View style={{ flex: 1 }}>
       <Header title={t("tabTasks")} />
       <ScrollView contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 32 }} refreshControl={refresh}>
+        <DeliverBanner orders={orders} />
+
+        {jobs.length ? (
+          <View style={{ gap: 10 }}>
+            <View>
+              <Txt bold size={17}>{t("openOffersTitle")} ({jobs.length})</Txt>
+              <Txt size={12} muted>{t("openOffersHint")}</Txt>
+            </View>
+            {jobs.map((j) => (
+              <OfferCard key={j.key} job={j} />
+            ))}
+          </View>
+        ) : null}
+
         {toCollect.length ? (
           <View style={{ borderRadius: 22, borderWidth: 2, borderColor: c.primary, backgroundColor: c.surface, padding: 16, gap: 12 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>

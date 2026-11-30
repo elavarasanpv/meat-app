@@ -26,7 +26,7 @@ function clock(iso: string) {
  * turns amber and once when it turns late, so the owner feels it without
  * looking at the screen.
  */
-export function ReadyBy({ readyBy }: { readyBy: string }) {
+export function ReadyBy({ readyBy, label: lead }: { readyBy: string; /** Words before the time; "Ready by" unless given (a slot order says "Pack by"). */ label?: string }) {
   const c = useC();
   const t = useT();
   const [now, setNow] = useState(Date.now());
@@ -67,7 +67,7 @@ export function ReadyBy({ readyBy }: { readyBy: string }) {
   // Past an hour, minutes stop meaning anything: "2 h 15 min late".
   const span = (m: number) => (m < 60 ? `${m} ${t("min")}` : `${Math.floor(m / 60)} ${t("hr")} ${m % 60} ${t("min")}`);
   const label =
-    phase === "late" ? `${span(minutes)} ${t("lateWord")}` : phase === "soon" ? `${minutes} ${t("minLeft")}` : `${t("readyBy")} ${clock(readyBy)} · ${span(minutes)}`;
+    phase === "late" ? `${span(minutes)} ${t("lateWord")}` : phase === "soon" ? `${lead ? `${lead} ${clock(readyBy)} · ` : ""}${minutes} ${t("minLeft")}` : `${lead ?? t("readyBy")} ${clock(readyBy)} · ${span(minutes)}`;
 
   return (
     <Animated.View style={{ opacity: pulse, alignSelf: "flex-start" }}>

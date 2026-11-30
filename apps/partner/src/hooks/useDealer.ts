@@ -37,6 +37,8 @@ export type DealerOrder = {
   /** Set once a rider has accepted the pickup. */
   rider: RiderInfo | null;
   ready_by: string | null;
+  /** Slot order: from this time the shop is reminded to pack (older servers send nothing). */
+  pack_remind_at?: string | null;
   /** Customer added items after placing (null when the order is as placed). */
   items_added_at: string | null;
   accept_deadline: string | null;
@@ -81,6 +83,26 @@ export function useDealerOrders(dealerId: string | undefined) {
   });
 }
 
+/** Meat orders waiting for their slot, kept for this shop: how many per slot. No items, so nothing is cut early. */
+export type UpcomingSlot = {
+  startsAt: string;
+  endsAt: string;
+  /** When the orders reach the shop to accept. */
+  sendAt: string;
+  orders: number;
+};
+
+/** Older servers have no such list: show nothing then. */
+export function useUpcoming(dealerId: string | undefined, enabled = true) {
+  return useQuery<UpcomingSlot[]>({
+    queryKey: ["dealer", "upcoming"],
+    enabled: !!dealerId && enabled,
+    refetchInterval: 60_000,
+    retry: false,
+    queryFn: () => api<UpcomingSlot[]>("/dealer/upcoming").catch(() => []),
+  });
+}
+
 /**
  * One realtime subscription for the whole app (mount it once, in the tab
  * layout): any change to this shop's orders refreshes orders, summary and
@@ -97,6 +119,7 @@ export function useDealerRealtime(dealerId: string | undefined) {
         qc.invalidateQueries({ queryKey: ["dealer", "orders"] });
         qc.invalidateQueries({ queryKey: ["dealer", "summary"] });
         qc.invalidateQueries({ queryKey: ["dealer", "history"] });
+        qc.invalidateQueries({ queryKey: ["dealer", "upcoming"] });
       })
       .subscribe();
     return () => {
@@ -105,9 +128,9 @@ export function useDealerRealtime(dealerId: string | undefined) {
   }, [dealerId]);
 }
 
+/** Resolves once the lists are fresh, so a button keeps spinning until the screen shows the new stage. */
 function invalidate(qc: ReturnType<typeof useQueryClient>) {
-  qc.invalidateQueries({ queryKey: ["dealer", "orders"] });
-  qc.invalidateQueries({ queryKey: ["dealer", "summary"] });
+  return Promise.all([qc.invalidateQueries({ queryKey: ["dealer", "orders"] }), qc.invalidateQueries({ queryKey: ["dealer", "summary"] })]);
 }
 
 export function useAccept() {

@@ -7,7 +7,7 @@ const CUTTING = require("@thanjozmart/assets/images/icon-cutting.webp");
 const RIDER = require("@thanjozmart/assets/images/icon-rider.webp");
 
 export type IconName =
-  | "home" | "inbox" | "clock" | "history" | "stock" | "shop" | "check" | "logout" | "scooter" | "phone" | "chevronRight" | "chevronLeft" | "bell" | "cut" | "x" | "camera" | "wallet" | "navigate" | "user" | "box" | "rider" | "search";
+  | "home" | "inbox" | "clock" | "history" | "stock" | "shop" | "check" | "logout" | "scooter" | "phone" | "chevronRight" | "chevronLeft" | "bell" | "cut" | "x" | "camera" | "wallet" | "navigate" | "user" | "box" | "rider" | "search" | "hourglass";
 
 type Props = { name: IconName; size?: number; color: string; strokeWidth?: number; filled?: boolean };
 
@@ -39,6 +39,7 @@ export function Icon({ name, size = 22, color, strokeWidth = 2.2, filled }: Prop
       {name === "phone" && <Path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" {...line} />}
       {name === "chevronRight" && <Path d="M9 6l6 6-6 6" {...line} />}
       {name === "chevronLeft" && <Path d="M15 6l-6 6 6 6" {...line} />}
+      {name === "hourglass" && (<><Path d="M6 3.5h12M6 20.5h12" {...line} /><Path d="M7.5 3.5v2.8c0 2.2 4.5 3.6 4.5 5.7s-4.5 3.5-4.5 5.7v2.8M16.5 3.5v2.8c0 2.2-4.5 3.6-4.5 5.7s4.5 3.5 4.5 5.7v2.8" {...line} /><Path d="M9.6 20.5c0-1.8 2.4-2.6 2.4-4 0 1.4 2.4 2.2 2.4 4z" stroke={color} strokeWidth={1} strokeLinejoin="round" fill={color} /></>)}
       {name === "bell" && (<><Path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z" {...line} /><Path d="M10 21h4" {...line} /></>)}
     </Svg>
   );

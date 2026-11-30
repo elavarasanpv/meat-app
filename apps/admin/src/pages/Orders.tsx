@@ -19,6 +19,8 @@ type Row = {
   readyBy: string | null;
   late: boolean;
   noShop: boolean;
+  /** A meat slot order kept back: when it goes to the shop. */
+  sendAt?: string | null;
   quick?: boolean;
   customer: string | null;
   customerPhone: string | null;
@@ -40,6 +42,7 @@ type Detail = {
   cancelReason: string | null;
   createdAt: string;
   readyBy: string | null;
+  sendAt?: string | null;
   customer: { name: string | null; phone: string | null };
   address: { address_text: string; landmark: string | null; pincode: string; lat: number | null; lng: number | null; receiver_name?: string | null; receiver_phone?: string | null } | null;
   shop: { id: string; name: string; owner: string | null; phone: string | null } | null;
@@ -123,6 +126,7 @@ export function Orders() {
               </span>
               <span>
                 <StatusChip status={o.status} late={o.late} />
+                {o.sendAt && <span className="mt-0.5 block text-[11px] text-muted">Goes to shop {when(o.sendAt)}</span>}
               </span>
               <span className="text-muted">{when(o.createdAt)}</span>
               <span className="text-right font-extrabold">{inr(o.amount)}</span>
@@ -234,7 +238,7 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
 
           {o.can.reassignShop && (
             <div className="mt-3 rounded-xl border border-line bg-surface p-3">
-              <div className="text-[12px] font-bold">Move to another shop</div>
+              <div className="text-[12px] font-bold">{o.sendAt ? "Send to a shop now" : "Move to another shop"}</div>
               <div className="mt-2 flex flex-wrap gap-2">
                 <div className="min-w-[220px] flex-1">
                   <Select
@@ -242,7 +246,8 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                     value={pickShop || "auto"}
                     onChange={(v) => setPickShop(v === "auto" ? "" : v)}
                     options={[
-                      { value: "auto", label: "Next best shop", note: "Automatic" },
+                      // A held order already has its shop (meat: kept for it; grocery: the customer's pick).
+                      o.sendAt && o.shop ? { value: "auto", label: o.shop.name, note: "Its shop, now" } : { value: "auto", label: "Next best shop", note: "Automatic" },
                       // Shops serving the address (pincode on their list, or within 5 km) come first.
                       ...(shops.data ?? [])
                         .filter((s) => s.isActive && s.id !== o.shop?.id)
@@ -342,7 +347,8 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                 </li>
               ))}
             </ol>
-            {o.readyBy && <div className="text-[11.5px] text-muted">Shop promised it ready by {clock(o.readyBy)}.</div>}
+            {o.sendAt && <div className="text-[11.5px] text-muted">Kept for its slot, so the shop cuts or packs it fresh and does not mislay it. Goes to the shop {when(o.sendAt)}. Use "Send to a shop now" above to send it early.</div>}
+            {o.readyBy && <div className="text-[11.5px] text-muted">Shop to pack it by {clock(o.readyBy)}.</div>}
           </Section>
 
           {o.offers.length > 0 && (

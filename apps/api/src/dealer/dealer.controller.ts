@@ -37,6 +37,14 @@ export class DealerController {
     return this.dealer.listOrders(dealer.id);
   }
 
+  /** GET /dealer/upcoming — slot orders (meat or grocery) waiting for their slot, counted per slot. */
+  @Get("upcoming")
+  async upcoming(@Headers("authorization") auth: string | undefined) {
+    const user = await requireUser(this.supabase, auth);
+    const dealer = await this.dealer.resolveDealer(user.id);
+    return this.dealer.upcoming(dealer.id);
+  }
+
   /** GET /dealer/summary — counts per stage + today's sales. */
   @Get("summary")
   async summary(@Headers("authorization") auth: string | undefined) {

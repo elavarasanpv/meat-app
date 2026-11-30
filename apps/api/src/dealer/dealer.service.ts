@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import type { DealerAcceptInput, DealerRejectInput, ItemPhotoInput, ItemUnavailableInput, MarketPriceInput, ShopStateInput, StockInput, WeighItemInput } from "@thanjozmart/shared";
-import { DELIVERY_FEE, FREE_DELIVERY_ABOVE, NO_APP_CHARGE, PREP_LEAD_MIN, SCHEDULED_AFTER_MIN, appChargeBasis, appChargeFor, effectiveAppCharge } from "@thanjozmart/shared";
+import { DELIVERY_FEE, FREE_DELIVERY_ABOVE, NO_APP_CHARGE, appChargeBasis, appChargeFor, effectiveAppCharge, slotSendAt } from "@thanjozmart/shared";
 import type { AppChargeMode, AppChargeRule } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { withProductShapes } from "../orders/item-shape";
@@ -14,6 +14,8 @@ import { BatchService } from "./batch.service";
 /** Statuses during which the shop is still working on the order. */
 /** Orders the shop still sees: from the offer until the rider collects it. */
 const SHOP_ACTIVE = ["DEALER_ASSIGNED", "ACCEPTED", "PACKING", "PACKED", "RIDER_ASSIGNED"];
+/** A meat order with no slot to pack for (quick delivery) is due this long after the shop accepts. */
+const MEAT_READY_MIN = 20;
 
 @Injectable()
 export class DealerService {
@@ -97,6 +99,16 @@ export class DealerService {
     // (orders accepted before the charge existed have none).
     const groceryRule = (orders ?? []).some((o) => o.vertical_type === "grocery" && o.status === "DEALER_ASSIGNED") ? await this.appChargeRule(dealerId, "grocery") : null;
 
+    // Slot orders in hand: when the "time to pack" reminders begin (the slot's "Remind shop" setting).
+    const remindFrom = new Map<string, string>();
+    for (const o of orders ?? []) {
+      const slot = (Array.isArray(o.delivery_slots) ? o.delivery_slots[0] : o.delivery_slots) as { starts_at: string; ends_at: string } | null;
+      if (!slot || o.is_quick || !o.ready_by || (o.status !== "ACCEPTED" && o.status !== "PACKING")) continue;
+      const rules = await this.assignment.slotRules(slot.starts_at);
+      const from = Math.min(new Date(slot.ends_at).getTime() - rules.remindMin * 60_000, new Date(o.ready_by).getTime());
+      remindFrom.set(o.id, new Date(from).toISOString());
+    }
+
     return (orders ?? []).map(({ rider_id, customer_coupon_id, discount_amount, discount_shop_share, ...o }) => {
       const items = withProductShapes(o.order_items as Record<string, unknown>[]).map((it) => ({
         ...it,
@@ -119,6 +131,7 @@ export class DealerService {
         offer_discount: customer_coupon_id ? Number(discount_shop_share ?? discount_amount ?? 0) : 0,
         rider: rider_id ? riderOf.get(rider_id) ?? null : null,
         accept_deadline: deadlines.get(o.id) ?? null,
+        pack_remind_at: remindFrom.get(o.id) ?? null,
         order_items: items,
       };
     });
@@ -145,7 +158,8 @@ export class DealerService {
     let appCharge = 0;
     let offerDiscount = 0;
     for (const o of today ?? []) {
-      if (["CANCELLED", "RETURNED", "REFUNDED", "DELIVERY_FAILED"].includes(o.status)) continue;
+      // PLACED: still waiting for its slot, not this shop's order yet.
+      if (["PLACED", "CANCELLED", "RETURNED", "REFUNDED", "DELIVERY_FAILED"].includes(o.status)) continue;
       doneCount += 1;
       for (const it of o.order_items as { product_id: string; requested_kg: number; actual_kg: number | null; unavailable: boolean; shop_unit_price: number | null }[]) {
         if (it.unavailable) continue;
@@ -176,7 +190,7 @@ export class DealerService {
       .from("orders")
       .select("id, display_id, status, created_at, app_charge, discount_amount, discount_shop_share, customer_coupon_id, order_items(product_id, requested_kg, actual_kg, unavailable, shop_unit_price, products(name, name_ta), master_products(name, name_ta))")
       .eq("dealer_id", dealerId)
-      .not("status", "in", `(${SHOP_ACTIVE.join(",")})`)
+      .not("status", "in", `(${["PLACED", ...SHOP_ACTIVE].join(",")})`)
       .order("created_at", { ascending: false })
       .limit(limit);
     if (error) throw new BadRequestException(error.message);
@@ -190,6 +204,36 @@ export class DealerService {
       const offerDiscount = o.customer_coupon_id ? Number(o.discount_shop_share ?? o.discount_amount ?? 0) : 0;
       return { id: o.id, display_id: o.display_id, status: o.status, created_at: o.created_at, shop_amount: shopAmount - appCharge - offerDiscount, app_charge: appCharge, offer_discount: offerDiscount, items: items.map((i) => i.products) };
     });
+  }
+
+  /**
+   * Coming up: slot orders (meat or grocery) waiting for their slot that are
+   * kept for this shop. They reach the shop 15 minutes before the slot starts.
+   * Until then the shop only sees how many per slot: no items, so nothing is
+   * cut or packed early, no customer details, and nothing to accept yet.
+   */
+  async upcoming(dealerId: string) {
+    const { data, error } = await this.supabase.admin
+      .from("orders")
+      .select("id, delivery_slots!inner(starts_at, ends_at)")
+      .eq("dealer_id", dealerId)
+      .eq("status", "PLACED")
+      .in("vertical_type", ["meat", "grocery"])
+      .eq("is_quick", false);
+    if (error) throw new BadRequestException(error.message);
+    const slots = new Map<string, { startsAt: string; endsAt: string; sendAt: string; orders: number }>();
+    const now = Date.now();
+    for (const o of data ?? []) {
+      const slot = (Array.isArray(o.delivery_slots) ? o.delivery_slots[0] : o.delivery_slots) as { starts_at: string; ends_at: string } | null;
+      if (!slot) continue;
+      const sendAt = slotSendAt(slot.starts_at);
+      // Due already: it is on its way to the New tab.
+      if (sendAt.getTime() <= now) continue;
+      const g = slots.get(slot.starts_at) ?? { startsAt: slot.starts_at, endsAt: slot.ends_at, sendAt: sendAt.toISOString(), orders: 0 };
+      g.orders += 1;
+      slots.set(slot.starts_at, g);
+    }
+    return [...slots.values()].sort((a, b) => a.startsAt.localeCompare(b.startsAt));
   }
 
   /**
@@ -213,17 +257,22 @@ export class DealerService {
     const assignment = await this.pendingAssignment(input.orderId, dealer.id);
 
     const { data: o } = await db.from("orders").select("vertical_type, est_amount, is_quick, delivery_slots(starts_at, ends_at)").eq("id", input.orderId).single();
-    // A meat order for a later slot is accepted for that slot: ready when the
-    // slot starts, and the shop is reminded an hour before. No minutes asked.
     const slot = (Array.isArray(o?.delivery_slots) ? o?.delivery_slots[0] : o?.delivery_slots) as { starts_at: string; ends_at: string } | null | undefined;
-    const slotStart = slot ? new Date(slot.starts_at).getTime() : null;
-    const scheduled = o?.vertical_type === "meat" && slotStart != null && slotStart - Date.now() > SCHEDULED_AFTER_MIN * 60_000;
-    // A grocery slot order is packed with its slot: it is due when the rider leaves for the slot, so no minutes are asked.
+    // A slot order is packed for its slot, so no minutes are asked. Meat and
+    // grocery are both due when the rider leaves ("Send rider" minutes before
+    // the slot ends).
+    const meatSlot = o?.vertical_type === "meat" && !o.is_quick && !!slot;
     const grocerySlot = o?.vertical_type === "grocery" && !o.is_quick && !!slot;
-    if (!scheduled && !grocerySlot && !input.readyMinutes) throw new BadRequestException("Choose when the order will be ready");
-    const slotDue = grocerySlot ? await this.batch.releaseAt(slot!.starts_at) : null;
-    const readyBy = new Date(scheduled ? slotStart! : slotDue ? Math.max(slotDue.getTime(), Date.now()) : Date.now() + input.readyMinutes! * 60_000).toISOString();
-    await this.orders.transition({ orderId: input.orderId, to: "ACCEPTED", actorId: profileId, note: scheduled || grocerySlot ? "accepted for the slot" : `ready in ${input.readyMinutes} min` });
+    // Meat sent ahead of its time (by an admin): the shop is rung again when it is time to cut.
+    const scheduled = meatSlot && Date.now() < slotSendAt(slot!.starts_at).getTime();
+    const minutes = input.readyMinutes ?? (o?.vertical_type === "meat" ? MEAT_READY_MIN : null);
+    if (!meatSlot && !grocerySlot && !minutes) throw new BadRequestException("Choose when the order will be ready");
+    const slotDue = meatSlot || grocerySlot ? await this.assignment.packBy(slot!) : null;
+    // Accepted after the deadline: meat still needs its time to be cut.
+    const readyBy = new Date(
+      slotDue ? Math.max(slotDue.getTime(), Date.now() + (meatSlot ? MEAT_READY_MIN * 60_000 : 0)) : Date.now() + minutes! * 60_000,
+    ).toISOString();
+    await this.orders.transition({ orderId: input.orderId, to: "ACCEPTED", actorId: profileId, note: slotDue ? "accepted for the slot" : `ready in ${minutes} min` });
     // The order may have been shown to several shops: it is this shop's now, and the others lose it.
     await db.from("orders").update({ ready_by: readyBy, dealer_id: dealer.id }).eq("id", input.orderId);
     if (o?.vertical_type === "meat") await this.lockMeatCost(input.orderId, dealer.id);
@@ -234,7 +283,7 @@ export class DealerService {
       .eq("outcome", "pending")
       .neq("id", assignment.id);
     if (scheduled) {
-      const { error } = await db.from("orders").update({ prep_remind_at: new Date(slotStart! - PREP_LEAD_MIN * 60_000).toISOString() }).eq("id", input.orderId);
+      const { error } = await db.from("orders").update({ prep_remind_at: slotSendAt(slot!.starts_at).toISOString() }).eq("id", input.orderId);
       if (error) console.warn("[dealer] prep reminder not saved", error.message);
     }
     await db.from("order_assignments").update({ outcome: "accepted", responded_at: new Date().toISOString() }).eq("id", assignment.id);

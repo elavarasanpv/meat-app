@@ -193,6 +193,9 @@ function SlotRow({
           Send rider, min before
           <input inputMode="numeric" className={`${inputCls} mt-1 text-right font-bold`} value={d.releaseMin} onChange={(e) => onDraft({ ...d, releaseMin: e.target.value.replace(/\D/g, "") })} />
         </label>
+        <p className="w-full text-[11.5px] text-muted">
+          Meat and grocery: both count before the slot <b className="text-ink">ends</b>. The shop gets the order 15 min before the slot starts, is reminded from "Remind shop" and must pack by "Send rider".
+        </p>
         {booked && (
           <div className="text-[12px] text-muted">
             <div>

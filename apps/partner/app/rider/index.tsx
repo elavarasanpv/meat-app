@@ -4,6 +4,7 @@ import { useRouter } from "expo-router";
 import { Header } from "@/components/Header";
 import { Icon, type IconName } from "@/components/Icon";
 import { StopCard } from "@/components/StopCard";
+import { DeliverBanner } from "@/components/DeliverBanner";
 import { usePullRefreshKeys } from "@/hooks/usePullRefresh";
 import { amountDue, useAcceptOffer, useRiderMe, useRiderSummary, useSetOnline, useSkippedOffers, useTasks, useUnskipOffer } from "@/hooks/useRider";
 import { navigateTo } from "@/lib/maps";
@@ -57,6 +58,7 @@ export default function RiderHome() {
     <View style={{ flex: 1 }}>
       <Header title={me.data?.name ? `${t(greeting())}, ${me.data.name.split(" ")[0]}` : t(greeting())} sub={me.data?.vehicle ?? t("riderApp")} />
       <ScrollView contentContainerStyle={{ padding: 16, paddingTop: 6, gap: 14, paddingBottom: 32 }} refreshControl={refresh}>
+        <DeliverBanner orders={orders} onPress={() => router.push("/rider/tasks")} />
         <View style={{ padding: 16, borderRadius: 22, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, flexDirection: "row", alignItems: "center", gap: 12 }}>
           <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: c.tint, alignItems: "center", justifyContent: "center" }}>
             <Icon name="rider" color={c.primary} size={30} />

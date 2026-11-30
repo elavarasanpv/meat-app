@@ -123,8 +123,8 @@ export class OrdersController {
     if (!result.replayed) await this.offers.applyToOrder(user.id, result.orderId, input.couponCode).catch((e) => console.error("[offers] apply", e));
     const { data: placed } = await this.supabase.admin.from("orders").select("est_amount, discount_amount").eq("id", result.orderId).single();
     if (placed) Object.assign(result, { estAmount: Number(placed.est_amount), discount: Number(placed.discount_amount ?? 0) });
-    // Offer the order to the nearest open shop; a failure here never blocks checkout.
-    if (!result.replayed) await this.assignment.offer(result.orderId).catch((e) => console.error("[assign] offer", e));
+    // A slot order waits for its slot (meat is cut fresh); a quick or due one goes to the nearest open shop now. A failure here never blocks checkout.
+    if (!result.replayed) await this.assignment.place(result.orderId).catch((e) => console.error("[assign] offer", e));
     return result;
   }
 
@@ -148,9 +148,9 @@ export class OrdersController {
         result.estAmount = result.orders.reduce((s, o) => s + o.estAmount, 0);
       }
     }
-    // Each order goes straight to the shop the server chose (same accept window + ring).
+    // Each order goes to the shop the server chose (same accept window + ring), a slot order only just before its slot.
     for (const o of result.replayed ? [] : result.orders) {
-      await this.assignment.offerTo(o.orderId, o.dealerId).catch((e) => console.error("[assign] grocery offer", e));
+      await this.assignment.placeGrocery(o.orderId, o.dealerId).catch((e) => console.error("[assign] grocery offer", e));
     }
     return result;
   }

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Animated, View } from "react-native";
+import { Animated, Pressable, View } from "react-native";
+import { usePathname, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
-import { amountDue, useAcceptOffer, useOffers, useRejectOffer, useRiderMe, useUnskipOffer, type RiderOrder } from "@/hooks/useRider";
+import { amountDue, offerJobs, useAcceptOffer, useOffers, useRejectOffer, useRiderMe, useUnskipOffer, type RiderOrder } from "@/hooks/useRider";
 import { useLang, useT } from "@/i18n";
 import { Btn, Txt, useC } from "@/ui";
 import { Icon } from "./Icon";
@@ -11,13 +12,17 @@ import { playOrderAlert } from "@/lib/sounds";
 /**
  * Broadcast offer popup, slid in from the top on any rider screen. Shows the
  * oldest open offer; Accept races the other riders (first tap wins), Skip hides
- * it on this phone only. Buzzes when a new one lands.
+ * it on this phone only. Buzzes when a new one lands. With more than one
+ * waiting it says so and opens Tasks, where every open order is listed (the
+ * popup stays away on Tasks itself).
  */
 export function OfferSheet() {
   const c = useC();
   const t = useT();
   const lang = useLang((s) => s.lang);
   const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const onTasks = usePathname().endsWith("/tasks");
   const me = useRiderMe();
   const offers = useOffers(me.data?.isOnline);
   const accept = useAcceptOffer();
@@ -40,17 +45,18 @@ export function OfferSheet() {
   // A slot trip: all of one shop's orders for the slot come as one offer.
   const group = offer?.batch_id && (offer.batch_size ?? 1) > 1 ? (offers.data ?? []).filter((o) => o.batch_id === offer.batch_id) : [];
   const trip = group.length > 1;
+  const waiting = offerJobs(offers.data ?? []).length;
 
   useEffect(() => {
-    Animated.spring(y, { toValue: offer || skipped ? 0 : -300, useNativeDriver: true, friction: 8 }).start();
+    Animated.spring(y, { toValue: (offer || skipped) && !onTasks ? 0 : -300, useNativeDriver: true, friction: 8 }).start();
     if (offer && !seen.current.has(offer.id)) {
       seen.current.add(offer.id);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       playOrderAlert();
     }
-  }, [offer?.id, !!skipped]);
+  }, [offer?.id, !!skipped, onTasks]);
 
-  if (!offer && !taken && !skipped) return null;
+  if (onTasks || (!offer && !taken && !skipped)) return null;
 
   const items = (offer?.order_items ?? []).map((it) => (lang === "ta" && it.products.name_ta ? it.products.name_ta : it.products.name)).join(", ");
   const cod = offer?.payment_mode !== "prepaid_upi";
@@ -121,6 +127,12 @@ export function OfferSheet() {
                 }} style={{ flex: 1 }} />
               <Btn label={trip ? `${t("acceptAll")} (${group.length})` : t("accept")} icon="check" kind="success" big onPress={onAccept} loading={accept.isPending} style={{ flex: 1.4 }} />
             </View>
+            {waiting > 1 ? (
+              <Pressable onPress={() => router.push("/rider/tasks")} accessibilityRole="button" style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 2, minHeight: 32 }}>
+                <Txt bold size={14} color={c.primary}>{t("viewAllOffers").replace("{n}", String(waiting))}</Txt>
+                <Icon name="chevronRight" color={c.primary} size={16} />
+              </Pressable>
+            ) : null}
           </>
         ) : null}
       </View>

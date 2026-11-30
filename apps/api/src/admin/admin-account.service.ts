@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable } from "@nestjs/common";
-import { DEALER_ACCEPT_TIMEOUT_MIN, PREP_LEAD_MIN, SCHEDULED_AFTER_MIN, ON_THE_WAY_DETOUR_KM, RIDER_MAX_ACTIVE_ORDERS, RIDER_OFFER_RADIUS_KM, WEIGHT_TOLERANCE } from "@thanjozmart/shared";
+import { DEALER_ACCEPT_TIMEOUT_MIN, PREP_LEAD_MIN, SCHEDULED_AFTER_MIN, ON_THE_WAY_DETOUR_KM, isHeldSlotOrder, slotSendAt, RIDER_MAX_ACTIVE_ORDERS, RIDER_OFFER_RADIUS_KM, WEIGHT_TOLERANCE } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { AdminService } from "./admin.service";
 import type { AdminUser } from "./admin.guard";
@@ -14,6 +14,8 @@ const RIDER_WAIT_ALERT_MIN = 5;
 const NOT_ACCEPTED_ALERT_MIN = 30;
 /** Even with the slot close, give the shop its first few minutes. */
 const ACCEPT_GRACE_MS = 10 * 60_000;
+
+type LiveOrder = { created_at: string; vertical_type?: unknown; is_quick?: unknown; delivery_slots: unknown };
 
 export type Alert = {
   id: string;
@@ -47,7 +49,7 @@ export class AdminAccountService {
     const [{ data: live }, { data: subs }, { data: attempts }, { data: cancelled }, { data: declined }, { data: tickets }] = await Promise.all([
       db
         .from("orders")
-        .select("id, display_id, status, dealer_id, rider_id, rider_rings, ready_by, created_at, updated_at, dealers(shop_name), delivery_slots(starts_at)")
+        .select("id, display_id, status, vertical_type, is_quick, dealer_id, rider_id, rider_rings, ready_by, created_at, updated_at, dealers(shop_name), delivery_slots(starts_at)")
         .in("status", ["PLACED", "DEALER_ASSIGNED", "ACCEPTED", "PACKING", "PACKED"]),
       db.from("cash_submissions").select("id, submitted, created_at, delivery_partners(profiles(full_name))").is("verified_by", null),
       db.from("delivery_attempts").select("id, reason, created_at, orders(id, display_id)").gte("created_at", dayAgo),
@@ -67,10 +69,13 @@ export class AdminAccountService {
     const out: Alert[] = [];
     for (const o of live ?? []) {
       const shop = (o.dealers as unknown as { shop_name: string } | null)?.shop_name;
-      if (!o.dealer_id && ["PLACED", "DEALER_ASSIGNED"].includes(o.status)) {
+      if (!o.dealer_id && this.slotOrder(o) && isHeldSlotOrder({ vertical: o.vertical_type as string, quick: false, status: o.status, slotStart: this.slotStart(o) }, now)) {
+        // Kept for its slot, and no shop near the customer has these items to take it then.
+        out.push({ id: `no_shop:${o.id}`, kind: "no_shop", severity: "urgent", open: true, title: `${o.display_id} has no shop for its slot`, body: "It is kept for its slot, but no shop serving this address stocks these items. Move it to a shop or cancel it.", at: o.created_at, link: `/orders?id=${o.id}` });
+      } else if (!o.dealer_id && ["PLACED", "DEALER_ASSIGNED"].includes(o.status)) {
         out.push({ id: `no_shop:${o.id}`, kind: "no_shop", severity: "urgent", open: true, title: `${o.display_id} has no shop`, body: "No open shop stocks these items for this pincode. Move it to a shop or cancel it.", at: o.created_at, link: `/orders?id=${o.id}` });
       } else if (o.status === "DEALER_ASSIGNED" && this.unanswered(o, now)) {
-        const mins = Math.round((now - new Date(o.created_at).getTime()) / 60000);
+        const mins = Math.round((now - this.askedAt(o)) / 60000);
         out.push({ id: `not_accepted:${o.id}`, kind: "not_accepted", severity: "urgent", open: true, title: `${o.display_id} not accepted for ${dur(mins)}`, body: "No shop has answered. Call the shop, or move the order to another one.", at: o.created_at, link: `/orders?id=${o.id}` });
       } else if (o.ready_by && ["ACCEPTED", "PACKING"].includes(o.status) && new Date(o.ready_by).getTime() < now) {
         const mins = Math.round((now - new Date(o.ready_by).getTime()) / 60000);
@@ -196,12 +201,28 @@ export class AdminAccountService {
    * Offered and nobody answered: an order for now after half an hour, an order
    * for a later slot (placed at night, say) once its preparing time is near.
    */
-  private unanswered(o: { created_at: string; delivery_slots: unknown }, now: number) {
-    const s = o.delivery_slots as { starts_at: string } | { starts_at: string }[] | null;
-    const startsAt = (Array.isArray(s) ? s[0] : s)?.starts_at;
+  private unanswered(o: LiveOrder, now: number) {
+    const startsAt = this.slotStart(o);
     const toSlot = startsAt ? new Date(startsAt).getTime() - now : 0;
-    if (toSlot <= PREP_LEAD_MIN * 60_000) return now - new Date(o.created_at).getTime() > ACCEPT_GRACE_MS;
-    return toSlot <= SCHEDULED_AFTER_MIN * 60_000 && now - new Date(o.created_at).getTime() > NOT_ACCEPTED_ALERT_MIN * 60_000;
+    const asked = this.askedAt(o);
+    if (toSlot <= PREP_LEAD_MIN * 60_000) return now - asked > ACCEPT_GRACE_MS;
+    return toSlot <= SCHEDULED_AFTER_MIN * 60_000 && now - asked > NOT_ACCEPTED_ALERT_MIN * 60_000;
+  }
+
+  private slotStart(o: { delivery_slots: unknown }) {
+    const s = o.delivery_slots as { starts_at: string } | { starts_at: string }[] | null;
+    return (Array.isArray(s) ? s[0] : s)?.starts_at ?? null;
+  }
+
+  /** A meat or grocery order for a slot (not quick): it reaches the shop just before the slot. */
+  private slotOrder(o: { vertical_type?: unknown; is_quick?: unknown; delivery_slots: unknown }) {
+    return (o.vertical_type === "meat" || o.vertical_type === "grocery") && !o.is_quick && !!this.slotStart(o);
+  }
+
+  /** When shops were first asked: at placing, or for a slot order when it left for the shop. */
+  private askedAt(o: LiveOrder) {
+    const placed = new Date(o.created_at).getTime();
+    return this.slotOrder(o) ? Math.max(placed, slotSendAt(this.slotStart(o)!).getTime()) : placed;
   }
 
   // ───────────────────────────── own profile ─────────────────────────────

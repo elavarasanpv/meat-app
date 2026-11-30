@@ -101,7 +101,7 @@ function OfferCard({ offer: o, width }: { offer: GroceryOffer; width: number }) 
       accessibilityLabel={`${headline}. ${sub}`}
       style={({ pressed }) => ({ width, borderRadius: 20, overflow: "hidden", opacity: pressed ? 0.92 : 1, shadowColor: look.colors[0], shadowOpacity: 0.25, shadowRadius: 10, shadowOffset: { width: 0, height: 5 }, elevation: 3 })}
     >
-      <LinearGradient colors={[...look.colors]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ minHeight: 112, flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 12, paddingLeft: 14, paddingRight: 12 }}>
+      <LinearGradient colors={[...look.colors]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ flexGrow: 1, minHeight: 112, flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 12, paddingLeft: 14, paddingRight: 12 }}>
         {/* soft rings, like a printed coupon */}
         <View pointerEvents="none" style={{ position: "absolute", right: -34, top: -46, width: 150, height: 150, borderRadius: 75, borderWidth: 18, borderColor: "rgba(255,255,255,0.12)" }} />
         <View pointerEvents="none" style={{ position: "absolute", left: -22, bottom: -30, width: 70, height: 70, borderRadius: 35, backgroundColor: "rgba(255,255,255,0.10)" }} />

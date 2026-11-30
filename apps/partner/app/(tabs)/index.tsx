@@ -4,9 +4,10 @@ import { useRouter } from "expo-router";
 import { Header } from "@/components/Header";
 import { usePullRefresh } from "@/hooks/usePullRefresh";
 import { Icon, type IconName } from "@/components/Icon";
-import { OrderCard } from "@/components/OrderCard";
-import { byUrgency, useDealerMe, useDealerOrders, useShopState, useSummary } from "@/hooks/useDealer";
+import { OrderCard, clock, useSlotLabel } from "@/components/OrderCard";
+import { byUrgency, useDealerMe, useDealerOrders, useShopState, useSummary, useUpcoming } from "@/hooks/useDealer";
 import { readyState } from "@/components/ReadyBy";
+import { PackReminder } from "@/components/PackReminder";
 import { useT, type TKey } from "@/i18n";
 import { Txt, useC } from "@/ui";
 
@@ -27,6 +28,8 @@ export default function HomeScreen() {
   const shop = useShopState();
   const [open, setOpen] = useState(me.data?.is_open ?? false);
   const grocery = me.data?.store_type === "grocery";
+  const upcoming = useUpcoming(me.data?.id, !!me.data).data ?? [];
+  const slotLabel = useSlotLabel();
   useEffect(() => {
     if (me.data) setOpen(me.data.is_open);
   }, [me.data?.is_open]);
@@ -37,6 +40,11 @@ export default function HomeScreen() {
   const moreNew = latest?.status === "DEALER_ASSIGNED" ? (orders.data ?? []).filter((o) => o.status === "DEALER_ASSIGNED").length - 1 : 0;
   // Orders past their promised ready time (refreshed with the 15 s poll).
   const lateCount = (orders.data ?? []).filter((o) => o.ready_by && (o.status === "ACCEPTED" || o.status === "PACKING") && readyState(o.ready_by, Date.now()).phase === "late").length;
+
+  // Slot orders in hand, the earliest pack-by time first: its reminder runs on top of Home.
+  const toPack = (orders.data ?? []).filter((o) => o.ready_by && o.delivery_slots && !o.is_quick && (o.status === "ACCEPTED" || o.status === "PACKING")).sort((x, y) => new Date(x.ready_by!).getTime() - new Date(y.ready_by!).getTime());
+  const packFirst = toPack[0];
+  const packCount = packFirst ? toPack.filter((o) => o.ready_by === packFirst.ready_by).length : 0;
 
   const Stat = ({ icon, label, value, color, bg, onPress, warn }: { icon: IconName; label: TKey; value: number | string; color: string; bg: string; onPress?: () => void; warn?: string }) => (
     <Pressable onPress={onPress} disabled={!onPress} style={{ flex: 1, padding: 14, borderRadius: 18, backgroundColor: c.surface, borderWidth: warn ? 2 : 1, borderColor: warn ? c.danger : c.border, gap: 8 }}>
@@ -53,6 +61,29 @@ export default function HomeScreen() {
     <View style={{ flex: 1 }}>
       <Header title={t(greeting())} sub={me.data?.shop_name} />
       <ScrollView contentContainerStyle={{ padding: 16, paddingTop: 6, gap: 14, paddingBottom: 32 }} refreshControl={refresh}>
+        {/* Time to pack: a running clock for the slot orders in hand (shows only once the reminder time has come) */}
+        {packFirst ? (
+          <PackReminder
+            key={packFirst.ready_by!}
+            readyBy={packFirst.ready_by!}
+            remindAt={packFirst.pack_remind_at}
+            label={t("packBy")}
+            title={t(packCount === 1 ? "packBannerOne" : "packBannerN").replace("{n}", String(packCount)).replace("{time}", clock(packFirst.ready_by!))}
+            onPress={() => router.push({ pathname: "/(tabs)/orders", params: { seg: "progress", at: String(Date.now()) } })}
+          />
+        ) : null}
+
+        {/* Slot orders kept for this shop: a small heads-up with the number only, so nothing is cut early. */}
+        {upcoming.map((u) => (
+          <View key={u.startsAt} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 16, backgroundColor: c.infoBg }}>
+            <Icon name="hourglass" color={c.info} size={22} />
+            <View style={{ flex: 1 }}>
+              <Txt bold size={14} color={c.info}>{t(u.orders === 1 ? "upcomingOne" : "upcomingN").replace("{n}", String(u.orders)).replace("{time}", clock(u.sendAt))}</Txt>
+              <Txt size={12} color={c.info}>{t("upcomingHint").replace("{slot}", slotLabel({ starts_at: u.startsAt, ends_at: u.endsAt }))}</Txt>
+            </View>
+          </View>
+        ))}
+
         {/* Shop switch */}
         <View style={{ padding: 16, borderRadius: 22, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, flexDirection: "row", alignItems: "center", gap: 12 }}>
           <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: c.tint, alignItems: "center", justifyContent: "center" }}>

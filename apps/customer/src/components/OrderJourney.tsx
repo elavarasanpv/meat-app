@@ -36,7 +36,7 @@ const PAD = 28; // road inset from the card edge
 const STOP = 52; // stop artwork size
 const MARK = 30; // marker size
 
-/** forLater: not accepted yet, and the slot is hours away (a night order for the morning): no "few minutes" promise. */
+/** forLater: kept for its slot; it goes to the shop just before the slot so the meat is cut fresh. */
 /** waitingShop: placed, but no shop is taking orders yet (closed); it goes out when one opens. */
 type Props = { status: OrderStatus; vertical?: "meat" | "grocery"; waitingShop?: boolean; forLater?: boolean };
 

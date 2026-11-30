@@ -89,6 +89,21 @@ export function useOffers(online: boolean | undefined) {
   });
 }
 
+/** One job to take: a single order, or a slot trip (one shop's orders for one slot, taken together). */
+export type OfferJob = { key: string; first: RiderOrder; orders: RiderOrder[] };
+
+/** Open offers as jobs: slot trips first (they must leave by their slot), then the oldest order. */
+export function offerJobs(offers: RiderOrder[]): OfferJob[] {
+  const jobs = new Map<string, OfferJob>();
+  for (const o of offers) {
+    const key = o.batch_id && (o.batch_size ?? 1) > 1 ? o.batch_id : o.id;
+    const job = jobs.get(key);
+    if (job) job.orders.push(o);
+    else jobs.set(key, { key, first: o, orders: [o] });
+  }
+  return [...jobs.values()].sort((a, b) => Number(b.orders.length > 1) - Number(a.orders.length > 1));
+}
+
 export function useAcceptOffer() {
   const qc = useQueryClient();
   return useMutation({

@@ -19,6 +19,22 @@ export const SLOT_LEAD_MINUTES = 60;
 export const SCHEDULED_AFTER_MIN = 120;
 /** A for-later order is prepared this long before its slot starts; the shop is reminded then. */
 export const PREP_LEAD_MIN = 60;
+/**
+ * A slot order (meat or grocery) reaches the shop this long before its slot
+ * starts. Until then it waits, so meat is cut fresh and grocery is not packed
+ * hours early and mislaid. The shop sees only a count on its Home screen.
+ */
+export const SLOT_SEND_LEAD_MIN = 15;
+
+/** When a slot order goes to the shop. */
+export function slotSendAt(slotStart: string | Date): Date {
+  return new Date(new Date(slotStart).getTime() - SLOT_SEND_LEAD_MIN * 60_000);
+}
+
+/** A slot order that is placed but not yet sent to its shop. */
+export function isHeldSlotOrder(o: { vertical: string | null | undefined; quick?: boolean | null; status: string; slotStart: string | null | undefined }, now: number = Date.now()): boolean {
+  return (o.vertical === "meat" || o.vertical === "grocery") && !o.quick && o.status === "PLACED" && !!o.slotStart && now < slotSendAt(o.slotStart).getTime();
+}
 
 /**
  * A shop serves an address when the pincode is on its service list or its pin

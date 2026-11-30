@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { SupabaseService } from "../supabase.service";
 import { PushService } from "../push/push.service";
+import { slotSendAt } from "@thanjozmart/shared";
 import { RiderRingService } from "./rider-ring.service";
 
 const SWEEP_MS = 60_000;
@@ -13,11 +14,12 @@ type Rules = { remindMin: number; releaseMin: number; groceryLimit: number | nul
 
 /**
  * Grocery slot orders wait at the shop as one batch per shop and slot, so a
- * single rider collects them together. The batch goes to riders when every
- * order in it is packed and no more can join (the batch or the slot is full,
- * or the slot is close). When the slot is close and something is still not
- * packed the shop is reminded; at the release time the rider goes with what
- * is packed and the late orders follow on their own.
+ * single rider collects them together. They reach the shop 15 minutes before
+ * the slot starts, so after that no more can join: the batch goes to riders
+ * as soon as every order in it is packed (or earlier, once it is full). At the
+ * release time ("Send rider" minutes before the slot ENDS, same as meat) the
+ * rider goes with what is packed and the late orders follow on their own.
+ * Packing reminders come from AssignmentService, the same rings as meat.
  */
 @Injectable()
 export class BatchService implements OnModuleInit, OnModuleDestroy {
@@ -54,9 +56,9 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  /** When the rider leaves for this slot: the shop's packing deadline. */
-  async releaseAt(slotStart: string) {
-    return new Date(new Date(slotStart).getTime() - (await this.rules(slotStart)).releaseMin * 60_000);
+  /** When the rider leaves for this slot: the shop's packing deadline ("Send rider" minutes before the slot ends). */
+  async releaseAt(slot: { starts_at: string; ends_at: string }) {
+    return new Date(new Date(slot.ends_at).getTime() - (await this.rules(slot.starts_at)).releaseMin * 60_000);
   }
 
   private async liveOrders(batchId: string) {
@@ -98,7 +100,10 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
   private async attachNow(orderId: string, dealerId: string, slot: { starts_at: string; ends_at: string }) {
     try {
       const rules = await this.rules(slot.starts_at);
-      if (Date.now() >= new Date(slot.starts_at).getTime() - rules.releaseMin * 60_000) return null;
+      if (Date.now() >= new Date(slot.ends_at).getTime() - rules.releaseMin * 60_000) {
+        console.log(`[batch] order ${orderId.slice(0, 8)} too close to the slot, goes alone`);
+        return null;
+      }
       const { data: open } = await this.db.from("delivery_batches").select("id").eq("dealer_id", dealerId).eq("slot_start", slot.starts_at).eq("status", "open").order("created_at");
       let batchId: string | null = null;
       for (const b of open ?? []) {
@@ -113,7 +118,9 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
         if (error) throw new Error(error.message);
         batchId = made.id as string;
       }
-      await this.db.from("orders").update({ batch_id: batchId }).eq("id", orderId);
+      const { error: joinError } = await this.db.from("orders").update({ batch_id: batchId }).eq("id", orderId);
+      if (joinError) throw new Error(joinError.message);
+      console.log(`[batch] order ${orderId.slice(0, 8)} joined trip ${batchId.slice(0, 8)}`);
       return batchId;
     } catch (e) {
       console.warn("[batch] attach", (e as Error).message);
@@ -135,7 +142,7 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
     for (const b of data ?? []) await this.check(b as Batch).catch((e) => console.warn("[batch] check", (e as Error).message));
   }
 
-  /** Release, remind or wait: the whole rule for one open batch. */
+  /** Release or wait: the whole rule for one open batch. */
   private async check(b: Batch) {
     const now = Date.now();
     const orders = await this.liveOrders(b.id);
@@ -145,25 +152,22 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     const rules = await this.rules(b.slot_start);
-    const start = new Date(b.slot_start).getTime();
+    const end = new Date(b.slot_end).getTime();
     const unpacked = orders.filter((o) => UNPACKED.includes(o.status as string));
     const packed = orders.filter((o) => o.status === "PACKED" && !o.rider_id);
-    const full = orders.length >= rules.batchMax || (await this.slotClosed(b.slot_start, rules.groceryLimit));
-    const near = now >= start - rules.remindMin * 60_000;
-    const due = now >= start - rules.releaseMin * 60_000;
+    // Every order of the slot has reached the shop: nothing more can join.
+    const sent = now >= slotSendAt(b.slot_start).getTime();
+    const full = sent || orders.length >= rules.batchMax || (await this.slotClosed(b.slot_start, rules.groceryLimit));
+    const due = now >= end - rules.releaseMin * 60_000;
 
-    if (!unpacked.length && (full || near)) return this.release(b, packed.map((o) => o.id as string));
+    if (!unpacked.length && full) return this.release(b, packed.map((o) => o.id as string));
     if (due) {
       // The rider cannot wait any longer: late orders leave the batch and go alone once packed.
       if (unpacked.length) {
         await this.db.from("orders").update({ batch_id: null }).in("id", unpacked.map((o) => o.id));
-        await this.remind(b, unpacked.length, "late");
+        await this.remind(b, unpacked.length);
       }
       return this.release(b, packed.map((o) => o.id as string));
-    }
-    if (unpacked.length && (full || near) && !b.reminded_at) {
-      await this.db.from("delivery_batches").update({ reminded_at: new Date().toISOString() }).eq("id", b.id);
-      await this.remind(b, unpacked.length, "soon");
     }
   }
 
@@ -176,23 +180,17 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
     if (moved?.length && orderIds.length) void this.ring.ring(orderIds[0]);
   }
 
-  private async remind(b: Batch, count: number, kind: "soon" | "late") {
+  /** The rider is leaving without some orders: tell the shop they are late. */
+  private async remind(b: Batch, count: number) {
     try {
       const { data: shop } = await this.db.from("dealers").select("profile_id").eq("id", b.dealer_id).maybeSingle();
       if (!shop?.profile_id) return;
       const slot = slotLabel(b.slot_start, b.slot_end);
-      const msg =
-        kind === "soon"
-          ? {
-              title: `Pack ${count} order${count === 1 ? "" : "s"} now · ${slot}`,
-              body: "The rider comes once every order of this slot is packed. Please finish packing.",
-              ta: { title: `${count} ஆர்டரை இப்போதே பேக் செய்யுங்கள் · ${slot}`, body: "இந்த நேர ஆர்டர்கள் அனைத்தும் பேக் ஆனதும் ரைடர் வருவார். பேக்கிங்கை முடியுங்கள்." },
-            }
-          : {
-              title: `${count} order${count === 1 ? " is" : "s are"} late · ${slot}`,
-              body: "The rider is leaving with the packed orders. Pack the rest right away; they will go separately.",
-              ta: { title: `${count} ஆர்டர் தாமதம் · ${slot}`, body: "பேக் ஆன ஆர்டர்களுடன் ரைடர் புறப்படுகிறார். மீதியை உடனே பேக் செய்யுங்கள்; அவை தனியாகச் செல்லும்." },
-            };
+      const msg = {
+        title: `${count} order${count === 1 ? " is" : "s are"} late · ${slot}`,
+        body: "The rider is leaving with the packed orders. Pack the rest right away; they will go separately.",
+        ta: { title: `${count} ஆர்டர் தாமதம் · ${slot}`, body: "பேக் ஆன ஆர்டர்களுடன் ரைடர் புறப்படுகிறார். மீதியை உடனே பேக் செய்யுங்கள்; அவை தனியாகச் செல்லும்." },
+      };
       console.log(`[batch] ${b.id.slice(0, 8)} shop told: ${msg.title}`);
       await this.push.toProfiles([shop.profile_id as string], { ...msg, data: { kind: "pack_reminder", batchId: b.id }, channelId: "orders" });
     } catch (e) {

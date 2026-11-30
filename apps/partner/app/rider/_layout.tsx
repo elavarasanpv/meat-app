@@ -3,7 +3,7 @@ import { TabBar } from "@/components/TabBar";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { AlertsOffBanner } from "@/components/AlertsOffBanner";
 import { OfferSheet } from "@/components/OfferSheet";
-import { useRiderMe, useRiderRealtime, useTasks } from "@/hooks/useRider";
+import { offerJobs, useOffers, useRiderMe, useRiderRealtime, useTasks } from "@/hooks/useRider";
 import { useRiderGps } from "@/hooks/useRiderGps";
 import { usePush } from "@/hooks/usePush";
 import { useC } from "@/ui";
@@ -17,7 +17,9 @@ export default function RiderLayout() {
   const tasks = useTasks(me.data?.id);
   useRiderRealtime(me.data?.id);
   usePush("rider");
-  const active = tasks.data?.orders.length ?? 0;
+  const offers = useOffers(me.data?.isOnline);
+  // The Tasks badge counts the work in hand and the orders waiting to be taken.
+  const active = (tasks.data?.orders.length ?? 0) + (me.data?.isOnline ? offerJobs(offers.data ?? []).length : 0);
   const onTrip = (tasks.data?.orders ?? []).some((o) => o.status === "OUT_FOR_DELIVERY");
   const gps = useRiderGps(me.data?.isOnline, onTrip);
   return (

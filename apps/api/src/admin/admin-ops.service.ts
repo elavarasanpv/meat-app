@@ -9,7 +9,15 @@ import { BatchService, slotLabel } from "../dealer/batch.service";
 import { AdminService } from "./admin.service";
 import { PushService } from "../push/push.service";
 import type { AdminUser } from "./admin.guard";
-import { RIDER_MAX_ACTIVE_ORDERS, haversineKm } from "@thanjozmart/shared";
+import { RIDER_MAX_ACTIVE_ORDERS, haversineKm, isHeldSlotOrder, slotSendAt } from "@thanjozmart/shared";
+
+/** A slot order (meat or grocery) kept back until just before its slot: when it goes to the shop (null when not held). */
+function heldUntil(o: { vertical_type: unknown; is_quick: unknown; status: unknown; delivery_slots: unknown }) {
+  const s = o.delivery_slots as { starts_at: string } | { starts_at: string }[] | null;
+  const slotStart = (Array.isArray(s) ? s[0] : s)?.starts_at;
+  if (!slotStart || !isHeldSlotOrder({ vertical: o.vertical_type as string, quick: !!o.is_quick, status: o.status as string, slotStart })) return null;
+  return slotSendAt(slotStart).toISOString();
+}
 
 /** A delivery taking longer than this from pickup to handover counts as late. */
 const RIDER_LATE_MIN = 45;
@@ -316,7 +324,7 @@ export class AdminOpsService {
     let query = this.db
       .from("orders")
       .select(
-        "id, display_id, status, is_quick, payment_mode, est_amount, final_amount, created_at, ready_by, dealer_id, profiles!orders_customer_id_fkey(full_name, phone), dealers(shop_name), delivery_partners(profiles(full_name)), addresses(pincode)",
+        "id, display_id, status, vertical_type, is_quick, payment_mode, est_amount, final_amount, created_at, ready_by, dealer_id, profiles!orders_customer_id_fkey(full_name, phone), dealers(shop_name), delivery_partners(profiles(full_name)), addresses(pincode), delivery_slots(starts_at)",
       )
       .order("created_at", { ascending: false })
       .limit(100);
@@ -338,6 +346,7 @@ export class AdminOpsService {
         readyBy: o.ready_by,
         late: !!o.ready_by && ["ACCEPTED", "PACKING"].includes(o.status) && new Date(o.ready_by).getTime() < now,
         noShop: !o.dealer_id && ["PLACED", "DEALER_ASSIGNED"].includes(o.status),
+        sendAt: heldUntil(o),
         quick: !!o.is_quick,
         customer: c?.full_name ?? null,
         customerPhone: c?.phone ?? null,
@@ -353,7 +362,7 @@ export class AdminOpsService {
     const { data: o, error } = await db
       .from("orders")
       .select(
-        "id, display_id, status, vertical_type, is_quick, quick_fee, batch_id, payment_mode, payment_status, est_amount, final_amount, delivery_fee, app_charge, app_charge_basis, discount_amount, discount_shop_share, customer_coupon_id, cancel_reason, created_at, ready_by, dealer_id, rider_id, profiles!orders_customer_id_fkey(full_name, phone), addresses(address_text, landmark, pincode, lat, lng, receiver_name, receiver_phone), dealers(id, shop_name, profiles(full_name, phone)), delivery_partners(id, vehicle, profiles(full_name, phone)), order_items(id, requested_kg, actual_kg, cut, size, unavailable, unit_price_per_kg, shop_unit_price, is_free, was_price, products(name, unit), master_products(name, unit))",
+        "id, display_id, status, vertical_type, is_quick, quick_fee, batch_id, payment_mode, payment_status, est_amount, final_amount, delivery_fee, app_charge, app_charge_basis, discount_amount, discount_shop_share, customer_coupon_id, cancel_reason, created_at, ready_by, dealer_id, rider_id, delivery_slots(starts_at), profiles!orders_customer_id_fkey(full_name, phone), addresses(address_text, landmark, pincode, lat, lng, receiver_name, receiver_phone), dealers(id, shop_name, profiles(full_name, phone)), delivery_partners(id, vehicle, profiles(full_name, phone)), order_items(id, requested_kg, actual_kg, cut, size, unavailable, unit_price_per_kg, shop_unit_price, is_free, was_price, products(name, unit), master_products(name, unit))",
       )
       .eq("id", id)
       .maybeSingle();
@@ -408,6 +417,7 @@ export class AdminOpsService {
       cancelReason: o.cancel_reason,
       createdAt: o.created_at,
       readyBy: o.ready_by,
+      sendAt: heldUntil(o),
       quick: !!o.is_quick,
       trip: await this.tripOf(o.batch_id as string | null),
       customer: { name: cust?.full_name ?? null, phone: cust?.phone ?? null },
@@ -453,7 +463,7 @@ export class AdminOpsService {
     return {
       status: b.status as string,
       slot: slotLabel(b.slot_start as string, b.slot_end as string),
-      callAt: (await this.batch.releaseAt(b.slot_start as string)).toISOString(),
+      callAt: (await this.batch.releaseAt({ starts_at: b.slot_start as string, ends_at: b.slot_end as string })).toISOString(),
       rungAt: b.rung_at as string | null,
       rings: Number(b.rings ?? 0),
       rider: orders.some((x) => x.rider_id) ? (b.delivery_partners as unknown as { profiles: Name } | null)?.profiles?.full_name ?? null : null,
