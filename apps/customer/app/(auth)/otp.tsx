@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { Animated, Easing, Image, Pressable, TextInput, View } from "react-native";
+import { Animated, Easing, Image, Pressable, ScrollView, TextInput, View, useWindowDimensions } from "react-native";
 import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
 import { Icon } from "@/components/Icon";
 import { LangToggle } from "@/components/LangToggle";
 import { supabase } from "@/lib/supabase";
+import { useKeyboardHeight } from "@/hooks/useKeyboard";
 import { useT } from "@/i18n";
 import { fonts, useTheme } from "@/theme";
 
@@ -17,6 +18,9 @@ const PATTERN = require("@thanjozmart/assets/images/pattern-doodles.webp");
 const JOURNEY = require("@thanjozmart/assets/images/otp-journey.webp");
 const OTP_LENGTH = 6;
 const RESEND_SECONDS = 30;
+const JOURNEY_H = 150;
+/** Room the top bar, the words, the six boxes and the button need, without the drawing. */
+const FORM_H = 430;
 
 /** Step 2 of login: verify the 6-digit SMS code. On success the root layout switches to the app. */
 export default function OtpScreen() {
@@ -34,6 +38,11 @@ export default function OtpScreen() {
   const shake = useRef(new Animated.Value(0)).current;
   const blink = useRef(new Animated.Value(1)).current;
 
+  // The drawing gets only the room the keyboard leaves, so the boxes and the button never go under it.
+  const { height: screenH } = useWindowDimensions();
+  const keyboardH = useKeyboardHeight();
+  const room = screenH - keyboardH - insets.top - insets.bottom - FORM_H;
+  const journeyH = keyboardH ? (room >= 80 ? Math.min(JOURNEY_H, room) : 0) : JOURNEY_H;
 
   useEffect(() => {
     if (seconds <= 0) return;
@@ -90,7 +99,7 @@ export default function OtpScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: c.ground }}>
       {/* hero: same peach gradient and doodles as login, with the shop-to-door drawing */}
-      <LinearGradient colors={[...tone.header]} start={{ x: 0, y: 0 }} end={{ x: 0.8, y: 1 }} style={{ paddingTop: insets.top + 8, paddingHorizontal: 20, paddingBottom: 22, borderBottomLeftRadius: 34, borderBottomRightRadius: 34, overflow: "hidden" }}>
+      <LinearGradient colors={[...tone.header]} start={{ x: 0, y: 0 }} end={{ x: 0.8, y: 1 }} style={{ paddingTop: insets.top + 8, paddingHorizontal: 20, paddingBottom: journeyH ? 22 : 12, borderBottomLeftRadius: 34, borderBottomRightRadius: 34, overflow: "hidden" }}>
         <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
           <Image source={PATTERN} resizeMode="cover" style={{ width: "100%", height: "100%", opacity: 0.18 }} />
         </View>
@@ -106,17 +115,21 @@ export default function OtpScreen() {
           </Pressable>
           <LangToggle />
         </View>
-                  <View style={{ alignItems: "center", marginTop: 10 }}>
-            <Image source={JOURNEY} resizeMode="contain" style={{ width: "100%", height: 150 }} />
+        {journeyH ? (
+          <View style={{ alignItems: "center", marginTop: 10 }}>
+            <Image source={JOURNEY} resizeMode="contain" style={{ width: "100%", height: journeyH }} />
             {done ? (
               <View style={{ position: "absolute", top: 8, right: 8, width: 36, height: 36, borderRadius: 18, backgroundColor: c.success, alignItems: "center", justifyContent: "center" }}>
                 <Icon name="check" color="#FFFFFF" size={18} strokeWidth={3} />
               </View>
             ) : null}
           </View>
+        ) : null}
       </LinearGradient>
 
-      <SafeAreaView edges={["bottom"]} style={{ flex: 1, paddingHorizontal: 22, paddingTop: 20 }}>
+      {/* The app is drawn edge to edge, so Android does not shrink the screen for the keyboard: leave its room here. */}
+      <View style={{ flex: 1, paddingBottom: keyboardH }}>
+      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 22, paddingTop: 20, paddingBottom: keyboardH ? 0 : insets.bottom }}>
         <AppText variant="label" color={c.price} numberOfLines={1}>{done ? t("otpVerifying") : t("otpKicker")}</AppText>
         <AppText variant="display" numberOfLines={2} style={{ marginTop: 4 }}>{done ? t("otpVerifying") : t("otpTitle")}</AppText>
         {!done && (
@@ -199,10 +212,11 @@ export default function OtpScreen() {
         </View>
 
         <View style={{ flex: 1 }} />
-        <View style={{ paddingBottom: 12 }}>
+        <View style={{ marginTop: 12, paddingBottom: 12 }}>
           <Button label={done ? t("otpVerifying") : t("verify")} onPress={() => verify()} loading={loading} disabled={code.length !== OTP_LENGTH} />
         </View>
-      </SafeAreaView>
+      </ScrollView>
+      </View>
     </View>
   );
 }

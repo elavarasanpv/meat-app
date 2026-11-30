@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, TextInput, View, useWindowDimensions } from "react-native";
+import { Animated, Easing, Image, Pressable, ScrollView, TextInput, View, useWindowDimensions } from "react-native";
 import { useRouter } from "expo-router";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import Svg, { Path } from "react-native-svg";
 import { AppText } from "@/components/AppText";
@@ -13,6 +13,7 @@ import { openLegal } from "@/lib/legal";
 import { supabase } from "@/lib/supabase";
 import { toE164India } from "@/store/auth";
 import { useSplashDone } from "@/store/splash";
+import { useKeyboardHeight } from "@/hooks/useKeyboard";
 import { useT } from "@/i18n";
 import { fonts, radius, useTheme, withAccent } from "@/theme";
 
@@ -35,6 +36,14 @@ export default function LoginScreen() {
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<TextInput>(null);
   const shake = useRef(new Animated.Value(0)).current;
+
+  // The picture folds away while the keyboard is up, so the number box and the button stay in view.
+  const keyboardH = useKeyboardHeight();
+  const typing = keyboardH > 0;
+  const fold = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    Animated.timing(fold, { toValue: typing ? 0 : 1, duration: 180, easing: Easing.out(Easing.quad), useNativeDriver: false }).start();
+  }, [typing, fold]);
 
   const e164 = toE164India(phone);
   const pretty = phone.length > 5 ? `${phone.slice(0, 5)} ${phone.slice(5)}` : phone;
@@ -80,11 +89,14 @@ export default function LoginScreen() {
           </View>
           <LangToggle />
         </View>
-        <PathHero />
+        <Animated.View style={{ height: fold.interpolate({ inputRange: [0, 1], outputRange: [0, HERO_H + 10] }), opacity: fold, marginHorizontal: -20, overflow: "hidden" }}>
+          <PathHero />
+        </Animated.View>
       </LinearGradient>
 
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
-        <SafeAreaView edges={["bottom"]} style={{ flex: 1, paddingHorizontal: 22, paddingTop: 22 }}>
+      {/* The app is drawn edge to edge, so Android does not shrink the screen for the keyboard: leave its room here. */}
+      <View style={{ flex: 1, paddingBottom: keyboardH }}>
+        <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 22, paddingTop: 22, paddingBottom: keyboardH ? 0 : insets.bottom }}>
           <AppText variant="label" color={c.price} numberOfLines={1}>{t("loginKicker")}</AppText>
           <AppText variant="display" style={{ marginTop: 4 }}>{t("loginTitle")}</AppText>
           <AppText muted style={{ marginTop: 6 }}>{t("loginSubtitle")}</AppText>
@@ -146,7 +158,7 @@ export default function LoginScreen() {
 
           <View style={{ flex: 1 }} />
 
-          <View style={{ gap: 12, paddingBottom: 12 }}>
+          <View style={{ gap: 12, marginTop: 12, paddingBottom: 12 }}>
             <Button label={loading ? t("otpSending") : t("sendOtp")} onPress={sendOtp} loading={loading} disabled={!e164} />
             <AppText variant="caption" muted numberOfLines={2} style={{ textAlign: "center" }}>{t("terms")}</AppText>
             <View style={{ flexDirection: "row", justifyContent: "center", gap: 18 }}>
@@ -154,8 +166,8 @@ export default function LoginScreen() {
               <Pressable onPress={() => openLegal("privacy")} hitSlop={8} accessibilityRole="link"><AppText variant="label" color={c.price}>{t("privacyLink")}</AppText></Pressable>
             </View>
           </View>
-        </SafeAreaView>
-      </KeyboardAvoidingView>
+        </ScrollView>
+      </View>
     </View>
   );
 }
@@ -208,7 +220,7 @@ function PathHero() {
   const road = `M -10 ${h * 0.56} C ${w * 0.16} ${h * 0.34}, ${w * 0.26} ${h * 0.06}, ${w * 0.5} ${h * 0.06} S ${w * 0.76} ${h * 0.3}, ${w * 0.8} ${h * 0.56} S ${w * 0.9} ${h * 0.96}, ${w + 10} ${h * 1.02}`;
 
   return (
-    <View style={{ height: h, marginHorizontal: -20, marginTop: 10 }}>
+    <View style={{ height: h, marginTop: 10 }}>
       <Svg width={w} height={h} style={{ position: "absolute", left: 0, top: 0 }}>
         <AnimatedPath d={road} stroke={c.primary} strokeOpacity={0.4} strokeWidth={4} strokeLinecap="round" fill="none" strokeDasharray={ROAD_LEN} strokeDashoffset={draw.interpolate({ inputRange: [0, 1], outputRange: [ROAD_LEN, 0] })} />
       </Svg>
