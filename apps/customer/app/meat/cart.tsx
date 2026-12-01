@@ -70,7 +70,7 @@ export default function MeatCartScreen() {
         couponCode: coupon ?? undefined,
       });
       clear();
-      router.replace({ pathname: "/order/[id]", params: { id: result.orderId, placed: "1" } });
+      router.replace({ pathname: "/placed/[id]", params: { id: result.orderId, displayId: result.displayId, amount: String(result.estAmount), vertical: "meat" } });
     } catch (e) {
       setError(orderErrorMessage(e, t));
     }

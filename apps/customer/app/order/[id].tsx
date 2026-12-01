@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, View, useWindowDimensions } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -13,7 +13,6 @@ import { CancelSheet } from "@/components/CancelSheet";
 import { DeliveryInfoCard } from "@/components/DeliveryInfoCard";
 import { OrderJourney } from "@/components/OrderJourney";
 import { GroceryTracker } from "@/components/GroceryTracker";
-import { PlacedFlash } from "@/components/PlacedFlash";
 import { RiderStrip } from "@/components/RiderStrip";
 import { AddMoreSheet } from "@/components/AddMoreSheet";
 import { DeliveredCard } from "@/components/DeliveredCard";
@@ -79,6 +78,13 @@ export default function OrderDetailScreen() {
   const accentTint = c.tint;
   // "Forgot something?": offered right after checkout, and from a card while the shop hasn't accepted.
   const [addOpen, setAddOpen] = useState(false);
+  const offered = useRef(false);
+  useEffect(() => {
+    if (placed !== "1" || !canAddMore || offered.current) return;
+    offered.current = true;
+    const h = setTimeout(() => setAddOpen(true), 500);
+    return () => clearTimeout(h);
+  }, [placed, canAddMore]);
   const isCancelled = o?.status === "CANCELLED";
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -425,7 +431,6 @@ export default function OrderDetailScreen() {
         }}
       />
 
-      {placed === "1" ? <PlacedFlash onDone={() => canAddMore && setAddOpen(true)} /> : null}
       {o ? <AddMoreSheet orderId={o.id} status={o.status} visible={addOpen} onClose={() => setAddOpen(false)} /> : null}
     </View>
     </Accent>

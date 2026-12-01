@@ -86,7 +86,7 @@ export default function CheckoutScreen() {
               couponCode: coupon ?? undefined,
             });
       clearCart();
-      router.replace({ pathname: "/order/[id]", params: { id: result.orderId, placed: "1" } });
+      router.replace({ pathname: "/placed/[id]", params: { id: result.orderId, displayId: result.displayId, amount: String(result.estAmount), vertical: vertical === "grocery" ? "grocery" : "meat" } });
     } catch (e) {
       setError(orderErrorMessage(e, t));
     }

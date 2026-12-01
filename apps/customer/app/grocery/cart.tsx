@@ -54,7 +54,7 @@ export default function GroceryCartScreen() {
         items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty, notes: i.notes })),
       });
       clearCart();
-      router.replace({ pathname: "/order/[id]", params: { id: result.orderId, placed: "1" } });
+      router.replace({ pathname: "/placed/[id]", params: { id: result.orderId, displayId: result.displayId, amount: String(result.estAmount), vertical: "grocery" } });
     } catch (e) {
       setError(orderErrorMessage(e, t));
     }
