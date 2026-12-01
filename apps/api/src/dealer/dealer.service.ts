@@ -474,6 +474,8 @@ export class DealerService {
    */
   async setStock(profileId: string, input: StockInput) {
     const dealer = await this.resolveDealer(profileId);
+    // The admin looks after meat stock; a meat shop only updates its market price.
+    if (dealer.store_type === "meat") throw new ForbiddenException("Meat stock is set by Thanjoz Mart");
     await this.writeStock(dealer.id, dealer.store_type, input.productId, input.outOfStockUntil);
     return { productId: input.productId, outOfStockUntil: input.outOfStockUntil };
   }

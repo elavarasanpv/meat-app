@@ -28,7 +28,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="index" />
       <Tabs.Screen name="orders" options={{ tabBarBadge: newCount > 0 ? newCount : undefined }} />
       <Tabs.Screen name="history" />
-      <Tabs.Screen name="stock" />
+      <Tabs.Screen name="stock" options={{ title: me.data?.store_type === "meat" ? "tabPrices" : undefined }} />
       <Tabs.Screen name="account" />
     </Tabs>
     <OfflineBanner />

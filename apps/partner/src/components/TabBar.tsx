@@ -28,12 +28,14 @@ export function TabBar({ state, descriptors, navigation }: BottomTabBarProps) {
         const focused = state.index === i;
         const { options } = descriptors[route.key];
         const meta = TABS[route.name] ?? TABS.index;
+        // A screen can swap its label (a meat shop's "Stock" tab is "Prices").
+        const label = (options.title as TKey | undefined) ?? meta.label;
         const badge = options.tabBarBadge;
         const onPress = () => {
           const e = navigation.emit({ type: "tabPress", target: route.key, canPreventDefault: true });
           if (!focused && !e.defaultPrevented) navigation.navigate(route.name);
         };
-        return <Tab key={route.key} icon={meta.icon} label={meta.label} focused={focused} onPress={onPress} badge={badge} />;
+        return <Tab key={route.key} icon={meta.icon} label={label} focused={focused} onPress={onPress} badge={badge} />;
       })}
     </View>
   );

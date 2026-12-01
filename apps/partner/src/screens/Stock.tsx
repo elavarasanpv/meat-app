@@ -118,11 +118,12 @@ function MarketPrice({ row }: { row: StockRow }) {
   );
 }
 
-function Row({ row, onChange, onOpen }: { row: StockRow; onChange: (s: State) => void; onOpen?: () => void }) {
+function Row({ row, onChange, onOpen }: { row: StockRow; onChange?: (s: State) => void; onOpen?: () => void }) {
   const c = useC();
   const t = useT();
   const lang = useLang((s) => s.lang);
-  const state = stateOf(row.out_of_stock_until);
+  // No switch (a meat shop): the admin keeps the stock, so the row shows no stock state at all.
+  const state = onChange ? stateOf(row.out_of_stock_until) : "in";
   const name = lang === "ta" && row.name_ta ? row.name_ta : row.name;
   const img = productImage(row.name, row.image_path);
   return (
@@ -145,7 +146,7 @@ function Row({ row, onChange, onOpen }: { row: StockRow; onChange: (s: State) =>
         {onOpen ? <Icon name="chevronRight" color={c.muted} size={20} /> : null}
       </Pressable>
       {row.market ? <MarketPrice row={row} /> : null}
-      <StockSwitch value={state} onChange={onChange} />
+      {onChange ? <StockSwitch value={state} onChange={onChange} /> : null}
     </View>
   );
 }
@@ -191,7 +192,7 @@ export function StockScreen({ dealerId, canEdit }: { dealerId: string; canEdit?:
       {rows.map((row, i) => (
         <View key={row.product_id}>
           {i > 0 ? <View style={{ height: 1, backgroundColor: c.border, marginHorizontal: 12 }} /> : null}
-          <Row row={row} onChange={(s) => change(row, s)} onOpen={canEdit && row.prices ? () => router.push(`/product/${row.product_id}`) : undefined} />
+          <Row row={row} onChange={canEdit ? (s) => change(row, s) : undefined} onOpen={canEdit && row.prices ? () => router.push(`/product/${row.product_id}`) : undefined} />
         </View>
       ))}
     </View>
@@ -238,7 +239,7 @@ export function StockScreen({ dealerId, canEdit }: { dealerId: string; canEdit?:
                 </View>
               ) : null}
               <Txt bold size={22} style={{ flex: 1 }}>{g.title}</Txt>
-              <Txt size={12} muted>{inStock}/{rows.length}</Txt>
+              {canEdit ? <Txt size={12} muted>{inStock}/{rows.length}</Txt> : null}
             </View>
             {subs.map((sub, i) =>
               sub.title ? (
@@ -247,7 +248,7 @@ export function StockScreen({ dealerId, canEdit }: { dealerId: string; canEdit?:
                     {sub.image ? <Image source={sub.image} resizeMode="contain" style={{ width: 32, height: 32 }} /> : null}
                     <Txt bold size={14} muted>{sub.title}</Txt>
                     <View style={{ flex: 1, height: 1, backgroundColor: c.border }} />
-                    <Txt size={12} muted>{sub.rows.filter((r) => stateOf(r.out_of_stock_until) === "in").length}/{sub.rows.length}</Txt>
+                    {canEdit ? <Txt size={12} muted>{sub.rows.filter((r) => stateOf(r.out_of_stock_until) === "in").length}/{sub.rows.length}</Txt> : null}
                   </View>
                   <Card rows={sub.rows} />
                 </View>

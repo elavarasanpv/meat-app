@@ -138,6 +138,7 @@ const STRINGS = {
     tabOrders: "Orders",
     tabHistory: "History",
     tabStock: "Stock",
+    tabPrices: "Prices",
     tabAccount: "Shop",
     // home
     goodMorning: "Good morning",
@@ -279,6 +280,7 @@ const STRINGS = {
     st_REFUNDED: "Refunded",
     // stock
     stockHint: "Switch off anything you can't supply today",
+    pricesHint: "Keep today's market price current",
     stockSearch: "Search products",
     stockNoMatch: "No product matches your search",
     inStock: "In stock",
@@ -600,6 +602,7 @@ const STRINGS = {
     tabOrders: "ஆர்டர்கள்",
     tabHistory: "வரலாறு",
     tabStock: "சரக்கு",
+    tabPrices: "விலை",
     tabAccount: "கடை",
     goodMorning: "காலை வணக்கம்",
     goodAfternoon: "மதிய வணக்கம்",
@@ -737,6 +740,7 @@ const STRINGS = {
     st_RETURNED: "திரும்பியது",
     st_REFUNDED: "பணம் திரும்பியது",
     stockHint: "இன்று கொடுக்க முடியாததை அணைக்கவும்",
+    pricesHint: "இன்றைய சந்தை விலையைப் புதுப்பித்து வைக்கவும்",
     stockSearch: "பொருளைத் தேடுங்கள்",
     stockNoMatch: "இந்தப் பெயரில் பொருள் இல்லை",
     inStock: "சரக்கு உள்ளது",
