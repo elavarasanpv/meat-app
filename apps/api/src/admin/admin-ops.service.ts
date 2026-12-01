@@ -589,7 +589,12 @@ export class AdminOpsService {
     const { data: o } = await this.db.from("orders").select("status, rider_id, batch_id").eq("id", orderId).maybeSingle();
     if (!o) throw new NotFoundException("Order not found");
     if (o.status !== "PACKED" || o.rider_id) throw new BadRequestException("Only a packed order with no rider can be rung again");
-    if ((await this.tripOf(o.batch_id as string | null))?.status === "open") throw new BadRequestException("This order waits for its slot trip. Riders are called when the slot is packed.");
+    // A trip still waiting (for its last orders or a few minutes for one more): it goes now with what is packed.
+    if ((await this.tripOf(o.batch_id as string | null))?.status === "open") {
+      await this.batch.sendNow(o.batch_id as string);
+      await this.audit.log(admin.id, "order.send_trip_now", orderId, { trip: o.batch_id });
+      return { rung: true };
+    }
     await this.ring.ring(orderId);
     await this.audit.log(admin.id, "order.ring_riders", orderId, {});
     return { rung: true };

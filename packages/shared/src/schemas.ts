@@ -596,7 +596,7 @@ export const quickDeliverySchema = z.object({
 });
 export type QuickDeliveryInput = z.infer<typeof quickDeliverySchema>;
 /** How many grocery orders of one shop and slot a rider carries in one trip. */
-export const riderBatchSchema = z.object({ max: z.number().int().min(1).max(30) });
+export const riderBatchSchema = z.object({ max: z.number().int().min(1).max(30), /** Left out by older admin builds: grocery. */ vertical: z.enum(["meat", "grocery"]).optional() });
 export const deliveryTestSchema = z.object({
   verticalType: verticalSchema,
   pincode: z.string().regex(/^\d{6}$/, "6-digit pincode").nullable().optional(),

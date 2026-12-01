@@ -290,6 +290,8 @@ export class DealerService {
       const { error } = await db.from("orders").update({ prep_remind_at: slotSendAt(slot!.starts_at).toISOString() }).eq("id", input.orderId);
       if (error) console.warn("[dealer] prep reminder not saved", error.message);
     }
+    // A meat slot order joins the shop's trip for the slot, so one rider can take it with the others.
+    if (meatSlot) await this.batch.attach(input.orderId, dealer.id, slot!);
     await db.from("order_assignments").update({ outcome: "accepted", responded_at: new Date().toISOString() }).eq("id", assignment.id);
 
     // Grocery: nothing to cut or weigh. The bill is the estimate. A slot order
@@ -455,7 +457,8 @@ export class DealerService {
     const finalAmount = itemsTotal - discount + savedFee(order.delivery_fee, itemsTotal);
     await db.from("orders").update({ final_amount: finalAmount }).eq("id", orderId);
     const result = await this.orders.transition({ orderId, to: "PACKED", actorId: profileId });
-    void this.ring.ring(orderId);
+    // In a slot trip: riders are called when the trip is ready. Otherwise at once.
+    await this.batch.onPacked(orderId);
     return { ...result, finalAmount };
   }
 
@@ -575,6 +578,8 @@ export class DealerService {
       // 23505: this order is already with the admin.
       if (error && error.code !== "23505") throw new BadRequestException(error.message);
       sent += 1;
+      // Out of the slot trip, so the rider does not wait for it.
+      await db.from("orders").update({ batch_id: null }).eq("id", orderId).not("batch_id", "is", null);
       if (dealer.store_type === "grocery") continue;
       if (offered) {
         await db.from("order_assignments").update({ outcome: "rejected", reason: `closing: ${input.reason}`, responded_at: now }).eq("id", offer!.id);

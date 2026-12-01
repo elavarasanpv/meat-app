@@ -25,6 +25,8 @@ export const PREP_LEAD_MIN = 60;
  * hours early and mislaid. The shop sees only a count on its Home screen.
  */
 export const SLOT_SEND_LEAD_MIN = 15;
+/** A shop's slot trip is all packed: wait this long for one more order of the shop and slot before calling a rider. */
+export const TRIP_BUFFER_MIN = 7;
 
 /** When a slot order goes to the shop. */
 export function slotSendAt(slotStart: string | Date): Date {

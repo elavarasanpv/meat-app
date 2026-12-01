@@ -5,6 +5,7 @@ import { PageHeader } from "../shell/Shell";
 import { IconPlus } from "../ui/icons";
 import { Btn, Chip, Empty, ErrorBox, Field, Modal, Segments, ago, inputCls, inr } from "../ui/kit";
 import { ask } from "../ui/confirm";
+import { TRIP_BUFFER_MIN } from "@thanjozmart/shared";
 
 /**
  * Delivery & minimum order. One default rule per vertical (all pincodes),
@@ -118,7 +119,7 @@ function VerticalPanel({ v }: { v: VerticalTerms }) {
 
         <QuickCard v={v} onSaved={refresh} />
 
-        {v.type === "grocery" && <SlotTripCard v={v} onSaved={refresh} />}
+        {(v.type === "grocery" || v.type === "meat") && <SlotTripCard v={v} onSaved={refresh} />}
 
         {v.type === "grocery" && <AppChargeCard v={v} onSaved={refresh} />}
 
@@ -304,11 +305,11 @@ function QuickCard({ v, onSaved }: { v: VerticalTerms; onSaved: () => void }) {
   );
 }
 
-/** How many grocery slot orders one rider collects from a shop in one trip. */
+/** How many slot orders of the category one rider collects from a shop in one trip. */
 function SlotTripCard({ v, onSaved }: { v: VerticalTerms; onSaved: () => void }) {
   const [max, setMax] = useState(String(v.batchMax));
   useEffect(() => setMax(String(v.batchMax)), [v.batchMax]);
-  const save = useMutation({ mutationFn: () => api("/admin/delivery/batch", { method: "PATCH", body: { max: num(max) } }), onSuccess: onSaved });
+  const save = useMutation({ mutationFn: () => api("/admin/delivery/batch", { method: "PATCH", body: { max: num(max), vertical: v.type } }), onSuccess: onSaved });
   const n = num(max);
   const bad = !Number.isInteger(n) || n < 1 || n > 30 ? "Enter 1 to 30 orders." : null;
   return (
@@ -316,8 +317,9 @@ function SlotTripCard({ v, onSaved }: { v: VerticalTerms; onSaved: () => void })
       <div className="mb-3">
         <div className="card-title">Slot trips · one rider per shop and slot</div>
         <div className="card-sub">
-          A shop's grocery orders for the same delivery time go with one rider. The rider is called when all of them are packed. More orders than this number are split
-          into a second trip. The reminder and leaving times are set for each slot on the Delivery slots page.
+          A shop's {v.type === "meat" ? "meat" : "grocery"} orders for the same delivery time go with one rider. Once all of them are packed, the rider is called if no
+          more orders come in for {TRIP_BUFFER_MIN} minutes, or at once when the trip is full. An order taking far longer than the shop usually takes is left to go on
+          its own. More orders than this number are split into a second trip. The reminder and leaving times are set for each slot on the Delivery slots page.
         </div>
       </div>
       <div className="flex flex-wrap items-end gap-3">

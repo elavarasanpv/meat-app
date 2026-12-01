@@ -542,13 +542,13 @@ export class AdminController {
     return r;
   }
 
-  /** PATCH /admin/delivery/batch — grocery orders of one shop and slot that one rider carries. */
+  /** PATCH /admin/delivery/batch { max, vertical? } — slot orders of one shop and slot that one rider carries. */
   @Patch("delivery/batch")
   async deliveryBatch(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const a = await this.guard(auth);
     const v = parse(riderBatchSchema, body);
-    const r = await this.delivery.setBatchMax(v.max);
-    await this.admin.log(a.id, "delivery.batch_max", "grocery", { max: v.max });
+    const r = await this.delivery.setBatchMax(v.max, v.vertical);
+    await this.admin.log(a.id, "delivery.batch_max", v.vertical ?? "grocery", { max: v.max });
     return r;
   }
 

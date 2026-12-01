@@ -1,25 +1,44 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { SupabaseService } from "../supabase.service";
 import { PushService } from "../push/push.service";
-import { slotSendAt } from "@thanjozmart/shared";
+import { TRIP_BUFFER_MIN, slotSendAt } from "@thanjozmart/shared";
 import { RiderRingService } from "./rider-ring.service";
 
 const SWEEP_MS = 60_000;
 const IST = 5.5 * 3600_000;
 /** The shop still has work to do on these. */
 const UNPACKED = ["ACCEPTED", "PACKING"];
+/** An order still being packed this many times the shop's usual packing time is left behind; the packed ones go. */
+const SLOW_FACTOR = 1.5;
+/** The shop's usual packing time (accepted to packed): from its last orders, kept within these bounds. */
+const PREP_SAMPLES = 20;
+const PREP_MIN_SAMPLES = 3;
+const PREP_BOUNDS = { min: 5, max: 30 };
+/** No history yet: meat needs its cutting time, grocery is quick. */
+const PREP_DEFAULT = { meat: 20, grocery: 10 } as const;
+const PREP_CACHE_MS = 10 * 60_000;
 
+type Vertical = "meat" | "grocery";
 type Batch = { id: string; dealer_id: string; slot_start: string; slot_end: string; status: string; reminded_at: string | null; created_at: string };
-type Rules = { remindMin: number; releaseMin: number; groceryLimit: number | null; batchMax: number };
+type Rules = { remindMin: number; releaseMin: number; slotLimit: number | null; batchMax: number };
+type Live = { id: string; display_id: string; status: string; rider_id: string | null; created_at: string };
 
 /**
- * Grocery slot orders wait at the shop as one batch per shop and slot, so a
- * single rider collects them together. They reach the shop 15 minutes before
- * the slot starts, so after that no more can join: the batch goes to riders
- * as soon as every order in it is packed (or earlier, once it is full). At the
- * release time ("Send rider" minutes before the slot ENDS, same as meat) the
- * rider goes with what is packed and the late orders follow on their own.
- * Packing reminders come from AssignmentService, the same rings as meat.
+ * Slot orders, meat and grocery, wait at the shop as one trip per shop and
+ * slot, so a single rider collects them together. They reach the shop 15
+ * minutes before the slot starts.
+ *
+ * A trip goes to riders:
+ *  - once everything in it is packed and no more orders have come for
+ *    TRIP_BUFFER_MIN minutes (a new one that comes in joins and the wait
+ *    starts again when it is packed); at once when the trip is full;
+ *  - when an order is taking far longer than the shop usually takes
+ *    (SLOW_FACTOR × its packing time): the packed ones go, the slow one
+ *    follows on its own;
+ *  - at the release time ("Send rider" minutes before the slot ENDS) with what
+ *    is packed, whatever the rest; the late orders follow on their own.
+ * A trip of one order goes as an ordinary order, so a rider with other orders
+ * in hand can still take it. Packing reminders come from AssignmentService.
  */
 @Injectable()
 export class BatchService implements OnModuleInit, OnModuleDestroy {
@@ -41,38 +60,92 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
     return this.supabase.admin;
   }
 
-  /** The slot's buffers and limit, and how many orders one rider takes. */
-  private async rules(slotStart: string): Promise<Rules> {
+  /** The slot's buffers and order limit for the category, and how many orders one rider takes. */
+  private async rules(slotStart: string, vertical: Vertical): Promise<Rules> {
     const hour = new Date(new Date(slotStart).getTime() + IST).getUTCHours();
     const [{ data: w }, { data: v }] = await Promise.all([
-      this.db.from("slot_windows").select("remind_min, release_min, grocery_limit").eq("start_hour", hour).order("is_active", { ascending: false }).limit(1).maybeSingle(),
-      this.db.from("verticals").select("batch_max").eq("type", "grocery").maybeSingle(),
+      this.db.from("slot_windows").select("remind_min, release_min, meat_limit, grocery_limit").eq("start_hour", hour).order("is_active", { ascending: false }).limit(1).maybeSingle(),
+      this.db.from("verticals").select("batch_max").eq("type", vertical).maybeSingle(),
     ]);
+    const limit = w?.[vertical === "meat" ? "meat_limit" : "grocery_limit"];
     return {
       remindMin: Number(w?.remind_min ?? 45),
       releaseMin: Number(w?.release_min ?? 30),
-      groceryLimit: w?.grocery_limit == null ? null : Number(w.grocery_limit),
+      slotLimit: limit == null ? null : Number(limit),
       batchMax: Number(v?.batch_max ?? 10),
     };
   }
 
+  /** A shop sells one category; its trips are of that category. */
+  private readonly kinds = new Map<string, Vertical>();
+  private async verticalOf(dealerId: string): Promise<Vertical> {
+    const known = this.kinds.get(dealerId);
+    if (known) return known;
+    const { data } = await this.db.from("dealers").select("store_type").eq("id", dealerId).maybeSingle();
+    const v: Vertical = data?.store_type === "grocery" ? "grocery" : "meat";
+    this.kinds.set(dealerId, v);
+    return v;
+  }
+
+  /** When each order was last accepted and packed (the status history). */
+  private async times(orderIds: string[]) {
+    const accepted = new Map<string, number>();
+    const packed = new Map<string, number>();
+    if (!orderIds.length) return { accepted, packed };
+    const { data } = await this.db.from("order_status_history").select("order_id, to_status, created_at").in("order_id", orderIds).in("to_status", ["ACCEPTED", "PACKED"]);
+    for (const h of data ?? []) {
+      const m = h.to_status === "ACCEPTED" ? accepted : packed;
+      const t = new Date(h.created_at as string).getTime();
+      m.set(h.order_id as string, Math.max(m.get(h.order_id as string) ?? 0, t));
+    }
+    return { accepted, packed };
+  }
+
+  /** The shop's usual minutes from accepting an order to packing it, from its last orders. */
+  private readonly prep = new Map<string, { min: number; at: number }>();
+  async prepMinutes(dealerId: string, vertical: Vertical): Promise<number> {
+    const cached = this.prep.get(dealerId);
+    if (cached && Date.now() - cached.at < PREP_CACHE_MS) return cached.min;
+    const { data: rows } = await this.db
+      .from("orders")
+      .select("id, delivery_slots(starts_at)")
+      .eq("dealer_id", dealerId)
+      .eq("vertical_type", vertical)
+      .in("status", ["PACKED", "RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY", "DELIVERED"])
+      .order("created_at", { ascending: false })
+      .limit(PREP_SAMPLES);
+    const { accepted, packed } = await this.times((rows ?? []).map((r) => r.id as string));
+    const spans: number[] = [];
+    for (const r of rows ?? []) {
+      const done = packed.get(r.id as string);
+      const slot = (Array.isArray(r.delivery_slots) ? r.delivery_slots[0] : r.delivery_slots) as { starts_at: string } | null;
+      if (!done || !accepted.has(r.id as string)) continue;
+      const m = (done - startedAt(accepted.get(r.id as string), slot?.starts_at ?? null)) / 60_000;
+      if (m > 0 && m < 180) spans.push(m);
+    }
+    const avg = spans.length >= PREP_MIN_SAMPLES ? spans.reduce((a, b) => a + b, 0) / spans.length : PREP_DEFAULT[vertical];
+    const min = Math.min(PREP_BOUNDS.max, Math.max(PREP_BOUNDS.min, avg));
+    this.prep.set(dealerId, { min, at: Date.now() });
+    return min;
+  }
+
   /** When the rider leaves for this slot: the shop's packing deadline ("Send rider" minutes before the slot ends). */
   async releaseAt(slot: { starts_at: string; ends_at: string }) {
-    return new Date(new Date(slot.ends_at).getTime() - (await this.rules(slot.starts_at)).releaseMin * 60_000);
+    return new Date(new Date(slot.ends_at).getTime() - (await this.rules(slot.starts_at, "meat")).releaseMin /* same for both categories */ * 60_000);
   }
 
   private async liveOrders(batchId: string) {
     const { data } = await this.db.from("orders").select("id, display_id, status, rider_id, created_at").eq("batch_id", batchId).neq("status", "CANCELLED").order("created_at");
-    return data ?? [];
+    return (data ?? []) as Live[];
   }
 
-  /** No more grocery orders can come for this slot: it reached its limit and none waits on a shop. */
-  private async slotClosed(slotStart: string, limit: number | null) {
+  /** No more orders of the category can come for this slot: it reached its limit and none waits on a shop. */
+  private async slotClosed(slotStart: string, vertical: Vertical, limit: number | null) {
     if (limit == null) return false;
     const { data } = await this.db
       .from("orders")
       .select("id, group_id, status, delivery_slots!inner(starts_at)")
-      .eq("vertical_type", "grocery")
+      .eq("vertical_type", vertical)
       .eq("is_quick", false)
       .eq("delivery_slots.starts_at", slotStart)
       .neq("status", "CANCELLED");
@@ -82,7 +155,7 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * A shop accepted a grocery slot order: put it in the shop's open batch for
+   * A shop accepted a slot order: put it in the shop's open batch for
    * that slot (a new one when the last is full). Too close to the slot, it
    * stays on its own and goes to riders as soon as it is packed.
    */
@@ -99,7 +172,7 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
 
   private async attachNow(orderId: string, dealerId: string, slot: { starts_at: string; ends_at: string }) {
     try {
-      const rules = await this.rules(slot.starts_at);
+      const rules = await this.rules(slot.starts_at, await this.verticalOf(dealerId));
       if (Date.now() >= new Date(slot.ends_at).getTime() - rules.releaseMin * 60_000) {
         console.log(`[batch] order ${orderId.slice(0, 8)} too close to the slot, goes alone`);
         return null;
@@ -151,33 +224,65 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
       if (now - new Date(b.created_at).getTime() > 2 * 60_000) await this.db.from("delivery_batches").update({ status: "done", updated_at: new Date().toISOString() }).eq("id", b.id);
       return;
     }
-    const rules = await this.rules(b.slot_start);
-    const end = new Date(b.slot_end).getTime();
-    const unpacked = orders.filter((o) => UNPACKED.includes(o.status as string));
-    const packed = orders.filter((o) => o.status === "PACKED" && !o.rider_id);
-    // Every order of the slot has reached the shop: nothing more can join.
-    const sent = now >= slotSendAt(b.slot_start).getTime();
-    const full = sent || orders.length >= rules.batchMax || (await this.slotClosed(b.slot_start, rules.groceryLimit));
-    const due = now >= end - rules.releaseMin * 60_000;
-
-    if (!unpacked.length && full) return this.release(b, packed.map((o) => o.id as string));
-    if (due) {
-      // The rider cannot wait any longer: late orders leave the batch and go alone once packed.
-      if (unpacked.length) {
-        await this.db.from("orders").update({ batch_id: null }).in("id", unpacked.map((o) => o.id));
-        await this.remind(b, unpacked.length);
-      }
-      return this.release(b, packed.map((o) => o.id as string));
-    }
+    const vertical = await this.verticalOf(b.dealer_id);
+    const rules = await this.rules(b.slot_start, vertical);
+    const { accepted, packed } = await this.times(orders.map((o) => o.id));
+    const allPacked = !orders.some((o) => UNPACKED.includes(o.status));
+    const d = tripDecision({
+      now,
+      slotStart: b.slot_start,
+      slotEnd: b.slot_end,
+      releaseMin: rules.releaseMin,
+      batchMax: rules.batchMax,
+      prepMin: allPacked ? 0 : await this.prepMinutes(b.dealer_id, vertical),
+      // Only asked when it matters: everything packed and the trip not full.
+      slotClosed: allPacked && orders.length < rules.batchMax ? await this.slotClosed(b.slot_start, vertical, rules.slotLimit) : false,
+      orders: orders.map((o) => ({ id: o.id, status: o.status, hasRider: !!o.rider_id, acceptedAt: accepted.get(o.id), packedAt: packed.get(o.id) })),
+    });
+    if (d.leave.length) await this.leaveBehind(b, orders.filter((o) => d.leave.includes(o.id)));
+    if (d.release) await this.release(b, d.release);
   }
 
-  /** The batch goes to riders as one job (nothing packed: there is no job). */
+  /** Orders the rider will not wait for: out of the trip, and the shop is told; each goes on its own once packed. */
+  private async leaveBehind(b: Batch, late: Live[]) {
+    await this.db.from("orders").update({ batch_id: null }).in("id", late.map((o) => o.id));
+    console.log(`[batch] ${b.id.slice(0, 8)} goes without ${late.length} order(s) still being packed`);
+    await this.remind(b, late.length);
+  }
+
+  /**
+   * Admin "call riders now" on a trip that is still waiting: what is packed
+   * goes now, anything still being packed follows on its own.
+   */
+  async sendNow(batchId: string) {
+    const { data: b } = await this.db.from("delivery_batches").select("id, dealer_id, slot_start, slot_end, status, reminded_at, created_at").eq("id", batchId).maybeSingle();
+    if (!b || b.status !== "open") return false;
+    const orders = await this.liveOrders(b.id as string);
+    const unpacked = orders.filter((o) => UNPACKED.includes(o.status));
+    if (unpacked.length) await this.leaveBehind(b as Batch, unpacked);
+    await this.release(b as Batch, orders.filter((o) => o.status === "PACKED" && !o.rider_id).map((o) => o.id));
+    return true;
+  }
+
+  /**
+   * The batch goes to riders as one job (nothing packed: there is no job). A
+   * trip of one order goes as an ordinary order, so a rider who already has
+   * orders in hand can take it too.
+   */
   private async release(b: Batch, orderIds: string[]) {
     const at = new Date().toISOString();
+    const alone = orderIds.length === 1;
     // Only the call that moves it out of "open" rings riders (two orders packed at once would ring twice).
-    const { data: moved } = await this.db.from("delivery_batches").update({ status: orderIds.length ? "released" : "done", released_at: at, updated_at: at }).eq("id", b.id).eq("status", "open").select("id");
-    if (moved?.length) console.log(`[batch] ${b.id.slice(0, 8)} released with ${orderIds.length} packed order(s)`);
-    if (moved?.length && orderIds.length) void this.ring.ring(orderIds[0]);
+    const { data: moved } = await this.db
+      .from("delivery_batches")
+      .update({ status: orderIds.length && !alone ? "released" : "done", released_at: at, updated_at: at })
+      .eq("id", b.id)
+      .eq("status", "open")
+      .select("id");
+    if (!moved?.length) return;
+    console.log(`[batch] ${b.id.slice(0, 8)} released with ${orderIds.length} packed order(s)`);
+    if (alone) await this.db.from("orders").update({ batch_id: null }).eq("id", orderIds[0]);
+    if (orderIds.length) void this.ring.ring(orderIds[0]);
   }
 
   /** The rider is leaving without some orders: tell the shop they are late. */
@@ -206,4 +311,55 @@ export function slotLabel(startIso: string, endIso: string) {
   const ap = (x: number) => (x < 12 ? "AM" : "PM");
   const [s, e] = [h(startIso), h(endIso)];
   return ap(s) === ap(e) ? `${fmt(s)} – ${fmt(e)} ${ap(e)}` : `${fmt(s)} ${ap(s)} – ${fmt(e)} ${ap(e)}`;
+}
+
+export type TripOrder = { id: string; status: string; hasRider: boolean; acceptedAt?: number; packedAt?: number };
+
+/**
+ * The rule for one open slot trip, on its own so it can be tested. Answers
+ * which orders leave the trip (to go alone once packed) and, when it is time,
+ * which packed orders go to riders now. `prepMin`: the shop's usual minutes
+ * from accepting an order to packing it.
+ */
+export function tripDecision(t: {
+  now: number;
+  slotStart: string;
+  slotEnd: string;
+  releaseMin: number;
+  batchMax: number;
+  prepMin: number;
+  slotClosed: boolean;
+  orders: TripOrder[];
+}): { leave: string[]; release: string[] | null } {
+  const min = 60_000;
+  const unpacked = t.orders.filter((o) => UNPACKED.includes(o.status));
+  const packed = t.orders.filter((o) => o.status === "PACKED" && !o.hasRider).map((o) => o.id);
+
+  // The release time: the rider goes with what is packed; the rest go alone.
+  if (t.now >= new Date(t.slotEnd).getTime() - t.releaseMin * min) return { leave: unpacked.map((o) => o.id), release: packed };
+
+  if (unpacked.length) {
+    // Wait for orders still being packed, unless one is taking far longer than this shop usually does.
+    if (!packed.length) return { leave: [], release: null };
+    const slow = unpacked.filter((o) => t.now - startedAt(o.acceptedAt, t.slotStart) > SLOW_FACTOR * t.prepMin * min).map((o) => o.id);
+    // The others are on time: keep waiting for them (the slow ones still leave).
+    if (!slow.length || slow.length < unpacked.length) return { leave: slow, release: null };
+    return { leave: slow, release: packed };
+  }
+
+  // Everything is packed. A full trip, or a slot that takes no more orders, goes at once.
+  const atCap = t.orders.length >= t.batchMax;
+  if (atCap || t.slotClosed) return { leave: [], release: packed };
+  // Not every order of the slot has reached its shop yet (an order sent early): more may come.
+  if (t.now < slotSendAt(t.slotStart).getTime()) return { leave: [], release: null };
+  // Give one more order of the shop and slot a few minutes to come in.
+  const lastPacked = Math.max(0, ...t.orders.map((o) => o.packedAt ?? 0));
+  if (t.now - lastPacked < TRIP_BUFFER_MIN * min) return { leave: [], release: null };
+  return { leave: [], release: packed };
+}
+
+/** Work on a slot order starts when it is accepted, but never before it reaches the shop (an early accept waits). */
+export function startedAt(acceptedAt: number | undefined, slotStart: string | null): number {
+  const at = acceptedAt ?? 0;
+  return slotStart ? Math.max(at, slotSendAt(slotStart).getTime()) : at;
 }

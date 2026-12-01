@@ -7,7 +7,7 @@ import { IconPhone, IconSearch } from "../ui/icons";
 import { Btn, Chip, Drawer, Empty, ErrorBox, Field, Section, Segments, StatusChip, STATUS, inputCls, inr, when, clock, phone10 } from "../ui/kit";
 import { ask } from "../ui/confirm";
 import { Select } from "../ui/pickers";
-import { SHOP_REGION_KM, shopServes } from "@thanjozmart/shared";
+import { SHOP_REGION_KM, TRIP_BUFFER_MIN, shopServes } from "@thanjozmart/shared";
 
 type Row = {
   id: string;
@@ -411,8 +411,8 @@ function TripBox({ trip, orderId }: { trip: Trip; orderId: string }) {
   const line =
     trip.status === "open"
       ? trip.packed < n
-        ? `The shop is still packing. Riders are called when all ${n} are packed, or at ${clock(trip.callAt)} with the packed ones.`
-        : `All packed. Riders are called once no more orders can join this slot, or at ${clock(trip.callAt)}.`
+        ? `The shop is still packing. Riders are called when all ${n} are packed (an order far slower than usual is left to go on its own), or at ${clock(trip.callAt)} with the packed ones.`
+        : `All packed. Riders are called if no more orders join within ${TRIP_BUFFER_MIN} min, or at ${clock(trip.callAt)} at the latest.`
       : trip.status === "released"
         ? `Riders called ${trip.rings} time${trip.rings === 1 ? "" : "s"}${trip.rungAt ? `, last ${clock(trip.rungAt)}` : ""}. Nobody has accepted yet.`
         : trip.rider
