@@ -23,10 +23,16 @@ function istDateAt(istYear: number, istMonth: number, istDay: number, hour: numb
 }
 
 /**
- * Upcoming delivery windows for today and tomorrow (IST), skipping ones too
- * close to now. `windows` are [start hour, end hour] pairs, set by the admin.
+ * Upcoming delivery windows for today and tomorrow (IST), skipping ones that
+ * have started. `windows` are [start hour, end hour] pairs, set by the admin.
+ * `open`: when a window can still be picked (the server keeps one open past
+ * its start, until near its end).
  */
-export function upcomingSlots(now: Date = new Date(), windows: ReadonlyArray<readonly [number, number]> = SLOT_WINDOWS): DeliverySlot[] {
+export function upcomingSlots(
+  now: Date = new Date(),
+  windows: ReadonlyArray<readonly [number, number]> = SLOT_WINDOWS,
+  open?: (start: Date, end: Date) => boolean,
+): DeliverySlot[] {
   // IST calendar date for "now"
   const ist = new Date(now.getTime() + IST_OFFSET_MIN * 60_000);
   const y = ist.getUTCFullYear();
@@ -39,7 +45,7 @@ export function upcomingSlots(now: Date = new Date(), windows: ReadonlyArray<rea
     for (const [sh, eh] of [...windows].sort((x, y) => x[0] - y[0])) {
       const start = istDateAt(y, m, d + dayOffset, sh);
       const end = istDateAt(y, m, d + dayOffset, eh);
-      if (start.getTime() < cutoff) continue;
+      if (open ? !open(start, end) : start.getTime() < cutoff) continue;
       out.push({
         startsAt: start.toISOString(),
         endsAt: end.toISOString(),

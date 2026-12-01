@@ -7,8 +7,11 @@ type Window = { id: string; start_hour: number; end_hour: number; is_active: boo
 
 /**
  * Delivery time slots, set by the admin (slot_windows). Customers get today's
- * and tomorrow's windows that start at least an hour from now; a window that
- * has reached its order limit for a category is left out for that category.
+ * and tomorrow's windows, each until "Remind shop" minutes before it ends
+ * (orders can still be packed in time). A window with no orders yet for the
+ * category stays open longer, until "Send rider" minutes before it ends: the
+ * shop has nothing else for it. A window that has reached its order limit for
+ * a category is left out for that category.
  */
 @Injectable()
 export class SlotsService {
@@ -49,27 +52,39 @@ export class SlotsService {
     return out;
   }
 
+  /**
+   * Today's and tomorrow's slots with, for the category (or both together),
+   * whether they can still be picked by the clock and whether they are full.
+   */
+  private async evaluate(vertical: Vertical | undefined, fresh: boolean) {
+    const ws = (await this.windows(fresh)).filter((w) => w.is_active);
+    const now = Date.now();
+    // Every slot of today and tomorrow that has not ended; the clock rule is below, per slot.
+    const all = upcomingSlots(new Date(now), ws.map((w) => [w.start_hour, w.end_hour] as const), (_s, end) => end.getTime() > now);
+    const used = await this.booked(all.map((s) => s.startsAt));
+    return all.map((s) => {
+      const w = ws.find((x) => x.start_hour === istHour(s.startsAt) && x.end_hour === istHour(s.endsAt)) ?? ws.find((x) => x.start_hour === istHour(s.startsAt));
+      const b = used.get(s.startsAt) ?? { meat: 0, grocery: 0 };
+      const n = vertical ? b[vertical] : b.meat + b.grocery;
+      const end = new Date(s.endsAt).getTime();
+      const until = end - (n === 0 ? (w?.release_min ?? 30) : (w?.remind_min ?? 45)) * 60_000;
+      const limit = vertical ? w?.[vertical === "meat" ? "meat_limit" : "grocery_limit"] : null;
+      return { slot: s, inTime: now < until, full: limit != null && n >= limit };
+    });
+  }
+
   /** The slots a customer can pick now; with a category, full ones are left out. */
   async upcoming(vertical?: Vertical): Promise<DeliverySlot[]> {
-    const ws = (await this.windows()).filter((w) => w.is_active);
-    const slots = upcomingSlots(new Date(), ws.map((w) => [w.start_hour, w.end_hour] as const));
-    if (!vertical) return slots;
-    const used = await this.booked(slots.map((s) => s.startsAt));
-    return slots.filter((s) => {
-      const w = ws.find((x) => x.start_hour === istHour(s.startsAt));
-      const limit = w?.[vertical === "meat" ? "meat_limit" : "grocery_limit"];
-      return limit == null || (used.get(s.startsAt)?.[vertical] ?? 0) < limit;
-    });
+    return (await this.evaluate(vertical, false)).filter((x) => x.inTime && !x.full).map((x) => x.slot);
   }
 
   /** At checkout: the slot must be one we offer now, with room for this category. */
   async check(vertical: Vertical, slot: { startsAt: string; endsAt: string }) {
     const start = new Date(slot.startsAt).toISOString();
-    const offered = upcomingSlots(new Date(), (await this.windows(true)).filter((w) => w.is_active).map((w) => [w.start_hour, w.end_hour] as const));
-    const match = offered.find((s) => s.startsAt === start && s.endsAt === new Date(slot.endsAt).toISOString());
-    if (!match) throw new ConflictException("That delivery time is no longer available. Please pick another time.");
-    const ok = (await this.upcoming(vertical)).some((s) => s.startsAt === start);
-    if (!ok) throw new ConflictException("That delivery time is full. Please pick another time.");
+    const end = new Date(slot.endsAt).toISOString();
+    const x = (await this.evaluate(vertical, true)).find((e) => e.slot.startsAt === start && e.slot.endsAt === end);
+    if (!x || !x.inTime) throw new ConflictException("That delivery time is no longer available. Please pick another time.");
+    if (x.full) throw new ConflictException("That delivery time is full. Please pick another time.");
   }
 
   // ───────────── admin ─────────────

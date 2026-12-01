@@ -60,7 +60,7 @@ export function SlotsPage() {
     <div className="pb-6">
       <PageHeader
         title="Delivery slots"
-        sub="The delivery times customers pick at checkout, in Indian time. Customers see today's and tomorrow's slots that start at least an hour from now. A limit stops new orders once a slot has that many; leave it empty for no limit. For grocery, one rider takes all of a shop's orders for a slot: the shop is reminded to finish packing, then the rider is sent."
+        sub="The delivery times customers pick at checkout, in Indian time. Customers see today's and tomorrow's slots until the Remind shop minutes before the slot ends; a slot with no orders yet for meat (or grocery) stays open for it until the Send rider minutes before the end. A limit stops new orders once a slot has that many; leave it empty for no limit. For grocery, one rider takes all of a shop's orders for a slot: the shop is reminded to finish packing, then the rider is sent."
         actions={
           <Btn kind="primary" onClick={() => setAdding({ startHour: nextFree(), endHour: Math.min(nextFree() + 1, 24), isActive: true, meatLimit: "", groceryLimit: "", remindMin: "45", releaseMin: "30" })}>
             <IconPlus size={14} /> Add slot
@@ -78,7 +78,7 @@ export function SlotsPage() {
 
         <section className="card p-4">
           <div className="card-title">What customers see right now</div>
-          <div className="card-sub">Slots that start at least an hour from now, before any limit.</div>
+          <div className="card-sub">Slots customers can still pick, before any limit.</div>
           {(["today", "tomorrow"] as const).map((day) => {
             const list = (offered.data ?? []).filter((o) => o.day === day);
             return (
