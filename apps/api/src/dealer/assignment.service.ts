@@ -31,6 +31,8 @@ type Slot = { starts_at: string; ends_at: string };
 type Addr = { pincode: string; lat: number | null; lng: number | null };
 type Shop = { id: string; profile_id: string; lat: number | null; lng: number | null; is_open: boolean; closed_until: string | null };
 const one = <T>(x: T | T[] | null | undefined): T | null => (Array.isArray(x) ? x[0] ?? null : x ?? null);
+/** The India date (YYYY-MM-DD) of a moment: the day a shop marks closed. */
+export const istDay = (ms: number = Date.now()) => new Date(ms + IST_MS).toISOString().slice(0, 10);
 
 /**
  * A slot order waits until 15 minutes before its slot starts and only then
@@ -41,7 +43,7 @@ const one = <T>(x: T | T[] | null | undefined): T | null => (Array.isArray(x) ? 
  * orders, and orders placed after that time, go at once.
  *
  * Sending: the order is offered to the nearest shop that
- * serves the address (pincode on its list, or within 5 km) → is open right now → has every item in stock.
+ * serves the address (pincode on its list, or within 5 km) → is open right now and has not marked today closed → has every item in stock.
  * The offer stays in that shop's New tab until someone accepts or rejects it.
  * After 5 minutes with no answer every other shop that can serve it is offered
  * it too (first to accept gets it) and waiting shops are rung again. A shop
@@ -99,27 +101,33 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
   /**
    * Keep a waiting order for the nearest shop that serves the address and has
    * the items. Nothing is offered and nobody is rung: the shop only sees it
-   * under "Coming up". A shop closed right now still counts, the slot is later.
+   * under "Coming up". A shop closed right now still counts, the slot is later;
+   * one that marked the slot's day closed does not.
    */
-  async reserve(orderId: string): Promise<string | null> {
+  async reserve(orderId: string, skip?: string): Promise<string | null> {
     const db = this.supabase.admin;
     const { data: order } = await db
       .from("orders")
-      .select("id, status, dealer_id, addresses(pincode, lat, lng), order_items(product_id, unavailable)")
+      .select("id, status, dealer_id, addresses(pincode, lat, lng), order_items(product_id, unavailable), delivery_slots(starts_at, ends_at)")
       .eq("id", orderId)
       .maybeSingle();
     if (!order || order.status !== "PLACED") return null;
     const addr = order.addresses as unknown as Addr | null;
     if (!addr) return null;
     const needed = (order.order_items as { product_id: string; unavailable: boolean }[]).filter((i) => !i.unavailable).map((i) => i.product_id);
-    const shops = await this.shopsFor(addr, needed, { openNow: false });
+    const slot = one(order.delivery_slots as unknown as Slot | Slot[] | null);
+    const shops = await this.shopsFor(addr, needed, { openNow: false, day: istDay(slot ? new Date(slot.starts_at).getTime() : undefined), skip: skip ? new Set([skip]) : undefined });
     const dealerId = shops[0]?.id ?? null;
     if (dealerId !== order.dealer_id) await db.from("orders").update({ dealer_id: dealerId }).eq("id", orderId).eq("status", "PLACED");
     return dealerId;
   }
 
-  /** Active meat shops that serve the address and stock every item, nearest first. */
-  private async shopsFor(addr: Addr, needed: string[], opts: { openNow: boolean; skip?: Set<string> }): Promise<Shop[]> {
+  /**
+   * Active meat shops that serve the address, are not closed on `day` and
+   * stock every item, nearest first. `keep`: the shop the order was kept for
+   * and that said it will still do it, closed day or not.
+   */
+  private async shopsFor(addr: Addr, needed: string[], opts: { openNow: boolean; day: string; skip?: Set<string>; keep?: string | null }): Promise<Shop[]> {
     const db = this.supabase.admin;
     const now = new Date().toISOString();
     const { data: rows } = await db
@@ -131,6 +139,13 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
       .filter((d) => shopServes({ lat: d.lat, lng: d.lng, pincodes: d.dealer_pincodes.map((x) => x.pincode) }, addr, SHOP_REGION_KM))
       .filter((d) => !opts.openNow || (d.is_open && (!d.closed_until || d.closed_until <= now)))
       .filter((d) => !opts.skip?.has(d.id));
+
+    if (shops.length) {
+      // No table yet (migration 0063 not run): nobody is closed for the day.
+      const { data: off } = await db.from("dealer_closed_days").select("dealer_id").eq("day", opts.day).in("dealer_id", shops.map((d) => d.id));
+      const closed = new Set((off ?? []).map((x) => x.dealer_id as string));
+      shops = shops.filter((d) => d.id === opts.keep || !closed.has(d.id));
+    }
 
     // Every needed item must be stocked (a dealer_products row, not out of stock)
     if (shops.length && needed.length) {
@@ -149,6 +164,20 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
     }
     // Nearest first (haversine; shops without a pin go last)
     return shops.sort((a, b) => this.distance(a, addr) - this.distance(b, addr));
+  }
+
+  /**
+   * India dates in the next two weeks on which no shop of the kind serving the
+   * address takes orders. Empty when no shop serves it at all.
+   */
+  async closedDays(addressId: string, vertical: "meat" | "grocery" = "meat"): Promise<Set<string>> {
+    const db = this.supabase.admin;
+    const { data: a } = await db.from("addresses").select("pincode, lat, lng").eq("id", addressId).maybeSingle();
+    if (!a) return new Set();
+    const { data, error } = await db.rpc(vertical === "grocery" ? "grocery_open_days" : "meat_open_days", { p_pincode: a.pincode, p_lat: a.lat, p_lng: a.lng });
+    // No function yet (migration not run): nothing is closed.
+    if (error) return new Set();
+    return new Set(((data ?? []) as { day: string; open: boolean }[]).filter((r) => !r.open).map((r) => r.day));
   }
 
   /** The slot's two buffers, set by the admin. Both count back from the slot END. */
@@ -192,7 +221,12 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
 
     // Already-tried shops are out
     const { data: tried } = await db.from("order_assignments").select("dealer_id").eq("order_id", orderId);
-    const candidates = await this.shopsFor(addr, needed, { openNow: true, skip: new Set((tried ?? []).map((t) => t.dealer_id as string)) });
+    const candidates = await this.shopsFor(addr, needed, {
+      openNow: true,
+      day: istDay(),
+      skip: new Set((tried ?? []).map((t) => t.dealer_id as string)),
+      keep: order.status === "PLACED" ? order.dealer_id : null,
+    });
     // The shop the order was kept for (it saw it under "Coming up") goes first.
     if (order.status === "PLACED" && order.dealer_id) {
       const kept = candidates.findIndex((d) => d.id === order.dealer_id);

@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { SupabaseService } from "../supabase.service";
+import { istDay } from "../dealer/assignment.service";
 
 /**
  * Shared admin helpers. Every admin change calls `log` so the audit trail
@@ -14,6 +15,12 @@ export class AdminService {
       .from("admin_actions")
       .insert({ admin_id: adminId, action, target: target ?? null, detail: detail ?? null });
     if (error) console.error("[admin] audit", error.message);
+  }
+
+  /** The shops that marked today closed in their app (none before migration 0063). */
+  async closedToday(): Promise<Set<string>> {
+    const { data } = await this.supabase.admin.from("dealer_closed_days").select("dealer_id").eq("day", istDay());
+    return new Set((data ?? []).map((r) => r.dealer_id as string));
   }
 
   /**
@@ -67,6 +74,7 @@ export class AdminService {
     const week = { delivered: 0, failed: 0, cancelled: 0, open: 0 };
     const perShop = new Map<string, number>();
     const now = Date.now();
+    const shut = await this.closedToday();
     for (const o of orders ?? []) {
       const idx = Math.floor((new Date(o.created_at).getTime() + IST) / 86_400_000) - Math.floor((from.getTime() + IST) / 86_400_000);
       const dead = DEAD.includes(o.status);
@@ -115,7 +123,7 @@ export class AdminService {
       shops: (shops ?? []).map((sh) => ({
         id: sh.id,
         name: sh.shop_name,
-        isOpen: sh.is_open && (!sh.closed_until || new Date(sh.closed_until).getTime() <= now),
+        isOpen: !shut.has(sh.id) && sh.is_open && (!sh.closed_until || new Date(sh.closed_until).getTime() <= now),
         todayOrders: perShop.get(sh.id) ?? 0,
       })),
       active: (activeRows ?? []).map((o) => ({
@@ -133,7 +141,7 @@ export class AdminService {
       onDuty: {
         ridersOnline: (riders ?? []).filter((r) => r.is_online).length,
         riders: (riders ?? []).length,
-        shopsOpen: (shops ?? []).filter((s) => s.is_open && (!s.closed_until || new Date(s.closed_until).getTime() <= now)).length,
+        shopsOpen: (shops ?? []).filter((s) => !shut.has(s.id) && s.is_open && (!s.closed_until || new Date(s.closed_until).getTime() <= now)).length,
         shops: (shops ?? []).length,
         cashOutstanding: (riders ?? []).reduce((s, r) => s + Number(r.cash_balance), 0),
         cashByRider: (riders ?? [])

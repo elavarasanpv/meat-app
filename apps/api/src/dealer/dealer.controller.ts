@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Get, Headers, Param, Post } from "@nestjs/common";
 import { z } from "zod";
-import { appChargeBasis, dealerAcceptSchema, dealerRejectSchema, itemPhotoSchema, itemUnavailableSchema, marketPriceSchema, shopStateSchema, stockSchema, weighItemSchema } from "@thanjozmart/shared";
+import { appChargeBasis, dealerAcceptSchema, dealerRejectSchema, itemPhotoSchema, itemUnavailableSchema, marketPriceSchema, shopCantDoSchema, shopClosedDaySchema, shopStateSchema, stockSchema, weighItemSchema } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { requireUser } from "../auth";
 import { DealerService } from "./dealer.service";
@@ -26,7 +26,7 @@ export class DealerController {
     // What this shop gives the app per order, so the shop app can say it up front.
     const rule = d.store_type === "grocery" ? await this.dealer.appChargeRule(d.id, "grocery") : null;
     const charged = rule && rule.mode !== "none" && rule.value > 0;
-    return { ...d, app_charge: charged ? { mode: rule.mode, value: rule.value, basis: appChargeBasis(rule) } : null };
+    return { ...d, ...(await this.dealer.closedDays(d)), app_charge: charged ? { mode: rule.mode, value: rule.value, basis: appChargeBasis(rule) } : null };
   }
 
   /** GET /dealer/orders — open orders for this shop, at shop prices. */
@@ -115,6 +115,20 @@ export class DealerController {
   async shop(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const user = await requireUser(this.supabase, auth);
     return this.dealer.shopState(user.id, parse(shopStateSchema, body));
+  }
+
+  /** POST /dealer/closed-days { day, closed } — a shop marks a day closed or open again; answers with the orders it has for that day. */
+  @Post("closed-days")
+  async closedDay(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
+    const user = await requireUser(this.supabase, auth);
+    return this.dealer.setClosedDay(user.id, parse(shopClosedDaySchema, body));
+  }
+
+  /** POST /dealer/orders/cant-do { orderIds, reason } — a closing shop tells the admin which orders it cannot do. */
+  @Post("orders/cant-do")
+  async cantDo(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
+    const user = await requireUser(this.supabase, auth);
+    return this.dealer.cantDo(user.id, parse(shopCantDoSchema, body));
   }
 
   /** POST /dealer/stock { productId, outOfStockUntil } */

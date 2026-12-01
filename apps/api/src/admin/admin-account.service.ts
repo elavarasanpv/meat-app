@@ -19,7 +19,7 @@ type LiveOrder = { created_at: string; vertical_type?: unknown; is_quick?: unkno
 
 export type Alert = {
   id: string;
-  kind: "no_shop" | "not_accepted" | "late" | "waiting_rider" | "cash_count" | "failed" | "cancelled" | "shop_declined" | "ticket" | "price_risk" | "market_change";
+  kind: "no_shop" | "not_accepted" | "late" | "waiting_rider" | "cash_count" | "failed" | "cancelled" | "shop_declined" | "shop_cant_do" | "ticket" | "price_risk" | "market_change";
   severity: "urgent" | "warn" | "info";
   open: boolean; // still needs someone to act
   title: string;
@@ -57,6 +57,11 @@ export class AdminAccountService {
       db.from("order_assignments").select("id, outcome, reason, responded_at, orders(id, display_id), dealers(shop_name)").in("outcome", ["rejected", "timeout"]).gte("offered_at", dayAgo),
       db.from("tickets").select("id, type, body, created_at, profiles!tickets_customer_id_fkey(full_name)").eq("status", "open").order("created_at").limit(20),
     ]);
+    // No table before migration 0063: no rows.
+    const { data: cantDo } = await db
+      .from("shop_order_issues")
+      .select("id, reason, created_at, resolved_at, dealer_id, dealers(shop_name, profiles(phone)), orders(id, display_id, status, dealer_id, dealers(shop_name))")
+      .or(`resolved_at.is.null,created_at.gte.${dayAgo}`);
 
     const waitingIds = (live ?? []).filter((o) => o.status === "PACKED" && !o.rider_id).map((o) => o.id as string);
     const { data: skips } = waitingIds.length ? await db.from("rider_offers").select("order_id").eq("outcome", "rejected").in("order_id", waitingIds) : { data: [] };
@@ -108,6 +113,26 @@ export class AdminAccountService {
       const shop = (d.dealers as unknown as { shop_name: string } | null)?.shop_name ?? "A shop";
       out.push({ id: `shop_declined:${d.id}`, kind: "shop_declined", severity: "info", open: false, title: `${shop} ${d.outcome === "timeout" ? "missed" : "declined"} ${o.display_id}`, body: d.outcome === "timeout" ? "No answer in 5 minutes." : `Reason: ${(d.reason ?? "not given").replace(/_/g, " ")}.`, at: d.responded_at ?? new Date().toISOString(), link: `/orders?id=${o.id}` });
     }
+    for (const i of cantDo ?? []) {
+      const o = i.orders as unknown as { id: string; display_id: string; status: string; dealer_id: string | null; dealers: { shop_name: string } | null } | null;
+      if (!o) continue;
+      const from = i.dealers as unknown as { shop_name: string; profiles: { phone: string | null } | null } | null;
+      const over = ["DELIVERED", "CANCELLED"].includes(o.status);
+      // Another shop said yes: nothing left to decide.
+      const moved = !!o.dealer_id && o.dealer_id !== i.dealer_id && !["PLACED", "DEALER_ASSIGNED"].includes(o.status);
+      const open = !i.resolved_at && !over && !moved;
+      if (!open && i.created_at < dayAgo) continue;
+      const still = o.dealer_id === i.dealer_id && ["ACCEPTED", "PACKING"].includes(o.status);
+      const where = over
+        ? `The order is ${o.status === "CANCELLED" ? "cancelled" : "delivered"}.`
+        : moved
+          ? `Now with ${o.dealers?.shop_name ?? "another shop"}.`
+          : still
+            ? "The shop had accepted it, so it is still with this shop. Move it to another shop or cancel it."
+            : "It was sent on to the other shops. Check that one takes it.";
+      const phone = from?.profiles?.phone ? ` Shop: ${from.profiles.phone}.` : "";
+      out.push({ id: `shop_cant_do:${i.id}`, kind: "shop_cant_do", severity: "urgent", open, title: `${from?.shop_name ?? "A shop"} cannot do ${o.display_id}`, body: `Reason: ${i.reason}. ${where}${open ? phone : ""}`, at: i.created_at, link: `/orders?id=${o.id}` });
+    }
     for (const t of tickets ?? []) {
       const who = (t.profiles as unknown as { full_name: string | null } | null)?.full_name ?? "A customer";
       out.push({ id: `ticket:${t.id}`, kind: "ticket", severity: "warn", open: true, title: `Support: ${who}`, body: (t.body ?? "").slice(0, 110), at: t.created_at, link: `/support?id=${t.id}` });
@@ -115,6 +140,14 @@ export class AdminAccountService {
     out.push(...(await this.priceAlerts(dayAgo)));
     const rank = { urgent: 0, warn: 1, info: 2 };
     return out.sort((a, b) => Number(b.open) - Number(a.open) || rank[a.severity] - rank[b.severity] || b.at.localeCompare(a.at));
+  }
+
+  /** The admin has dealt with a "shop cannot do this order" alert. */
+  async resolveShopIssue(admin: AdminUser, id: string) {
+    const { data, error } = await this.db.from("shop_order_issues").update({ resolved_at: new Date().toISOString(), resolved_by: admin.id }).eq("id", id).is("resolved_at", null).select("id, order_id").maybeSingle();
+    if (error) throw new BadRequestException(error.message);
+    if (data) await this.audit.log(admin.id, "shop_issue.resolve", data.order_id as string, { issue: id });
+    return { ok: true };
   }
 
   /**

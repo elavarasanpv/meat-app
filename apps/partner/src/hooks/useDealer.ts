@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, apiUpload } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 
-export type DealerMe = { id: string; shop_name: string; store_type?: "meat" | "grocery"; is_open: boolean; closed_until: string | null; /** What the shop gives the app per order (null = nothing). */ app_charge?: { mode: "percent" | "flat"; value: number; basis: string } | null };
+export type DealerMe = { id: string; shop_name: string; store_type?: "meat" | "grocery"; is_open: boolean; closed_until: string | null; /** Meat shops on newer servers: the India dates marked closed from today on, and whether orders come right now. */ closed_days?: string[]; open_now?: boolean; /** What the shop gives the app per order (null = nothing). */ app_charge?: { mode: "percent" | "flat"; value: number; basis: string } | null };
 
 export type DealerOrderItem = {
   id: string;
@@ -186,6 +186,27 @@ export function useShopState() {
   return useMutation({
     mutationFn: (p: { isOpen?: boolean; closedUntil?: string | null }) => api("/dealer/shop", { method: "POST", body: p }),
     onSettled: () => qc.invalidateQueries({ queryKey: ["dealer", "me"] }),
+  });
+}
+
+/** An order the shop has for a day it is closing: accepted, offered and not answered, or kept for its slot. */
+export type InHandOrder = { id: string; day?: string; displayId: string; kind: "accepted" | "offered" | "coming"; quick: boolean; slot: { startsAt: string; endsAt: string } | null };
+
+/** Mark a day, or a run of days up to `until`, closed (or open again). Closing answers with the orders the shop has for those days. */
+export function useClosedDay() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (p: { day: string; until?: string; closed: boolean }) => api<{ closed_days: string[]; open_now: boolean; orders: InHandOrder[] }>("/dealer/closed-days", { method: "POST", body: p }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["dealer", "me"] }),
+  });
+}
+
+/** The shop cannot do these orders: Thanjoz Mart is told, with the reason. */
+export function useCantDo() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (p: { orderIds: string[]; reason: string }) => api<{ sent: number }>("/dealer/orders/cant-do", { method: "POST", body: p }),
+    onSettled: () => invalidate(qc),
   });
 }
 

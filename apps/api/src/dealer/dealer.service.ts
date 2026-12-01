@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import type { DealerAcceptInput, DealerRejectInput, ItemPhotoInput, ItemUnavailableInput, MarketPriceInput, ShopStateInput, StockInput, WeighItemInput } from "@thanjozmart/shared";
+import type { DealerAcceptInput, DealerRejectInput, ItemPhotoInput, ItemUnavailableInput, MarketPriceInput, ShopCantDoInput, ShopClosedDayInput, ShopStateInput, StockInput, WeighItemInput } from "@thanjozmart/shared";
 import { DELIVERY_FEE, FREE_DELIVERY_ABOVE, NO_APP_CHARGE, appChargeBasis, appChargeFor, effectiveAppCharge, slotSendAt } from "@thanjozmart/shared";
 import type { AppChargeMode, AppChargeRule } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
@@ -7,7 +7,7 @@ import { withProductShapes } from "../orders/item-shape";
 import { PushService } from "../push/push.service";
 import { OffersService } from "../offers/offers.service";
 import { OrdersService } from "../orders/orders.service";
-import { AssignmentService } from "./assignment.service";
+import { AssignmentService, istDay } from "./assignment.service";
 import { RiderRingService } from "./rider-ring.service";
 import { BatchService } from "./batch.service";
 
@@ -16,6 +16,10 @@ import { BatchService } from "./batch.service";
 const SHOP_ACTIVE = ["DEALER_ASSIGNED", "ACCEPTED", "PACKING", "PACKED", "RIDER_ASSIGNED"];
 /** A meat order with no slot to pack for (quick delivery) is due this long after the shop accepts. */
 const MEAT_READY_MIN = 20;
+/** How far ahead a shop can mark a day closed. */
+const CLOSED_DAYS_AHEAD = 60;
+/** Longest stretch of days one close can cover. */
+const CLOSED_RANGE_MAX = 31;
 
 @Injectable()
 export class DealerService {
@@ -465,6 +469,122 @@ export class DealerService {
     const { error } = await this.supabase.admin.from("dealers").update(patch).eq("id", dealer.id);
     if (error) throw new BadRequestException(error.message);
     return { ...patch };
+  }
+
+  /** The days from today on that this shop marked closed, and whether it takes orders right now. */
+  async closedDays(dealer: { id: string; is_open: boolean; closed_until: string | null }) {
+    const today = istDay();
+    // No table yet (migration 0063 not run): no closed days.
+    const { data } = await this.supabase.admin.from("dealer_closed_days").select("day").eq("dealer_id", dealer.id).gte("day", today).order("day");
+    const days = (data ?? []).map((r) => r.day as string);
+    const openNow = dealer.is_open && (!dealer.closed_until || new Date(dealer.closed_until).getTime() <= Date.now()) && !days.includes(today);
+    return { closed_days: days, open_now: openNow };
+  }
+
+  /**
+   * A shop marks a day closed (today, tomorrow, a later date or a run of
+   * dates), or open again. A closed day takes no new orders; the orders the
+   * shop already has for those days come back, so the shop can say which ones
+   * it cannot do. Opening today again also turns the shop's switch on.
+   */
+  async setClosedDay(profileId: string, input: ShopClosedDayInput) {
+    const dealer = await this.resolveDealer(profileId);
+    const db = this.supabase.admin;
+    const today = istDay();
+    const last = input.until ?? input.day;
+    if (input.day < today || last > istDay(Date.now() + CLOSED_DAYS_AHEAD * 86_400_000)) throw new BadRequestException("Pick a day from today onwards");
+    const days: string[] = [];
+    for (let at = Date.parse(`${input.day}T00:00:00Z`); days.length <= CLOSED_RANGE_MAX; at += 86_400_000) {
+      const d = new Date(at).toISOString().slice(0, 10);
+      if (d > last) break;
+      days.push(d);
+    }
+    if (days.length > CLOSED_RANGE_MAX) throw new BadRequestException(`Close at most ${CLOSED_RANGE_MAX} days at a time`);
+    if (input.closed) {
+      const { error } = await db.from("dealer_closed_days").upsert(days.map((day) => ({ dealer_id: dealer.id, day })), { onConflict: "dealer_id,day", ignoreDuplicates: true });
+      if (error) throw new BadRequestException(error.message);
+    } else {
+      const { error } = await db.from("dealer_closed_days").delete().eq("dealer_id", dealer.id).gte("day", input.day).lte("day", last);
+      if (error) throw new BadRequestException(error.message);
+      if (input.day === today) {
+        const { error: e } = await db.from("dealers").update({ is_open: true, closed_until: null }).eq("id", dealer.id);
+        if (e) throw new BadRequestException(e.message);
+        dealer.is_open = true;
+        dealer.closed_until = null;
+      }
+    }
+    return { ...(await this.closedDays(dealer)), orders: input.closed ? await this.ordersInHand(dealer.id, dealer.store_type, new Set(days)) : [] };
+  }
+
+  /**
+   * Orders this shop has for these days: accepted ones not packed yet, offers
+   * it has not answered and slot orders kept for it. A quick order counts for today.
+   */
+  private async ordersInHand(dealerId: string, vertical: "meat" | "grocery", days: Set<string>) {
+    const db = this.supabase.admin;
+    const cols = "id, display_id, status, dealer_id, is_quick, created_at, delivery_slots(starts_at, ends_at)";
+    const [{ data: mine }, { data: offered }] = await Promise.all([
+      db.from("orders").select(cols).eq("dealer_id", dealerId).eq("vertical_type", vertical).in("status", ["PLACED", "ACCEPTED", "PACKING"]),
+      db.from("order_assignments").select(`orders!inner(${cols})`).eq("dealer_id", dealerId).eq("outcome", "pending").eq("orders.status", "DEALER_ASSIGNED"),
+    ]);
+    type Row = { id: string; display_id: string; status: string; is_quick: boolean; delivery_slots: { starts_at: string; ends_at: string } | { starts_at: string; ends_at: string }[] | null };
+    const rows = [...((mine ?? []) as unknown as Row[]), ...(offered ?? []).map((a) => a.orders as unknown as Row)];
+    const seen = new Set<string>();
+    const today = istDay();
+    return rows
+      .map((o) => {
+        const slot = Array.isArray(o.delivery_slots) ? o.delivery_slots[0] ?? null : o.delivery_slots;
+        return { o, slot, day: slot && !o.is_quick ? istDay(new Date(slot.starts_at).getTime()) : today };
+      })
+      .filter((x) => days.has(x.day) && !seen.has(x.o.id) && !!seen.add(x.o.id))
+      .map(({ o, slot, day }) => ({
+        id: o.id,
+        day,
+        displayId: o.display_id,
+        /** accepted: the shop said yes. offered: waiting for its answer. coming: kept for it until the slot. */
+        kind: o.status === "PLACED" ? "coming" : o.status === "DEALER_ASSIGNED" ? "offered" : "accepted",
+        quick: !!o.is_quick,
+        slot: slot && !o.is_quick ? { startsAt: slot.starts_at, endsAt: slot.ends_at } : null,
+      }))
+      .sort((a, b) => a.day.localeCompare(b.day) || (a.slot?.startsAt ?? "").localeCompare(b.slot?.startsAt ?? ""));
+  }
+
+  /**
+   * The shop cannot do these orders (it is closing). The admin is told, with
+   * the reason, and decides what happens. A meat order the shop had not
+   * accepted yet also goes on to the other shops; an accepted one stays where
+   * it is until the admin acts. A grocery order always stays put: the shop
+   * was picked for its items, and mostly it is the only one in the region.
+   */
+  async cantDo(profileId: string, input: ShopCantDoInput) {
+    const dealer = await this.resolveDealer(profileId);
+    const db = this.supabase.admin;
+    const now = new Date().toISOString();
+    let sent = 0;
+    for (const orderId of [...new Set(input.orderIds)]) {
+      const [{ data: o }, { data: offer }] = await Promise.all([
+        db.from("orders").select("id, status, dealer_id").eq("id", orderId).maybeSingle(),
+        db.from("order_assignments").select("id").eq("order_id", orderId).eq("dealer_id", dealer.id).eq("outcome", "pending").maybeSingle(),
+      ]);
+      if (!o) continue;
+      const offered = o.status === "DEALER_ASSIGNED" && !!offer;
+      const coming = o.status === "PLACED" && o.dealer_id === dealer.id;
+      const accepted = ["ACCEPTED", "PACKING"].includes(o.status) && o.dealer_id === dealer.id;
+      if (!offered && !coming && !accepted) continue;
+      const { error } = await db.from("shop_order_issues").insert({ order_id: orderId, dealer_id: dealer.id, reason: input.reason });
+      // 23505: this order is already with the admin.
+      if (error && error.code !== "23505") throw new BadRequestException(error.message);
+      sent += 1;
+      if (dealer.store_type === "grocery") continue;
+      if (offered) {
+        await db.from("order_assignments").update({ outcome: "rejected", reason: `closing: ${input.reason}`, responded_at: now }).eq("id", offer!.id);
+        await this.assignment.offer(orderId).catch((e) => console.error("[dealer] cant-do offer", e));
+      } else if (coming) {
+        await db.from("orders").update({ dealer_id: null }).eq("id", orderId).eq("status", "PLACED");
+        await this.assignment.reserve(orderId, dealer.id).catch((e) => console.error("[dealer] cant-do reserve", e));
+      }
+    }
+    return { sent };
   }
 
   /**

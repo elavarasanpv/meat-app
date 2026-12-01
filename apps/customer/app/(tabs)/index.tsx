@@ -14,13 +14,14 @@ import { SubcategoryCard } from "@/components/SubcategoryCard";
 import { CartBar, CART_BAR_SPACE } from "@/components/CartBar";
 import { ForYou } from "@/components/ForYou";
 import { ShopClosedNote } from "@/components/ShopClosedNote";
+import { ClosedSign } from "@/components/ClosedSign";
 const INGREDIENTS = require("@thanjozmart/assets/images/doodle-ingredients.webp");
 const GROCERY_DOODLE = require("@thanjozmart/assets/images/doodle-grocery.webp");
 import { offerTag, useOfferForProduct } from "@/hooks/useOffers";
 import { ErrorState, ProductGridSkeleton, Skeleton } from "@/components/States";
 import { byPopularity, useCategories, useProductStats, useProducts, useSubcategories, type Subcategory } from "@/hooks/useCatalog";
-import { useSelectedAddress } from "@/hooks/useOrders";
-import { useGroceryLive } from "@/hooks/useGrocery";
+import { useShopDays, useSelectedAddress, useSlots } from "@/hooks/useOrders";
+import { useGroceryClosed, useGroceryLive } from "@/hooks/useGrocery";
 import { GroceryHome } from "@/components/GroceryHome";
 import { VerticalStrip } from "@/components/VerticalStrip";
 import { useVertical } from "@/store/vertical";
@@ -30,6 +31,7 @@ import { useLocalName, useT, type TKey } from "@/i18n";
 import { Accent, radius, useTheme, withAccent } from "@/theme";
 import { queryState } from "@/lib/network";
 import { prefetchPhotos } from "@/lib/photo";
+import { dayLabel } from "@/lib/format";
 
 function greetingKey(): TKey {
   const h = new Date().getHours();
@@ -84,7 +86,7 @@ export default function HomeScreen() {
   const offerFor = useOfferForProduct();
   const router = useRouter();
   const { c, tone, glow, dark } = useTheme();
-  const { width: screenWidth } = useWindowDimensions();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const cardWidth = Math.floor((screenWidth - 40 - GAP) / 2);
   const t = useT();
   // The chosen delivery address (newest saved until one is picked). Tapping it opens its edit page.
@@ -125,6 +127,22 @@ export default function HomeScreen() {
     ]).start();
   }, [grocery]);
   const accentFill = tint.interpolate({ inputRange: [0, 1], outputRange: [c.primary, green.primary] });
+  // Shop closed: the sign goes up over the products. It comes down once the customer chooses
+  // to order for the next open day (until the app is opened again).
+  const setVertical = useVertical((s) => s.set);
+  const side = grocery ? "grocery" : "meat";
+  const shopDays = useShopDays(side);
+  const nextSlot = useSlots(side).data?.[0];
+  const groceryShop = useGroceryClosed(groceryLive ? address?.pincode : undefined);
+  const [orderAhead, setOrderAhead] = useState<Record<string, boolean>>({});
+  const names = { today: t("today"), tomorrow: t("tomorrow") };
+  const openDay = nextSlot ? dayLabel(nextSlot.startsAt, names) : shopDays.nextOpen ? dayLabel(`${shopDays.nextOpen}T12:00:00+05:30`, names) : null;
+  // A grocery shop paused until a time says when; otherwise the next open day.
+  const opensAt = grocery && groceryShop.opensAt
+    ? t("closedOpensAt", { day: dayLabel(groceryShop.opensAt, names), time: new Date(groceryShop.opensAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" }) })
+    : openDay ? t("shopClosedOpens", { day: openDay }) : t("shopClosedLater");
+  const closedNow = grocery ? groceryShop.closed || shopDays.closedToday : shopDays.closedToday;
+  const sign = closedNow && !orderAhead[side];
   const pst = queryState(products);
   const cst = queryState(categories);
   const [openSub, setOpenSub] = useState<Subcategory | null>(null);
@@ -225,8 +243,11 @@ export default function HomeScreen() {
           </View>
         </View>
 
-        <Animated.View style={{ opacity: body }}>
-        {grocery ? <Accent value="grocery"><GroceryHome pincode={address?.pincode} /></Accent> : <>
+        {/* While the sign is up the page under it is cut to one screen: nothing to scroll through behind the film. */}
+        <Animated.View style={[{ opacity: body }, sign && { height: Math.max(540, screenHeight - 300), overflow: "hidden" }]}>
+        {/* Own box, so the cut height above never squeezes the rows inside */}
+        <View style={{ gap: 8 }}>
+        {grocery ? <Accent value="grocery"><ShopClosedNote vertical="grocery" style={{ marginHorizontal: 20, marginBottom: 6 }} /><GroceryHome pincode={address?.pincode} closed={groceryShop.closed} /></Accent> : <>
         {/* Category bubbles */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 20, gap: 14 }}>
           {cst.loading
@@ -334,6 +355,19 @@ export default function HomeScreen() {
           ))
         )}
         </>}
+        </View>
+        {sign ? (
+          <Accent value={grocery ? "grocery" : "meat"}>
+            <ClosedSign
+              title={t(shopDays.closedToday ? "closedTitle" : "closedTitleNow")}
+              opens={opensAt}
+              orderLabel={nextSlot && openDay ? t("closedOrderFor", { day: openDay }) : null}
+              onOrder={() => setOrderAhead((o) => ({ ...o, [side]: true }))}
+              switchLabel={groceryLive ? t(grocery ? "closedTryMeat" : "closedTryGrocery") : null}
+              onSwitch={() => setVertical(grocery ? "meat" : "grocery")}
+            />
+          </Accent>
+        ) : null}
         </Animated.View>
       </ScrollView>
 

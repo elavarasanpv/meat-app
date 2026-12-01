@@ -21,6 +21,7 @@ import { radius, useTheme } from "@/theme";
 import { Photo } from "@/components/Photo";
 import { BasketPerks, FreeLines, OFFER_LOOK } from "@/components/GroceryOffers";
 import { SlotCard } from "@/components/SlotCard";
+import { ShopClosedNote } from "@/components/ShopClosedNote";
 
 /**
  * Grocery basket (GroceryCart design): the lines, the free-delivery
@@ -176,7 +177,8 @@ export function GroceryCart({ bill, onBack, cta, address }: { bill: ReturnType<t
 
         <BasketPerks quote={bill.shopOffers} />
 
-        {/* Delivery time, right above the bill */}
+        {/* Delivery time, right above the bill (with the closed strip while the shop is closed today) */}
+        <ShopClosedNote vertical="grocery" />
         <SlotCard slots={slots.data} slot={slot} onPick={setSlot} quick={quick} onQuick={() => router.push("/checkout")} />
 
         {/* Bill */}

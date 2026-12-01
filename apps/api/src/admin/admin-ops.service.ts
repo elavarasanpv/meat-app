@@ -747,6 +747,7 @@ export class AdminOpsService {
       db.from("orders").select("dealer_id, status, final_amount, est_amount").gte("created_at", today0).not("dealer_id", "is", null),
     ]);
     const now = Date.now();
+    const shut = await this.audit.closedToday();
     return (shops ?? []).map((s) => {
       const mine = (today ?? []).filter((o) => o.dealer_id === s.id);
       const p = s.profiles as unknown as Name;
@@ -757,7 +758,7 @@ export class AdminOpsService {
         owner: p?.full_name ?? null,
         phone: p?.phone ?? null,
         isActive: s.is_active,
-        isOpen: s.is_open && (!s.closed_until || new Date(s.closed_until).getTime() <= now),
+        isOpen: !shut.has(s.id) && s.is_open && (!s.closed_until || new Date(s.closed_until).getTime() <= now),
         closedUntil: s.closed_until,
         hours: s.open_windows as [string, string][],
         weeklyOff: s.weekly_off,
@@ -936,7 +937,7 @@ export class AdminOpsService {
       owner: p?.full_name ?? null,
       phone: p?.phone ?? null,
       isActive: shop.is_active,
-      isOpen: shop.is_open && (!shop.closed_until || new Date(shop.closed_until).getTime() <= now),
+      isOpen: !(await this.audit.closedToday()).has(shop.id) && shop.is_open && (!shop.closed_until || new Date(shop.closed_until).getTime() <= now),
       since: shop.created_at,
       pincodes: (shop.dealer_pincodes as { pincode: string }[]).map((x) => x.pincode),
       totals: {

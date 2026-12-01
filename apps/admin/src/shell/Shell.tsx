@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext } from "react-router-dom";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { api } from "../lib/api";
 import { supabase } from "../lib/supabase";
 import type { AdminMe } from "../auth/Gate";
 import { useAlerts, type Alert } from "../lib/alerts";
@@ -298,6 +300,7 @@ export const KIND: Record<Alert["kind"], { Icon: typeof IconShop; icon: string; 
   failed: { Icon: IconPackage, icon: "bg-[#FBEAF0] text-[#B23A5C]", chip: "bg-[#FBEAF0] text-[#B23A5C]", dot: "bg-[#B23A5C]", label: "Delivery failed" },
   cancelled: { Icon: IconBan, icon: "bg-[#EDEAE6] text-[#6E625B]", chip: "bg-[#EDEAE6] text-[#6E625B]", dot: "bg-[#6E625B]", label: "Cancelled" },
   ticket: { Icon: IconChat, icon: "bg-[#FDE6DF] text-[#E4461F]", chip: "bg-[#FDE6DF] text-[#E4461F]", dot: "bg-[#E4461F]", label: "Support" },
+  shop_cant_do: { Icon: IconShopOff, icon: "bg-[#FDE2E2] text-[#C62828]", chip: "bg-[#FDE2E2] text-[#C62828]", dot: "bg-[#C62828]", label: "Shop can't do" },
   shop_declined: { Icon: IconShopOff, icon: "bg-[#DFEAFB] text-[#2F6FD1]", chip: "bg-[#DFEAFB] text-[#2F6FD1]", dot: "bg-[#2F6FD1]", label: "Shop declined" },
   price_risk: { Icon: IconAlert, icon: "bg-[#B8361A] text-white", chip: "bg-[#B8361A] text-white", dot: "bg-[#B8361A]", label: "Price alert" },
   market_change: { Icon: IconSliders, icon: "bg-[#FFF4CC] text-[#8A6A00]", chip: "bg-[#FFF4CC] text-[#8A6A00]", dot: "bg-[#F2B705]", label: "Market price" },
@@ -320,9 +323,30 @@ export function AlertRow({ a, fresh, onClick, compact }: { a: Alert; fresh: bool
           <span className={`rounded-md px-1.5 py-px text-[10px] font-extrabold ${k.chip}`}>{k.label}</span>
           {a.open && a.severity === "urgent" && <span className="font-bold text-[#C62828]">Urgent</span>}
           <span>{ago(a.at)}</span>
+          {a.open && a.kind === "shop_cant_do" && <HandledBtn id={a.id.split(":")[1]} />}
         </span>
       </span>
     </Link>
+  );
+}
+
+/** A shop said it cannot do an order: once the admin has dealt with it, this takes the alert off the list. */
+function HandledBtn({ id }: { id: string }) {
+  const qc = useQueryClient();
+  const done = useMutation({ mutationFn: () => api(`/admin/shop-issues/${id}/resolve`, { method: "POST" }), onSuccess: () => qc.invalidateQueries({ queryKey: ["admin", "notifications"] }) });
+  return (
+    <button
+      type="button"
+      disabled={done.isPending}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        done.mutate();
+      }}
+      className="ml-auto rounded-md border border-line px-2 py-0.5 text-[10.5px] font-extrabold text-ink hover:bg-surface-2 disabled:opacity-50"
+    >
+      {done.isPending ? "Saving…" : "Mark handled"}
+    </button>
   );
 }
 

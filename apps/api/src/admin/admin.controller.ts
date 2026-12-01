@@ -443,6 +443,13 @@ export class AdminController {
     return this.account.notifications();
   }
 
+  /** POST /admin/shop-issues/:id/resolve — a "shop cannot do this order" alert is dealt with. */
+  @Post("shop-issues/:id/resolve")
+  async resolveShopIssue(@Headers("authorization") auth: string | undefined, @Param("id") id: string) {
+    const a = await this.guard(auth);
+    return this.account.resolveShopIssue(a, id);
+  }
+
   @Patch("me")
   async updateMe(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const a = await this.guard(auth);

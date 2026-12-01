@@ -33,7 +33,7 @@ const BOUGHT_SHOWN = 6;
  * "view all" banner), the main groups with their sub-category tiles, and
  * the biggest MRP deals. Products live on the sub-category and item pages.
  */
-export function GroceryHome({ pincode }: { pincode?: string }) {
+export function GroceryHome({ pincode, closed }: { pincode?: string; /** The closed sign is up: leave out the "no shop" note under it. */ closed?: boolean }) {
   const { c } = useTheme();
   const t = useT();
   const localName = useLocalName();
@@ -65,7 +65,7 @@ export function GroceryHome({ pincode }: { pincode?: string }) {
         <View style={{ paddingHorizontal: 20 }}><ErrorState icon="pin" title={t("setAddress")} compact /></View>
       ) : cs.failed ? (
         <View style={{ paddingHorizontal: 20 }}><ErrorState onRetry={() => catalog.refetch()} /></View>
-      ) : none ? (
+      ) : none && closed ? null : none ? (
         <View style={{ paddingHorizontal: 20 }}><ErrorState icon="cart" title={t("noProducts")} message={t("groceryNotHere")} onRetry={() => catalog.refetch()} /></View>
       ) : null}
 

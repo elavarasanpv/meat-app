@@ -176,6 +176,22 @@ export const shopStateSchema = z.object({
   closedUntil: z.string().datetime({ offset: true }).nullable().optional(),
 });
 
+/** A shop marks one day (India date, YYYY-MM-DD) closed, or open again. */
+export const shopClosedDaySchema = z
+  .object({
+    day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    /** Last day of a range (from `day` to `until`, both included). Left out for one day. */
+    until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    closed: z.boolean(),
+  })
+  .refine((v) => !v.until || v.until >= v.day, { message: "The last day must be on or after the first day", path: ["until"] });
+
+/** A shop that is closing cannot do these orders: the admin is told, with the reason. */
+export const shopCantDoSchema = z.object({
+  orderIds: z.array(z.string().uuid()).min(1).max(50),
+  reason: z.string().trim().min(2).max(200),
+});
+
 export const stockSchema = z.object({
   productId: z.string().uuid(),
   /** null = in stock; an ISO time = out until then; "infinity" = until switched on. */
@@ -208,6 +224,8 @@ export type CancelOrderInput = z.infer<typeof cancelOrderSchema>;
 export type PackOrderInput = z.infer<typeof packOrderSchema>;
 export type DealerAcceptInput = z.infer<typeof dealerAcceptSchema>;
 export type DealerRejectInput = z.infer<typeof dealerRejectSchema>;
+export type ShopClosedDayInput = z.infer<typeof shopClosedDaySchema>;
+export type ShopCantDoInput = z.infer<typeof shopCantDoSchema>;
 export type ItemUnavailableInput = z.infer<typeof itemUnavailableSchema>;
 export type WeighItemInput = z.infer<typeof weighItemSchema>;
 export type ItemPhotoInput = z.infer<typeof itemPhotoSchema>;

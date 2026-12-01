@@ -5,7 +5,7 @@ import { addOrderItemsSchema, cancelOrderSchema, orderStatusSchema, placeGrocery
 import { OrdersService } from "./orders.service";
 import { SuggestionsService } from "./suggestions.service";
 import { OffersService } from "../offers/offers.service";
-import { AssignmentService } from "../dealer/assignment.service";
+import { AssignmentService, istDay } from "../dealer/assignment.service";
 import { GroceryOffersService } from "../grocery-offers/grocery-offers.service";
 import { SupabaseService } from "../supabase.service";
 import { requireUser } from "../auth";
@@ -84,6 +84,19 @@ export class OrdersController {
     return { input: { ...input, slot }, quick };
   }
 
+  /**
+   * No order for a day on which every shop of the kind serving the address is
+   * closed (today: closed right now). The app hides those days; this also
+   * stops an older app that still shows them.
+   */
+  private async shopOpenCheck(customerId: string, vertical: "meat" | "grocery", input: { addressId: string; slot?: { startsAt: string }; quick?: boolean; requestId?: string | null }) {
+    if (input.requestId && (await this.orders.findByRequest(customerId, input.requestId)).order) return;
+    const today = istDay();
+    const day = input.quick || !input.slot ? today : istDay(new Date(input.slot.startsAt).getTime());
+    if (!(await this.assignment.closedDays(input.addressId, vertical)).has(day)) return;
+    throw new ConflictException(day === today ? "The shop is closed today. Please pick a delivery time on another day." : "The shop is closed on that day. Please pick another delivery time.");
+  }
+
   /** GET /orders/quick — quick delivery per category: is it on, what it costs, how soon. */
   @Get("quick")
   async quick() {
@@ -115,7 +128,9 @@ export class OrdersController {
   @Post()
   async place(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const user = await requireUser(this.supabase, auth);
-    const { input, quick } = await this.timing(user.id, "meat", parse(placeOrderSchema, body));
+    const asked = parse(placeOrderSchema, body);
+    await this.shopOpenCheck(user.id, "meat", asked);
+    const { input, quick } = await this.timing(user.id, "meat", asked);
     const result = await this.orders.placeOrder(user.id, input);
     if (quick && !result.replayed) await this.orders.applyQuick(result.orderId, quick.fee);
     // Best single offer (automatic or the typed coupon) comes off the items total.
@@ -132,7 +147,9 @@ export class OrdersController {
   @Post("grocery")
   async placeGrocery(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const user = await requireUser(this.supabase, auth);
-    const { input, quick } = await this.timing(user.id, "grocery", parse(placeGroceryOrderSchema, body));
+    const asked = parse(placeGroceryOrderSchema, body);
+    await this.shopOpenCheck(user.id, "grocery", asked);
+    const { input, quick } = await this.timing(user.id, "grocery", asked);
     const result = await this.orders.placeGroceryOrder(user.id, input);
     // The quick charge rides on the first order, like the delivery fee.
     if (quick && !result.replayed) {

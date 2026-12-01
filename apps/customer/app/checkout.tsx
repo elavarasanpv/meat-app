@@ -277,7 +277,7 @@ export default function CheckoutScreen() {
 
       <View style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 12 + insets.bottom, backgroundColor: c.surface, borderTopWidth: 1, borderTopColor: c.border }}>
         {/* Next to the button, so a refused order is seen without scrolling. */}
-        {vertical === "meat" ? <ShopClosedNote productIds={items.map((i) => i.productId)} style={{ marginBottom: 10 }} /> : null}
+        <ShopClosedNote vertical={vertical === "grocery" ? "grocery" : "meat"} productIds={vertical === "meat" ? items.map((i) => i.productId) : undefined} style={{ marginBottom: 10 }} />
         {error ? <AppText variant="caption" color={c.danger} style={{ marginBottom: 10 }}>{error}</AppText> : null}
         <Button label={`${t("placeOrder")} · ₹ ${toPay}`} onPress={placeOrder} disabled={!canPlace} loading={place.isPending || placeGrocery.isPending} />
       </View>

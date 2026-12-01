@@ -176,14 +176,54 @@ export function useUpdateAddressLocation() {
   });
 }
 
-/** Delivery slots set by the admin; with a category, slots that are full for it are left out. */
+const IST_MS = 5.5 * 3600_000;
+/** The India date (YYYY-MM-DD) of a moment. */
+export const istDay = (at: string | number = Date.now()) => new Date(new Date(at).getTime() + IST_MS).toISOString().slice(0, 10);
+
+/**
+ * The days the shops of a kind near the chosen address take orders (today and
+ * the next two weeks). `closedToday`: no shop is taking orders for today.
+ * `nextOpen`: the first later day one does. Unknown (no address, no shop near
+ * it, or an older server) counts as open.
+ */
+export function useShopDays(vertical: "meat" | "grocery") {
+  const a = useSelectedAddress();
+  const q = useQuery({
+    queryKey: [vertical, "days", a?.pincode ?? "none", a?.lat ?? null, a?.lng ?? null],
+    enabled: !!a,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc(vertical === "grocery" ? "grocery_open_days" : "meat_open_days", { p_pincode: a!.pincode, p_lat: a!.lat, p_lng: a!.lng });
+      if (error) throw error;
+      return Object.fromEntries((data as { day: string; open: boolean }[]).map((r) => [r.day, r.open])) as Record<string, boolean>;
+    },
+  });
+  const days = q.data;
+  const today = istDay();
+  return {
+    days,
+    closedToday: days?.[today] === false,
+    nextOpen: days ? Object.keys(days).sort().find((d) => d > today && days[d]) ?? null : null,
+  };
+}
+
+export const useMeatDays = () => useShopDays("meat");
+
+/**
+ * Delivery slots set by the admin; with a category, slots that are full for it
+ * are left out. Slots on a day the shops of that kind are closed are left out too.
+ */
 export function useSlots(vertical?: "meat" | "grocery") {
+  const { days } = useShopDays(vertical === "grocery" ? "grocery" : "meat");
   return useQuery({
     queryKey: ["slots", vertical ?? "any"],
     queryFn: () => api<Slot[]>(vertical ? `/orders/slots?vertical=${vertical}` : "/orders/slots"),
     staleTime: 60_000,
     // Slots fill up and close while the cart is open: keep the list (and the default pick) current.
     refetchInterval: 60_000,
+    select: (list) => (vertical && days ? list.filter((s) => days[istDay(s.startsAt)] !== false) : list),
   });
 }
 
@@ -208,7 +248,10 @@ export function useQuick(vertical: "meat" | "grocery") {
     queryFn: () => api<{ meat: QuickTerms; grocery: QuickTerms }>("/orders/quick"),
     staleTime: 60_000,
   });
+  const { closedToday } = useShopDays(vertical);
   const terms = q.data?.[vertical];
+  // Quick means now: not while the shop is closed today.
+  if (closedToday) return null;
   return terms?.enabled ? terms : null;
 }
 

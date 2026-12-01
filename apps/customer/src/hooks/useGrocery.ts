@@ -124,6 +124,30 @@ export function useGroceryCatalog(pincode?: string) {
   });
 }
 
+/**
+ * Grocery shops serve this address but none is open right now. `opensAt` is
+ * the time a shop said it opens again, when one did. False (not closed) while
+ * unknown, so the page falls back to its plain empty state.
+ */
+export function useGroceryClosed(pincode?: string): { closed: boolean; opensAt: string | null } {
+  const a = useSelectedAddress();
+  const pin = a && a.pincode === pincode ? { lat: a.lat, lng: a.lng } : { lat: null, lng: null };
+  const q = useQuery({
+    queryKey: ["grocery", "shops", pincode ?? "none", pin.lat, pin.lng],
+    enabled: !!pincode,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("grocery_shops_state", { p_pincode: pincode, p_lat: pin.lat, p_lng: pin.lng });
+      if (error) throw error;
+      const r = (data as { shops: number; open: number; opens_at: string | null }[])[0];
+      return { shops: Number(r?.shops ?? 0), open: Number(r?.open ?? 0), opensAt: r?.opens_at ?? null };
+    },
+  });
+  return { closed: !!q.data && q.data.shops > 0 && q.data.open === 0, opensAt: q.data?.opensAt ?? null };
+}
+
 /** The admin's description for one item (the catalog list carries price and stock). */
 export function useGroceryItem(id?: string) {
   return useQuery({
