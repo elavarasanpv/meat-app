@@ -10,7 +10,7 @@ import { PhotoError, pickProductPhoto, type PickedPhoto } from "@/lib/productPho
 import { Btn, Chip, Txt, useC } from "@/ui";
 
 type Unit = "pack" | "piece" | "kg";
-type Errors = Partial<Record<"photo" | "name" | "category" | "subCategory" | "mrp" | "selling" | "shop", TKey>>;
+type Errors = Partial<Record<"photo" | "name" | "category" | "subCategory" | "mrp" | "selling", TKey>>;
 
 const num = (s: string) => {
   const n = Number(s.replace(",", ".").trim());
@@ -69,13 +69,11 @@ export default function ProductForm() {
   const [mrp, setMrp] = useState("");
   const [selling, setSelling] = useState("");
   const [discount, setDiscount] = useState("");
-  const [shop, setShop] = useState("");
   const [desc, setDesc] = useState("");
   const [descTa, setDescTa] = useState("");
   const [active, setActive] = useState(true);
-  // Until the shop owner types a price of their own, both prices follow the MRP.
+  // Until the shop owner types a price of their own, the customer price follows the MRP.
   const [sellTouched, setSellTouched] = useState(!isNew);
-  const [shopTouched, setShopTouched] = useState(!isNew);
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -98,7 +96,6 @@ export default function ProductForm() {
     setPackSize(p.pack_size ?? "");
     setMrp(show(listing.mrp));
     setSelling(show(listing.selling_price));
-    setShop(show(listing.shop_price));
     setDiscount(discountOf(show(listing.mrp), show(listing.selling_price)));
     setDesc(p.description ?? "");
     setDescTa(p.description_ta ?? "");
@@ -111,14 +108,12 @@ export default function ProductForm() {
     setMrp(m);
     const s = sellTouched ? selling : m;
     if (!sellTouched) setSelling(m);
-    if (!shopTouched) setShop(s);
     setDiscount(discountOf(m, s));
   };
   const onSelling = (v: string) => {
     const s = priceKeys(v);
     setSelling(s);
     setSellTouched(true);
-    if (!shopTouched) setShop(s);
     setDiscount(discountOf(mrp, s));
   };
   const onDiscount = (v: string) => {
@@ -129,11 +124,6 @@ export default function ProductForm() {
     const s = String(Math.round(m * (100 - Number(d || 0))) / 100);
     setSelling(s);
     setSellTouched(true);
-    if (!shopTouched) setShop(s);
-  };
-  const onShop = (v: string) => {
-    setShop(priceKeys(v));
-    setShopTouched(true);
   };
 
   const top = (cats.data ?? []).filter((x) => !x.parent_id).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
@@ -142,7 +132,10 @@ export default function ProductForm() {
   const children = (cats.data ?? []).filter((x) => x.parent_id && x.parent_id === topId).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
   const local = (g: { name: string; name_ta: string | null }) => (lang === "ta" && g.name_ta ? g.name_ta : g.name);
 
-  const m = num(mrp), s = num(selling), sh = num(shop);
+  // Grocery shops sell at about MRP, so Thanjoz Mart pays the shop what the customer pays: no price of its own to type.
+  // A lower one the admin agreed with the shop is kept, never above the customer price.
+  const agreed = listing && Number(listing.shop_price) < Number(listing.selling_price) ? Number(listing.shop_price) : null;
+  const m = num(mrp), s = num(selling), sh = agreed != null && s != null ? Math.min(agreed, s) : s;
   const errors: Errors = {};
   if (own) {
     if (isNew && !photo) errors.photo = "pErrPhoto";
@@ -156,8 +149,6 @@ export default function ProductForm() {
     if (!s) errors.selling = "pErrPrice";
     else if (m && s > m) errors.selling = "pErrCustomer";
   }
-  if (!sh) errors.shop = "pErrPrice";
-  else if (s && sh > s) errors.shop = "pErrShop";
   const err = (k: keyof Errors) => (tried && errors[k] ? t(errors[k]!) : undefined);
 
   const back = () => (router.canGoBack() ? router.back() : router.replace("/stock"));
@@ -293,7 +284,6 @@ export default function ProductForm() {
                 </View>
               </View>
               {err("selling") ? <Txt size={13} color={c.danger}>{err("selling")}</Txt> : <Txt size={13} muted>{t(locked ? "pLockedNote" : "pCustomerHint")}</Txt>}
-              <Field label={t("pShopPrice")} hint={t("pShopPriceHint")} value={shop} onChangeText={onShop} keyboardType="decimal-pad" error={err("shop")} maxLength={8} />
             </View>
 
             {own || desc ? <Field label={t("pDescription")} optional={own} value={desc} onChangeText={setDesc} editable={own} multiline maxLength={600} /> : null}
