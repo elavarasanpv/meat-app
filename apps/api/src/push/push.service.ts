@@ -20,7 +20,8 @@ export type PushMessage = {
 /**
  * Sends notifications through Expo's push service (which relays to Google's
  * FCM on Android). Fire-and-forget: a push failure never blocks an order.
- * Tokens Expo reports as no longer registered are deleted.
+ * Tokens Expo reports as no longer registered are deleted. Android only for
+ * now: iOS is on hold and has no Apple push key, so iOS tokens are skipped.
  */
 @Injectable()
 export class PushService {
@@ -29,13 +30,13 @@ export class PushService {
   async toProfiles(profileIds: string[], msg: PushMessage): Promise<{ sent: number; failed: number }> {
     const ids = [...new Set(profileIds)].filter(Boolean);
     if (!ids.length) return { sent: 0, failed: 0 };
-    const { data: rows } = await this.supabase.admin.from("push_tokens").select("token, profiles(lang)").in("profile_id", ids);
+    const { data: rows } = await this.supabase.admin.from("push_tokens").select("token, profiles(lang)").in("profile_id", ids).eq("platform", "android");
     return this.split((rows ?? []) as { token: string; profiles: unknown }[], msg);
   }
 
   /** Everyone with a given role (promos): tokens are read straight off the role, no id list needed. */
   async toRoles(roles: string[], msg: PushMessage): Promise<{ sent: number; failed: number }> {
-    const { data: rows } = await this.supabase.admin.from("push_tokens").select("token, profiles!inner(lang, role)").in("profiles.role", roles);
+    const { data: rows } = await this.supabase.admin.from("push_tokens").select("token, profiles!inner(lang, role)").in("profiles.role", roles).eq("platform", "android");
     return this.split(rows ?? [], msg);
   }
 
