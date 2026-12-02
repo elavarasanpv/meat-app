@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, useRef } from "react";
 import { View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -34,6 +34,7 @@ export default function GroceryCartScreen() {
   const setVertical = useVertical((s) => s.set);
   const place = usePlaceGroceryOrder();
   const [error, setError] = useState<string | null>(null);
+  const justPlaced = useRef(false);
 
   const single = useSelectedAddress();
 
@@ -53,6 +54,8 @@ export default function GroceryCartScreen() {
         paymentMode: "cod",
         items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty, notes: i.notes })),
       });
+      // The order is in: the empty basket must not send this page back over the placed page.
+      justPlaced.current = true;
       clearCart();
       router.replace({ pathname: "/placed/[id]", params: { id: result.orderId, displayId: result.displayId, amount: String(result.estAmount), vertical: "grocery" } });
     } catch (e) {
@@ -64,7 +67,7 @@ export default function GroceryCartScreen() {
   // Only once this page is in front: going back from behind another page would pop that one instead.
   useFocusEffect(
     useCallback(() => {
-      if (items.length === 0) back();
+      if (items.length === 0 && !justPlaced.current) back();
     }, [items.length]),
   );
   if (items.length === 0) return <Accent value="grocery"><EmptyCart onBrowse={back} /></Accent>;

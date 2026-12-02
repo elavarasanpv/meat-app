@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, useRef } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -45,6 +45,7 @@ export default function MeatCartScreen() {
   const quick = useQuick("meat");
   const place = usePlaceOrder();
   const [error, setError] = useState<string | null>(null);
+  const justPlaced = useRef(false);
 
   const single = useSelectedAddress();
 
@@ -69,6 +70,8 @@ export default function MeatCartScreen() {
         items: items.map((i) => ({ productId: i.productId, qty: i.qty, size: i.size, notes: i.notes })),
         couponCode: coupon ?? undefined,
       });
+      // The order is in: the empty basket must not send this page back over the placed page.
+      justPlaced.current = true;
       clear();
       router.replace({ pathname: "/placed/[id]", params: { id: result.orderId, displayId: result.displayId, amount: String(result.estAmount), vertical: "meat" } });
     } catch (e) {
@@ -80,7 +83,7 @@ export default function MeatCartScreen() {
   // Only once this page is in front: going back from behind another page would pop that one instead.
   useFocusEffect(
     useCallback(() => {
-      if (items.length === 0) back();
+      if (items.length === 0 && !justPlaced.current) back();
     }, [items.length]),
   );
   if (items.length === 0) return <EmptyCart onBrowse={back} />;
