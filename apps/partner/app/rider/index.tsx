@@ -5,6 +5,7 @@ import { Header } from "@/components/Header";
 import { Icon, type IconName } from "@/components/Icon";
 import { StopCard } from "@/components/StopCard";
 import { DeliverBanner } from "@/components/DeliverBanner";
+import { ComingUp } from "@/components/ComingUp";
 import { usePullRefreshKeys } from "@/hooks/usePullRefresh";
 import { amountDue, useAcceptOffer, useRiderMe, useRiderSummary, useSetOnline, useSkippedOffers, useTasks, useUnskipOffer } from "@/hooks/useRider";
 import { navigateTo } from "@/lib/maps";
@@ -123,6 +124,8 @@ export default function RiderHome() {
             <Txt muted style={{ textAlign: "center" }}>{t("noTask")}</Txt>
           </View>
         )}
+
+        <ComingUp online={me.data?.isOnline} />
 
         {(skipped.data ?? []).length ? (
           <View style={{ gap: 10, marginTop: 4 }}>

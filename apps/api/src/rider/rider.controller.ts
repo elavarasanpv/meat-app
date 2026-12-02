@@ -57,6 +57,13 @@ export class RiderController {
     return this.rider.offers(user.id);
   }
 
+  /** GET /rider/coming — orders nearby shops are still packing, counted per shop and slot. */
+  @Get("coming")
+  async coming(@Headers("authorization") auth: string | undefined) {
+    const user = await requireUser(this.supabase, auth);
+    return this.rider.coming(user.id);
+  }
+
   /** GET /rider/offers/skipped — orders I skipped that still need a rider. */
   @Get("offers/skipped")
   async skipped(@Headers("authorization") auth: string | undefined) {

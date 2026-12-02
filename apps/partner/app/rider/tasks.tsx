@@ -7,6 +7,7 @@ import { StopCard } from "@/components/StopCard";
 import { usePullRefreshKeys } from "@/hooks/usePullRefresh";
 import { DeliverBanner } from "@/components/DeliverBanner";
 import { OfferCard } from "@/components/OfferCard";
+import { ComingUp } from "@/components/ComingUp";
 import { amountDue, offerJobs, useOffers, usePickup, useRiderMe, useTasks, type RiderOrder } from "@/hooks/useRider";
 import { navigateTo } from "@/lib/maps";
 import { useT } from "@/i18n";
@@ -81,6 +82,8 @@ export default function TasksScreen() {
             ))}
           </View>
         ) : null}
+
+        <ComingUp online={me.data?.isOnline} />
 
         {toCollect.length ? (
           <View style={{ borderRadius: 22, borderWidth: 2, borderColor: c.primary, backgroundColor: c.surface, padding: 16, gap: 12 }}>

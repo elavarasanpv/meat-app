@@ -3,6 +3,7 @@ import * as bcrypt from "bcryptjs";
 import {
   RIDER_MAX_ACTIVE_ORDERS,
   RIDER_OFFER_RADIUS_KM,
+  TRIP_BUFFER_MIN,
   haversineKm,
   sequenceStops,
   type RiderCashSubmitInput,
@@ -129,6 +130,63 @@ export class RiderService {
   /** Orders this rider skipped that still need a rider, so a mistaken skip can be taken back. */
   async skippedOffers(profileId: string) {
     return (await this.nearby(profileId)).skipped;
+  }
+
+  /**
+   * Coming up: orders a nearby shop has accepted and is still packing, and
+   * packed slot orders kept back so one rider takes the whole trip. Counted
+   * per shop and slot, so the rider knows work is on the way and stays near.
+   * Nothing to accept here: they ring as offers when they are ready.
+   */
+  async coming(profileId: string) {
+    const rider = await this.resolveRider(profileId);
+    const db = this.supabase.admin;
+    if (!rider.is_online) return [];
+    const { data } = await db
+      .from("orders")
+      .select("id, status, vertical_type, is_quick, batch_id, ready_by, dealer_id, dealers(shop_name, lat, lng), delivery_slots(starts_at, ends_at)")
+      .in("status", ["ACCEPTED", "PACKING", "PACKED"])
+      .is("rider_id", null);
+    const rows = data ?? [];
+    // A packed order counts only while its trip is kept back; otherwise it is an offer already.
+    const batchIds = [...new Set(rows.map((o) => o.batch_id as string | null).filter(Boolean))] as string[];
+    const { data: batches } = batchIds.length ? await db.from("delivery_batches").select("id").in("id", batchIds).eq("status", "open") : { data: [] as { id: string }[] };
+    const held = new Set((batches ?? []).map((b) => b.id as string));
+    const waiting = rows.filter((o) => o.status !== "PACKED" || (o.batch_id && held.has(o.batch_id as string)));
+    if (!waiting.length) return [];
+
+    const packedIds = waiting.filter((o) => o.status === "PACKED").map((o) => o.id as string);
+    const { data: hist } = packedIds.length ? await db.from("order_status_history").select("order_id, created_at").in("order_id", packedIds).eq("to_status", "PACKED") : { data: [] as { order_id: string; created_at: string }[] };
+    const packedAt = new Map<string, number>();
+    for (const h of hist ?? []) packedAt.set(h.order_id as string, Math.max(packedAt.get(h.order_id as string) ?? 0, new Date(h.created_at as string).getTime()));
+
+    const { data: loc } = await db.from("rider_locations").select("lat, lng").eq("rider_id", rider.id).maybeSingle();
+    type Group = { key: string; shopName: string; vertical: string; slot: { startsAt: string; endsAt: string } | null; orders: number; packed: number; by: number; lastPacked: number };
+    const groups = new Map<string, Group>();
+    for (const o of waiting) {
+      const dealer = (Array.isArray(o.dealers) ? o.dealers[0] : o.dealers) as { shop_name: string; lat: number | null; lng: number | null } | null;
+      // Same reach as offers: no location yet shows everything, otherwise only nearby shops.
+      if (loc && dealer?.lat != null && haversineKm(loc, { lat: dealer.lat, lng: dealer.lng! }) > RIDER_OFFER_RADIUS_KM) continue;
+      const slot = (Array.isArray(o.delivery_slots) ? o.delivery_slots[0] : o.delivery_slots) as { starts_at: string; ends_at: string } | null;
+      const inSlot = slot && !o.is_quick ? slot : null;
+      const key = `${o.dealer_id}|${inSlot?.starts_at ?? "now"}`;
+      const g = groups.get(key) ?? { key, shopName: dealer?.shop_name ?? "", vertical: o.vertical_type as string, slot: inSlot ? { startsAt: inSlot.starts_at, endsAt: inSlot.ends_at } : null, orders: 0, packed: 0, by: 0, lastPacked: 0 };
+      g.orders += 1;
+      if (o.status === "PACKED") {
+        g.packed += 1;
+        g.lastPacked = Math.max(g.lastPacked, packedAt.get(o.id as string) ?? 0);
+      } else if (o.ready_by) {
+        g.by = Math.max(g.by, new Date(o.ready_by as string).getTime());
+      }
+      groups.set(key, g);
+    }
+    return [...groups.values()]
+      .map(({ by, lastPacked, ...g }) => ({
+        ...g,
+        // Still packing: the time the shop must have it ready by. All packed: the short wait for one more order.
+        expectedAt: g.packed < g.orders ? (by ? new Date(by).toISOString() : null) : lastPacked ? new Date(lastPacked + TRIP_BUFFER_MIN * 60_000).toISOString() : null,
+      }))
+      .sort((a, b) => (a.expectedAt ?? "9").localeCompare(b.expectedAt ?? "9"));
   }
 
   /** Show a skipped order again (the rider changed their mind). */

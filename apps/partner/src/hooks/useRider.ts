@@ -89,6 +89,29 @@ export function useOffers(online: boolean | undefined) {
   });
 }
 
+/** Orders a nearby shop is still packing (or keeps back for one trip), counted per shop and slot. */
+export type ComingGroup = {
+  key: string;
+  shopName: string;
+  vertical: "meat" | "grocery";
+  slot: { startsAt: string; endsAt: string } | null;
+  orders: number;
+  packed: number;
+  /** Still packing: ready by this time at the latest. All packed: when it goes to riders. */
+  expectedAt: string | null;
+};
+
+/** Older servers have no such list: show nothing then. */
+export function useComing(online: boolean | undefined) {
+  return useQuery<ComingGroup[]>({
+    queryKey: ["rider", "coming"],
+    enabled: !!online,
+    refetchInterval: 30_000,
+    retry: false,
+    queryFn: () => api<ComingGroup[]>("/rider/coming").catch(() => []),
+  });
+}
+
 /** One job to take: a single order, or a slot trip (one shop's orders for one slot, taken together). */
 export type OfferJob = { key: string; first: RiderOrder; orders: RiderOrder[] };
 
@@ -256,6 +279,7 @@ export function useCashSubmit() {
 function invalidate(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: ["rider", "tasks"] });
   qc.invalidateQueries({ queryKey: ["rider", "offers"] });
+  qc.invalidateQueries({ queryKey: ["rider", "coming"] });
   qc.invalidateQueries({ queryKey: ["rider", "summary"] });
   qc.invalidateQueries({ queryKey: ["rider", "history"] });
   qc.invalidateQueries({ queryKey: ["rider", "me"] });
