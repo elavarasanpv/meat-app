@@ -11,7 +11,7 @@ import { PushBridge } from "@/components/PushBridge";
 import { ExpandSheet } from "@/components/ExpandSheet";
 import { BrandSplash } from "@/components/BrandSplash";
 import { useSplashDone } from "@/store/splash";
-import { bindOnlineManager } from "@/lib/network";
+import { bindFocusManager, bindOnlineManager } from "@/lib/network";
 import { useFonts } from "expo-font";
 import { Outfit_700Bold, Outfit_800ExtraBold } from "@expo-google-fonts/outfit";
 import {
@@ -34,11 +34,12 @@ export const unstable_settings = { initialRouteName: "(tabs)" };
 // so the catalog and recent orders still show with no signal.
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { retry: 2, staleTime: 60_000, gcTime: 24 * 60 * 60_000, refetchOnReconnect: true, networkMode: "offlineFirst" },
+    queries: { retry: 2, staleTime: 60_000, gcTime: 24 * 60 * 60_000, refetchOnReconnect: true, refetchOnWindowFocus: false, networkMode: "offlineFirst" },
     mutations: { networkMode: "online" },
   },
 });
 bindOnlineManager(queryClient);
+bindFocusManager(queryClient);
 const persister = createAsyncStoragePersister({ storage: AsyncStorage, key: "thanjozmart.query-cache" });
 
 export default function RootLayout() {
@@ -71,7 +72,10 @@ export default function RootLayout() {
   if (!ready) return null;
 
   return (
-    <PersistQueryClientProvider client={queryClient} persistOptions={{ persister, maxAge: 24 * 60 * 60_000 }}>
+    <PersistQueryClientProvider client={queryClient} persistOptions={{ persister, maxAge: 24 * 60 * 60_000 }}
+      // Opened from closed: the saved copy shows at once, and everything is fetched fresh behind it.
+      onSuccess={() => queryClient.invalidateQueries()}
+    >
       <StatusBar style={scheme === "dark" ? "light" : "dark"} />
       <OfflineBanner />
       {session ? <PushBridge /> : null}

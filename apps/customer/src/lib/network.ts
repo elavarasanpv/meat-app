@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { AppState } from "react-native";
 import NetInfo from "@react-native-community/netinfo";
-import { onlineManager, type QueryClient } from "@tanstack/react-query";
+import { focusManager, onlineManager, type QueryClient } from "@tanstack/react-query";
 import { ApiError } from "./api";
 
 /**
@@ -32,6 +33,32 @@ export function bindOnlineManager(queryClient: QueryClient) {
       wasOnline = online;
     }),
   );
+}
+
+/** Away at least this long, the app coming back counts as opening it again. */
+const LONG_AWAY_MS = 30 * 60_000;
+
+/**
+ * Tell TanStack Query when the app is off screen, so the timed refetches
+ * (shop open, slots, order status) stop there instead of running all day.
+ * Coming back does not refetch by itself (refetchOnWindowFocus is off): prices
+ * and products change at night, not mid-visit. Only after a long time away is
+ * everything fetched again, as on a fresh open.
+ */
+export function bindFocusManager(queryClient: QueryClient) {
+  let leftAt = 0;
+  focusManager.setEventListener((setFocused) => {
+    const sub = AppState.addEventListener("change", (state) => {
+      const active = state === "active";
+      if (!active && !leftAt) leftAt = Date.now();
+      if (active) {
+        if (leftAt && Date.now() - leftAt > LONG_AWAY_MS) queryClient.invalidateQueries();
+        leftAt = 0;
+      }
+      setFocused(active);
+    });
+    return () => sub.remove();
+  });
 }
 
 /** true while the device has no usable internet. */
