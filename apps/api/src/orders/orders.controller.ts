@@ -6,6 +6,7 @@ import { OrdersService } from "./orders.service";
 import { SuggestionsService } from "./suggestions.service";
 import { OffersService } from "../offers/offers.service";
 import { AssignmentService, istDay } from "../dealer/assignment.service";
+import { PriceWatchService } from "../dealer/price-watch.service";
 import { GroceryOffersService } from "../grocery-offers/grocery-offers.service";
 import { SupabaseService } from "../supabase.service";
 import { requireUser } from "../auth";
@@ -59,6 +60,7 @@ export class OrdersController {
     private readonly offers: OffersService,
     private readonly groceryOffers: GroceryOffersService,
     private readonly slotsSvc: SlotsService,
+    private readonly priceWatch: PriceWatchService,
   ) {}
 
   /** The slot must be one the admin offers now, with room left. A repeat of a checkout that already went through is let by. */
@@ -138,6 +140,8 @@ export class OrdersController {
     if (!result.replayed) await this.offers.applyToOrder(user.id, result.orderId, input.couponCode).catch((e) => console.error("[offers] apply", e));
     const { data: placed } = await this.supabase.admin.from("orders").select("est_amount, discount_amount").eq("id", result.orderId).single();
     if (placed) Object.assign(result, { estAmount: Number(placed.est_amount), discount: Number(placed.discount_amount ?? 0) });
+    // Ordered today for a later day: watched for price changes until it goes to the shop.
+    if (!quick && !result.replayed) await this.priceWatch.markIfAdvance(result.orderId, input.slot.startsAt).catch((e) => console.error("[price] mark", e));
     // A slot order waits for its slot (meat is cut fresh); a quick or due one goes to the nearest open shop now. A failure here never blocks checkout.
     if (!result.replayed) await this.assignment.place(result.orderId).catch((e) => console.error("[assign] offer", e));
     return result;
@@ -290,6 +294,14 @@ export class OrdersController {
     const user = await requireUser(this.supabase, auth);
     const input = parse(cancelOrderSchema, body);
     return this.orders.cancelByCustomer(user.id, id, input);
+  }
+
+  /** POST /orders/:id/price — the customer's answer to a price rise: keep the order at the new price, or cancel free. */
+  @Post(":id/price")
+  async priceAnswer(@Headers("authorization") auth: string | undefined, @Param("id", new ParseUUIDPipe()) id: string, @Body() body: unknown) {
+    const user = await requireUser(this.supabase, auth);
+    const { answer } = parse(z.object({ answer: z.enum(["keep", "cancel"]) }), body);
+    return answer === "keep" ? this.priceWatch.keep(user.id, id) : this.priceWatch.decline(user.id, id);
   }
 
   /**

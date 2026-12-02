@@ -351,6 +351,8 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
         .from("orders")
         .select("id, dealer_id, vertical_type, is_quick, created_at, delivery_slots(starts_at, ends_at)")
         .eq("status", "PLACED")
+        // Waiting for the customer to accept a new price: not sent to a shop until they do.
+        .or("price_state.is.null,price_state.neq.asked")
         .in("vertical_type", ["meat", "grocery"])
         .gte("created_at", new Date(t - WAITING_FOR_H * 3600_000).toISOString())
         .order("created_at")
@@ -374,6 +376,7 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
         .select("id, display_id, delivery_slots(starts_at, ends_at), dealers(profile_id)")
         .eq("status", "ACCEPTED")
         .lte("prep_remind_at", now)
+        .or("price_state.is.null,price_state.neq.asked")
         .limit(20);
       for (const o of due ?? []) {
         const { data: mine } = await db.from("orders").update({ prep_remind_at: null }).eq("id", o.id).not("prep_remind_at", "is", null).select("id");

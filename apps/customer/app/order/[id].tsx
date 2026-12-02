@@ -19,6 +19,7 @@ import { DeliveredCard } from "@/components/DeliveredCard";
 import { DeliveredHero } from "@/components/DeliveredHero";
 import { TrackingMap } from "@/components/TrackingMap";
 import { useRiderLocation } from "@/hooks/useTracking";
+import { PriceChangeCard } from "@/components/PriceChangeCard";
 import { useCancelOrder, useOrder, useOrderOtp, useOrderRoute, useRiderContact, useRiderQueue } from "@/hooks/useOrders";
 import { usePullRefresh } from "@/hooks/usePullRefresh";
 import { dateTime, dayLabel, slotWindow } from "@/lib/format";
@@ -263,6 +264,11 @@ export default function OrderDetailScreen() {
                 return <OrderJourney status={o.status} waitingShop={!held && o.status === "PLACED" && !o.dealer_id} forLater={held} />;
               })()
             )
+          ) : null}
+
+          {/* Ordered for a later day: price may change; when it went up, keep or cancel free */}
+          {o && o.vertical_type !== "grocery" && !isCancelled && (o.price_state || o.price_change) ? (
+            <PriceChangeCard orderId={o.id} state={o.price_state ?? null} change={o.price_change ?? null} />
           ) : null}
 
           {/* A rider has taken the order and is on the way to collect it */}

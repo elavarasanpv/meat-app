@@ -1,5 +1,6 @@
 import { RiderRingService } from "./rider-ring.service";
 import { BatchService } from "./batch.service";
+import { PriceWatchService } from "./price-watch.service";
 import { Module } from "@nestjs/common";
 import { DealerController } from "./dealer.controller";
 import { DealerService } from "./dealer.service";
@@ -12,7 +13,7 @@ import { OffersModule } from "../offers/offers.module";
 @Module({
   imports: [OffersModule],
   controllers: [DealerController],
-  providers: [DealerService, AssignmentService, RiderRingService, BatchService, OrdersService, SupabaseService, PushService],
-  exports: [AssignmentService, RiderRingService, BatchService, PushService],
+  providers: [DealerService, AssignmentService, RiderRingService, BatchService, PriceWatchService, OrdersService, SupabaseService, PushService],
+  exports: [AssignmentService, RiderRingService, BatchService, PriceWatchService, PushService],
 })
 export class DealerModule {}

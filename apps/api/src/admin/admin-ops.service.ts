@@ -9,6 +9,7 @@ import { BatchService, slotLabel } from "../dealer/batch.service";
 import { AdminService } from "./admin.service";
 import { PushService } from "../push/push.service";
 import type { AdminUser } from "./admin.guard";
+import type { PriceChange } from "../dealer/price-watch.service";
 import { RIDER_MAX_ACTIVE_ORDERS, haversineKm, isHeldSlotOrder, slotSendAt } from "@thanjozmart/shared";
 
 /** A slot order (meat or grocery) kept back until just before its slot: when it goes to the shop (null when not held). */
@@ -324,7 +325,7 @@ export class AdminOpsService {
     let query = this.db
       .from("orders")
       .select(
-        "id, display_id, status, vertical_type, is_quick, payment_mode, est_amount, final_amount, created_at, ready_by, dealer_id, profiles!orders_customer_id_fkey(full_name, phone), dealers(shop_name), delivery_partners(profiles(full_name)), addresses(pincode), delivery_slots(starts_at)",
+        "id, display_id, status, vertical_type, is_quick, payment_mode, est_amount, final_amount, created_at, ready_by, dealer_id, price_state, price_change, profiles!orders_customer_id_fkey(full_name, phone), dealers(shop_name), delivery_partners(profiles(full_name)), addresses(pincode), delivery_slots(starts_at)",
       )
       .order("created_at", { ascending: false })
       .limit(100);
@@ -348,6 +349,8 @@ export class AdminOpsService {
         noShop: !o.dealer_id && ["PLACED", "DEALER_ASSIGNED"].includes(o.status),
         sendAt: heldUntil(o),
         quick: !!o.is_quick,
+        // Held for a price rise: how much more the customer is being asked to pay.
+        priceAsk: o.price_state === "asked" && o.price_change ? Math.round(Number((o.price_change as { toTotal: number }).toTotal) - Number((o.price_change as { fromTotal: number }).fromTotal)) : null,
         customer: c?.full_name ?? null,
         customerPhone: c?.phone ?? null,
         pincode: (o.addresses as unknown as { pincode: string } | null)?.pincode ?? null,
@@ -362,7 +365,7 @@ export class AdminOpsService {
     const { data: o, error } = await db
       .from("orders")
       .select(
-        "id, display_id, status, vertical_type, is_quick, quick_fee, batch_id, payment_mode, payment_status, est_amount, final_amount, delivery_fee, app_charge, app_charge_basis, discount_amount, discount_shop_share, customer_coupon_id, cancel_reason, created_at, ready_by, dealer_id, rider_id, delivery_slots(starts_at), profiles!orders_customer_id_fkey(full_name, phone), addresses(address_text, landmark, pincode, lat, lng, receiver_name, receiver_phone), dealers(id, shop_name, profiles(full_name, phone)), delivery_partners(id, vehicle, profiles(full_name, phone)), order_items(id, requested_kg, actual_kg, cut, size, unavailable, unit_price_per_kg, shop_unit_price, is_free, was_price, products(name, unit), master_products(name, unit))",
+        "id, display_id, status, vertical_type, is_quick, quick_fee, batch_id, payment_mode, payment_status, est_amount, final_amount, delivery_fee, app_charge, app_charge_basis, discount_amount, discount_shop_share, customer_coupon_id, cancel_reason, created_at, ready_by, dealer_id, rider_id, price_state, price_change, delivery_slots(starts_at), profiles!orders_customer_id_fkey(full_name, phone), addresses(address_text, landmark, pincode, lat, lng, receiver_name, receiver_phone), dealers(id, shop_name, profiles(full_name, phone)), delivery_partners(id, vehicle, profiles(full_name, phone)), order_items(id, requested_kg, actual_kg, cut, size, unavailable, unit_price_per_kg, shop_unit_price, is_free, was_price, products(name, unit), master_products(name, unit))",
       )
       .eq("id", id)
       .maybeSingle();
@@ -419,6 +422,7 @@ export class AdminOpsService {
       readyBy: o.ready_by,
       sendAt: heldUntil(o),
       quick: !!o.is_quick,
+      price: { state: (o.price_state as "advance" | "asked" | null) ?? null, change: (o.price_change as PriceChange | null) ?? null },
       trip: await this.tripOf(o.batch_id as string | null),
       customer: { name: cust?.full_name ?? null, phone: cust?.phone ?? null },
       address: o.addresses,

@@ -5,6 +5,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
 import { ConfirmSheet } from "@/components/ConfirmSheet";
+import { PriceNoteSheet } from "@/components/PriceNoteSheet";
 import { Icon } from "@/components/Icon";
 import { ErrorState, Skeleton } from "@/components/States";
 import { useAddresses, useDeleteAddress, usePlaceGroceryOrder, usePlaceOrder, useQuick, useChosenSlot, useSelectedAddress, type Slot } from "@/hooks/useOrders";
@@ -46,6 +47,7 @@ export default function CheckoutScreen() {
   const [error, setError] = useState<string | null>(null);
 
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [priceNote, setPriceNote] = useState(false);
   const confirmDelete = (id: string) => setDeleteId(id);
   async function doDelete() {
     if (!deleteId) return;
@@ -63,6 +65,8 @@ export default function CheckoutScreen() {
   const { toPay } = bill;
   const coupon = useCart((s) => s.coupon);
 
+  // A meat order for tomorrow is placed at today's price: say so before it goes in.
+  const meatForLater = vertical !== "grocery" && !quick && !!slot && slot.day !== "today";
   const canPlace = items.length > 0 && !!addressId && (!!slot || !!quick) && !bill.belowMin && !place.isPending && !placeGrocery.isPending;
 
   async function placeOrder() {
@@ -279,7 +283,7 @@ export default function CheckoutScreen() {
         {/* Next to the button, so a refused order is seen without scrolling. */}
         <ShopClosedNote vertical={vertical === "grocery" ? "grocery" : "meat"} productIds={vertical === "meat" ? items.map((i) => i.productId) : undefined} style={{ marginBottom: 10 }} />
         {error ? <AppText variant="caption" color={c.danger} style={{ marginBottom: 10 }}>{error}</AppText> : null}
-        <Button label={`${t("placeOrder")} · ₹ ${toPay}`} onPress={placeOrder} disabled={!canPlace} loading={place.isPending || placeGrocery.isPending} />
+        <Button label={`${t("placeOrder")} · ₹ ${toPay}`} onPress={meatForLater ? () => setPriceNote(true) : placeOrder} disabled={!canPlace} loading={place.isPending || placeGrocery.isPending} />
       </View>
 
       <ConfirmSheet
@@ -291,6 +295,7 @@ export default function CheckoutScreen() {
         onConfirm={doDelete}
         onClose={() => setDeleteId(null)}
       />
+      <PriceNoteSheet visible={priceNote} amount={toPay} onConfirm={() => { setPriceNote(false); void placeOrder(); }} onClose={() => setPriceNote(false)} />
     </SafeAreaView>
   );
 }

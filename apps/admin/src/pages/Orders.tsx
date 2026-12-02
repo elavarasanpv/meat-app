@@ -22,12 +22,15 @@ type Row = {
   /** A meat slot order kept back: when it goes to the shop. */
   sendAt?: string | null;
   quick?: boolean;
+  /** Held for a meat price rise: the extra the customer is asked to pay. */
+  priceAsk?: number | null;
   customer: string | null;
   customerPhone: string | null;
   pincode: string | null;
   shop: string | null;
   rider: string | null;
 };
+type PriceChange = { kind: "up" | "down" | "kept" | "kept_old"; lines: { id: string; name: string; unit: string; qty: number; from: number; to: number }[]; fromTotal: number; toTotal: number; deadline?: string };
 type Trip = { status: string; slot: string; callAt: string; rungAt: string | null; rings: number; rider: string | null; packed: number; waiting: number; orders: { id: string; displayId: string; status: string }[] };
 type Detail = {
   id: string;
@@ -37,6 +40,7 @@ type Detail = {
   paymentStatus: string;
   amount: number;
   quick?: boolean;
+  price?: { state: "advance" | "asked" | null; change: PriceChange | null };
   trip?: Trip | null;
   bill: { items: number; delivery: number | null; quickFee?: number; total: number; shopItems: number | null; appCharge: number | null; appChargeBasis: string | null; shopGets: number | null; priceGap?: number | null; appEarns?: number | null; discount?: number; shopCoupon?: number };
   cancelReason: string | null;
@@ -116,6 +120,7 @@ export function Orders() {
                 {o.displayId}
                 {o.noShop && <span className="ml-1.5 chip bg-primary text-white">No shop</span>}
                 {o.quick && <span className="ml-1.5 chip bg-warn-bg text-warn">Quick</span>}
+                {o.priceAsk != null && <span className="ml-1.5 chip bg-warn-bg text-warn">Price +{inr(o.priceAsk)} · waiting for customer</span>}
               </span>
               <span className="truncate text-muted md:text-ink">
                 {o.customer ?? "Customer"} <span className="text-muted">· {o.pincode}</span>
@@ -233,6 +238,7 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             </div>
           </div>
 
+          {o.price?.change && <PriceBox orderId={o.id} state={o.price.state} change={o.price.change} />}
           {o.trip && <TripBox trip={o.trip} orderId={o.id} />}
           {o.can.assignRider && <AssignRider orderId={o.id} trip={o.trip ?? null} onDone={done} />}
 
@@ -406,6 +412,45 @@ function BillRow({ label, value, strong }: { label: string; value: string; stron
 type RiderOption = { id: string; name: string; phone: string | null; vehicle: string | null; zone: string | null; inArea: boolean; online: boolean; load: number; full: boolean; km: number | null; seenAt: string | null; skipped: boolean };
 
 /** The slot trip this order rides in: the slot, its orders, and where it stands with riders. */
+/** A meat order for a later day whose price changed: what changed, and (while the customer decides) Keep old price. */
+function PriceBox({ orderId, state, change }: { orderId: string; state: "advance" | "asked" | null; change: PriceChange }) {
+  const qc = useQueryClient();
+  const keepOld = useMutation({ mutationFn: () => api(`/admin/orders/${orderId}/keep-old-price`, { method: "POST" }), onSuccess: () => void qc.invalidateQueries({ queryKey: ["admin"] }) });
+  const waiting = state === "asked" && change.kind === "up";
+  const head =
+    waiting ? `Price went up: waiting for the customer${change.deadline ? ` until ${clock(change.deadline)}` : ""}`
+    : change.kind === "down" ? "Price went down: the lower price applied"
+    : change.kind === "kept" ? "Price went up: the customer kept the order"
+    : change.kind === "kept_old" ? "Price went up: kept at the old price"
+    : "Price changed";
+  return (
+    <div className={`mt-3 rounded-xl border p-3 ${waiting ? "border-warn/40 bg-warn-bg/40" : "border-line bg-surface"}`}>
+      <div className="text-[12.5px] font-extrabold">{head}</div>
+      <div className="mt-1.5 space-y-0.5 text-[12px]">
+        {change.lines.map((l) => (
+          <div key={l.id} className="flex justify-between gap-3">
+            <span>{l.name} · {l.qty} {l.unit === "piece" ? "pc" : "kg"}</span>
+            <span className="tabular-nums"><span className="text-muted line-through">{inr(l.from)}</span> {inr(l.to)}</span>
+          </div>
+        ))}
+        <div className="flex justify-between gap-3 border-t border-line pt-1 font-bold">
+          <span>Total</span>
+          <span className="tabular-nums"><span className="text-muted line-through">{inr(change.fromTotal)}</span> {inr(change.toTotal)}</span>
+        </div>
+      </div>
+      {waiting && (
+        <div className="mt-2 flex items-center justify-between gap-3">
+          <span className="text-[11.5px] text-muted">Not sent to the shop until the customer answers. No answer: cancelled.</span>
+          <Btn busy={keepOld.isPending} onClick={async () => (await ask({ title: `Keep this order at ${inr(change.fromTotal)}?`, body: "The customer pays the old price and gets a message. The order then goes to the shop as usual.", yes: "Keep old price" })) && keepOld.mutate()}>
+            Keep old price
+          </Btn>
+        </div>
+      )}
+      <ErrorBox error={keepOld.error} />
+    </div>
+  );
+}
+
 function TripBox({ trip, orderId }: { trip: Trip; orderId: string }) {
   const n = trip.orders.length;
   const line =

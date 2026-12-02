@@ -20,6 +20,7 @@ import { radius, useTheme } from "@/theme";
 import { Photo } from "@/components/Photo";
 import { ShopClosedNote } from "@/components/ShopClosedNote";
 import { SlotCard } from "@/components/SlotCard";
+import { PriceNoteSheet } from "@/components/PriceNoteSheet";
 
 /**
  * Full-screen meat cart (no tab bar), laid out like the grocery one: back
@@ -46,6 +47,9 @@ export default function MeatCartScreen() {
   const place = usePlaceOrder();
   const [error, setError] = useState<string | null>(null);
   const justPlaced = useRef(false);
+  // An order for tomorrow is placed at today's price: say so before it goes in.
+  const forLater = !!slot && slot.day !== "today";
+  const [priceNote, setPriceNote] = useState(false);
 
   const single = useSelectedAddress();
 
@@ -166,12 +170,13 @@ export default function MeatCartScreen() {
           <ShopClosedNote productIds={items.map((i) => i.productId)} />
           {error ? <AppText variant="caption" color={c.danger} style={{ textAlign: "center", fontSize: 11.5 }}>{error}</AppText> : null}
           {single ? (
-            <Button label={`${t("placeOrder")} · ₹ ${bill.toPay}`} onPress={slot || !quick ? placeNow : () => router.push("/checkout")} loading={place.isPending} disabled={bill.belowMin || (!slot && !quick)} />
+            <Button label={`${t("placeOrder")} · ₹ ${bill.toPay}`} onPress={slot || !quick ? (forLater ? () => setPriceNote(true) : placeNow) : () => router.push("/checkout")} loading={place.isPending} disabled={bill.belowMin || (!slot && !quick)} />
           ) : (
             <Button label={t("selectAddress")} onPress={() => router.push("/checkout")} disabled={bill.belowMin} />
           )}
         </View>
       </GlassDock>
+      <PriceNoteSheet visible={priceNote} amount={bill.toPay} onConfirm={() => { setPriceNote(false); void placeNow(); }} onClose={() => setPriceNote(false)} />
     </SafeAreaView>
   );
 }

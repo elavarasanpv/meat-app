@@ -13,6 +13,7 @@ import { SupabaseService } from "../supabase.service";
 import { AdminService } from "./admin.service";
 import { requireAdmin } from "./admin.guard";
 import { ImagesService } from "../images/images.service";
+import { PriceWatchService } from "../dealer/price-watch.service";
 
 @Controller("admin")
 export class AdminController {
@@ -27,6 +28,7 @@ export class AdminController {
     private readonly delivery: DeliverySettingsService,
     private readonly pnlSvc: PnlService,
     private readonly slots: SlotsService,
+    private readonly priceWatch: PriceWatchService,
   ) {}
 
   private guard(auth: string | undefined) {
@@ -77,6 +79,15 @@ export class AdminController {
   async reassign(@Headers("authorization") auth: string | undefined, @Param("id") id: string, @Body() body: unknown) {
     const a = await this.guard(auth);
     return this.ops.reassignShop(a, id, parse(adminReassignShopSchema, body ?? {}).dealerId);
+  }
+
+  /** A meat order held for a price rise: keep it at the price it was ordered at (goodwill), and tell the customer. */
+  @Post("orders/:id/keep-old-price")
+  async keepOldPrice(@Headers("authorization") auth: string | undefined, @Param("id", new ParseUUIDPipe()) id: string) {
+    const a = await this.guard(auth);
+    const r = await this.priceWatch.keepOldPrice(id);
+    await this.admin.log(a.id, "order.keep_old_price", id, {});
+    return r;
   }
 
   @Get("orders/:id/riders")

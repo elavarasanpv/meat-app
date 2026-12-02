@@ -54,7 +54,19 @@ function normaliseItems<T extends { order_items: ({ products?: unknown; master_p
   };
 }
 
+/** A meat order's price change, as the server saved it (see price-watch.service). */
+export type PriceChange = {
+  kind: "up" | "down" | "kept" | "kept_old";
+  lines: { id: string; name: string; nameTa: string | null; unit: string; qty: number; from: number; to: number }[];
+  fromTotal: number;
+  toTotal: number;
+  deadline?: string;
+};
+
 export type OrderDetail = Omit<OrderSummary, "order_items"> & {
+  /** "advance": ordered for a later day, the price may still change; "asked": waiting for the customer to keep or cancel. */
+  price_state?: "advance" | "asked" | null;
+  price_change?: PriceChange | null;
   is_quick?: boolean | null;
   rider_id: string | null;
   /** Delivery charge saved when the order was placed (null on very old orders). */
@@ -337,6 +349,15 @@ export function useAddOrderItems(orderId: string) {
   });
 }
 
+/** The customer's answer to a price rise on a meat order: keep it at the new price, or cancel free. */
+export function usePriceAnswer(orderId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (answer: "keep" | "cancel") => api(`/orders/${orderId}/price`, { method: "POST", body: { answer } }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["orders"] }),
+  });
+}
+
 export function useCancelOrder() {
   const qc = useQueryClient();
   return useMutation({
@@ -389,7 +410,7 @@ export function useOrder(id: string | undefined) {
     queryFn: async () => {
       // PostgREST rejects whitespace in select and duplicate embeds, so build it compact.
       const select = [
-        "id,display_id,status,vertical_type,is_quick,dealer_id,est_amount,final_amount,delivery_fee,discount_amount,payment_mode,created_at,rider_id,arrived_at,cancel_reason,pickup_lat,pickup_lng",
+        "id,display_id,status,vertical_type,is_quick,dealer_id,est_amount,final_amount,delivery_fee,discount_amount,payment_mode,created_at,rider_id,arrived_at,cancel_reason,pickup_lat,pickup_lng,price_state,price_change",
         "delivery_slots(starts_at,ends_at)",
         "addresses(label,address_text,landmark,lat,lng)",
         "order_items(id,requested_kg,actual_kg,unit_price_per_kg,size,notes,is_free,products(name,name_ta,unit),master_products(name,name_ta,unit,pack_size))",
