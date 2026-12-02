@@ -29,10 +29,12 @@ const SLOT_RING_MIN = 120;
 const IST_MS = 5.5 * 3600_000;
 type Slot = { starts_at: string; ends_at: string };
 type Addr = { pincode: string; lat: number | null; lng: number | null };
-type Shop = { id: string; profile_id: string; lat: number | null; lng: number | null; is_open: boolean; closed_until: string | null };
+type Shop = { id: string; profile_id: string; lat: number | null; lng: number | null; is_open: boolean; closed_until: string | null; work_days?: number[] | null };
 const one = <T>(x: T | T[] | null | undefined): T | null => (Array.isArray(x) ? x[0] ?? null : x ?? null);
 /** The India date (YYYY-MM-DD) of a moment: the day a shop marks closed. */
 export const istDay = (ms: number = Date.now()) => new Date(ms + IST_MS).toISOString().slice(0, 10);
+/** Does a shop with these working week days (none set = every day) take orders on this India date? */
+const worksOn = (workDays: number[] | null | undefined, day: string) => !workDays || workDays.includes(new Date(`${day}T00:00:00Z`).getUTCDay());
 
 /**
  * A slot order waits until 15 minutes before its slot starts and only then
@@ -123,20 +125,20 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Active meat shops that serve the address, are not closed on `day` and
-   * stock every item, nearest first. `keep`: the shop the order was kept for
+   * Active meat shops that serve the address, work on `day`, are not closed on
+   * it and stock every item, nearest first. `keep`: the shop the order was kept for
    * and that said it will still do it, closed day or not.
    */
   private async shopsFor(addr: Addr, needed: string[], opts: { openNow: boolean; day: string; skip?: Set<string>; keep?: string | null }): Promise<Shop[]> {
     const db = this.supabase.admin;
     const now = new Date().toISOString();
-    const { data: rows } = await db
-      .from("dealers")
-      .select("id, profile_id, lat, lng, is_open, closed_until, dealer_pincodes(pincode)")
-      .eq("is_active", true)
-      .eq("store_type", "meat");
+    const cols = "id, profile_id, lat, lng, is_open, closed_until, dealer_pincodes(pincode)";
+    let { data: rows } = await db.from("dealers").select(`${cols}, work_days`).eq("is_active", true).eq("store_type", "meat");
+    // No column yet (migration 0068 not run): every shop works every day.
+    if (!rows) rows = (await db.from("dealers").select(cols).eq("is_active", true).eq("store_type", "meat")).data as typeof rows;
     let shops = ((rows ?? []) as unknown as (Shop & { dealer_pincodes: { pincode: string }[] })[])
       .filter((d) => shopServes({ lat: d.lat, lng: d.lng, pincodes: d.dealer_pincodes.map((x) => x.pincode) }, addr, SHOP_REGION_KM))
+      .filter((d) => d.id === opts.keep || worksOn(d.work_days, opts.day))
       .filter((d) => !opts.openNow || (d.is_open && (!d.closed_until || d.closed_until <= now)))
       .filter((d) => !opts.skip?.has(d.id));
 
@@ -168,16 +170,23 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * India dates in the next two weeks on which no shop of the kind serving the
-   * address takes orders. Empty when no shop serves it at all.
+   * address takes orders. Empty when no shop serves it at all. With a meat
+   * basket (`productIds`): the days on which no single shop can do all of it.
    */
-  async closedDays(addressId: string, vertical: "meat" | "grocery" = "meat"): Promise<Set<string>> {
+  async closedDays(addressId: string, vertical: "meat" | "grocery" = "meat", productIds?: string[]): Promise<Set<string>> {
     const db = this.supabase.admin;
     const { data: a } = await db.from("addresses").select("pincode, lat, lng").eq("id", addressId).maybeSingle();
     if (!a) return new Set();
+    const closed = (rows: unknown) => new Set(((rows ?? []) as { day: string; open: boolean }[]).filter((r) => !r.open).map((r) => r.day));
+    if (vertical === "meat" && productIds?.length) {
+      const cart = await db.rpc("meat_cart_days", { p_pincode: a.pincode, p_lat: a.lat, p_lng: a.lng, p_products: [...new Set(productIds)] });
+      // No function yet (migration 0068 not run): the plain shop days below.
+      if (!cart.error) return closed(cart.data);
+    }
     const { data, error } = await db.rpc(vertical === "grocery" ? "grocery_open_days" : "meat_open_days", { p_pincode: a.pincode, p_lat: a.lat, p_lng: a.lng });
     // No function yet (migration not run): nothing is closed.
     if (error) return new Set();
-    return new Set(((data ?? []) as { day: string; open: boolean }[]).filter((r) => !r.open).map((r) => r.day));
+    return closed(data);
   }
 
   /** The slot's two buffers, set by the admin. Both count back from the slot END. */

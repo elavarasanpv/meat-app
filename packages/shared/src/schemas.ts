@@ -253,6 +253,10 @@ export const adminShopSchema = z.object({
   pincodes: z.array(z.string().regex(/^[1-9]\d{5}$/)).min(1, "Pick at least one pincode"),
   openWindows: z.array(z.tuple([hhmm, hhmm])).min(1).max(4),
   weeklyOff: z.number().int().min(0).max(6).nullable(),
+  /** Meat shop: the week days it takes orders for (0 = Sunday … 6 = Saturday). Null = every day. Omitted = unchanged. */
+  workDays: z.array(z.number().int().min(0).max(6)).min(1).max(7).nullable().optional(),
+  /** Meat shop: show its part-week products in the customer app's Specials banner. Omitted = unchanged. */
+  showSpecials: z.boolean().optional(),
   products: z.array(z.object({ productId: z.string().uuid(), pricePerKg: z.number().positive().max(100000) })),
   isActive: z.boolean().optional(),
   /** Which vertical the shop sells (G1). Omitted = unchanged (meat for new shops). */

@@ -7,7 +7,7 @@ import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
 import { Icon } from "@/components/Icon";
 import { ErrorState, Skeleton } from "@/components/States";
-import { useProductStats, useProducts } from "@/hooks/useCatalog";
+import { useForTomorrow, useProductStats, useProducts } from "@/hooks/useCatalog";
 import { RatingBadge } from "@/components/Stars";
 import { productImage } from "@/lib/images";
 import * as Haptics from "expo-haptics";
@@ -28,7 +28,8 @@ export default function ProductDetailScreen() {
   const localName = useLocalName();
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const products = useProducts();
+  const products = useProducts(null, "orderable");
+  const forTomorrow = useForTomorrow()(id ?? "");
   const product = (products.data ?? []).find((p) => p.id === id);
   const stats = useProductStats();
   const stat = id ? stats.data?.[id] : undefined;
@@ -156,6 +157,13 @@ export default function ProductDetailScreen() {
               ) : null}
             </View>
           </View>
+
+          {forTomorrow ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, alignSelf: "flex-start", paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill, backgroundColor: c.tintSoft, borderWidth: 1, borderColor: c.tint }}>
+              <Icon name="clock" color={c.price} size={15} />
+              <AppText variant="label" color={c.price} style={{ fontSize: 13 }}>{t("forTomorrow")}</AppText>
+            </View>
+          ) : null}
 
           {/* Weight / quantity */}
           <View style={{ gap: 8 }}>

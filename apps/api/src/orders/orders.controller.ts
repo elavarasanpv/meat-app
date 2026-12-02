@@ -91,11 +91,16 @@ export class OrdersController {
    * closed (today: closed right now). The app hides those days; this also
    * stops an older app that still shows them.
    */
-  private async shopOpenCheck(customerId: string, vertical: "meat" | "grocery", input: { addressId: string; slot?: { startsAt: string }; quick?: boolean; requestId?: string | null }) {
+  private async shopOpenCheck(customerId: string, vertical: "meat" | "grocery", input: { addressId: string; slot?: { startsAt: string }; quick?: boolean; requestId?: string | null }, productIds?: string[]) {
     if (input.requestId && (await this.orders.findByRequest(customerId, input.requestId)).order) return;
     const today = istDay();
     const day = input.quick || !input.slot ? today : istDay(new Date(input.slot.startsAt).getTime());
-    if (!(await this.assignment.closedDays(input.addressId, vertical)).has(day)) return;
+    if (!(await this.assignment.closedDays(input.addressId, vertical)).has(day)) {
+      // A shop is open that day; a meat shop that works only some days may still not sell these items then.
+      const items = vertical === "meat" ? productIds : undefined;
+      if (!items?.length || !(await this.assignment.closedDays(input.addressId, vertical, items)).has(day)) return;
+      throw new ConflictException(day === today ? "Some items in your basket are not sold today. Please pick a delivery time on another day." : "Some items in your basket are not sold on that day. Please pick another delivery time.");
+    }
     throw new ConflictException(day === today ? "The shop is closed today. Please pick a delivery time on another day." : "The shop is closed on that day. Please pick another delivery time.");
   }
 
@@ -131,7 +136,7 @@ export class OrdersController {
   async place(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const user = await requireUser(this.supabase, auth);
     const asked = parse(placeOrderSchema, body);
-    await this.shopOpenCheck(user.id, "meat", asked);
+    await this.shopOpenCheck(user.id, "meat", asked, asked.items.map((i) => i.productId));
     const { input, quick } = await this.timing(user.id, "meat", asked);
     const result = await this.orders.placeOrder(user.id, input);
     if (quick && !result.replayed) await this.orders.applyQuick(result.orderId, quick.fee);

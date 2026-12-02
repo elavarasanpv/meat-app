@@ -14,6 +14,7 @@ import { SubcategoryCard } from "@/components/SubcategoryCard";
 import { CartBar, CART_BAR_SPACE } from "@/components/CartBar";
 import { ForYou } from "@/components/ForYou";
 import { ShopClosedNote } from "@/components/ShopClosedNote";
+import { SpecialsHero, SpecialsStrip } from "@/components/SpecialsBanner";
 import { ClosedSign } from "@/components/ClosedSign";
 const INGREDIENTS = require("@thanjozmart/assets/images/doodle-ingredients.webp");
 const GROCERY_DOODLE = require("@thanjozmart/assets/images/doodle-grocery.webp");
@@ -41,6 +42,8 @@ function greetingKey(): TKey {
 const GAP = 12;
 /** How long the header takes to turn from one section's colour to the other's. */
 const SECTION_FADE_MS = 320;
+/** How far the specials hero slides up under the search block: the page gap plus the block's corner radius. */
+const HERO_TUCK = 34;
 
 /** Header backdrop: the meat wash with the grocery wash fading in over it, so a section switch never snaps. */
 function HeaderWash({ mix }: { mix: Animated.Value }) {
@@ -147,6 +150,11 @@ export default function HomeScreen() {
   const cst = queryState(categories);
   const [openSub, setOpenSub] = useState<Subcategory | null>(null);
   const [scrolled, setScrolled] = useState(false);
+  // The specials hero folds into a strip under the pinned search once it is scrolled past
+  const [pastHero, setPastHero] = useState(false);
+  const [pinnedH, setPinnedH] = useState(0);
+  const bodyY = useRef(0);
+  const heroH = useRef(0);
   const insets = useSafeAreaInsets();
 
   // "All" → a section per category; a category → just that one. A section shows
@@ -177,6 +185,8 @@ export default function HomeScreen() {
           const y = e.nativeEvent.contentOffset.y;
           // greeting row is ~74px tall; past it the search block is pinned → add its shadow
           setScrolled((prev) => (y > insets.top + 74 ? true : y < insets.top + 64 ? false : prev));
+          const end = heroH.current ? bodyY.current + heroH.current - HERO_TUCK - pinnedH - 40 : 0;
+          setPastHero((prev) => (!end ? false : y > end ? true : y < end - 24 ? false : prev));
         }}
       >
         {/* Header (scrolls away): brand-orange block with greeting, address and actions */}
@@ -214,7 +224,7 @@ export default function HomeScreen() {
 
         {/* Search block — sticky (stickyHeaderIndices). Same orange as the header so it
             reads as part of it at rest, and as a compact header once pinned. */}
-        <View style={[{ backgroundColor: c.ground, borderBottomLeftRadius: 26, borderBottomRightRadius: 26 }, scrolled && { shadowColor: "#000", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 8 }]}>
+        <View onLayout={(e) => setPinnedH(e.nativeEvent.layout.height)} style={[{ backgroundColor: c.ground, borderBottomLeftRadius: 26, borderBottomRightRadius: 26 }, scrolled && { shadowColor: "#000", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 8 }]}>
           <View style={{ paddingHorizontal: 20, paddingTop: scrolled ? insets.top + 8 : 10, paddingBottom: groceryLive ? 12 : 16, gap: 10, borderBottomLeftRadius: 26, borderBottomRightRadius: 26, overflow: "hidden" }}>
             <HeaderWash mix={mix} />
             <View pointerEvents="none" style={{ position: "absolute", right: -40, top: -120, width: 220, height: 220, borderRadius: 110, backgroundColor: glow(0.35) }} />
@@ -244,10 +254,13 @@ export default function HomeScreen() {
         </View>
 
         {/* While the sign is up the page under it is cut to one screen: nothing to scroll through behind the film. */}
-        <Animated.View style={[{ opacity: body }, sign && { height: Math.max(540, screenHeight - 300), overflow: "hidden" }]}>
+        <Animated.View onLayout={(e) => { bodyY.current = e.nativeEvent.layout.y; }} style={[{ opacity: body }, sign && { height: Math.max(540, screenHeight - 300), overflow: "hidden" }]}>
         {/* Own box, so the cut height above never squeezes the rows inside */}
         <View style={{ gap: 8 }}>
         {grocery ? <Accent value="grocery"><ShopClosedNote vertical="grocery" style={{ marginHorizontal: 20, marginBottom: 6 }} /><GroceryHome pincode={address?.pincode} closed={groceryShop.closed} /></Accent> : <>
+        {/* Tucked under the search block's round corners, so it reads as one header */}
+        <SpecialsHero tuck={HERO_TUCK} onHeight={(h) => { heroH.current = h; if (!h) setPastHero(false); }} />
+
         {/* Category bubbles */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 20, gap: 14 }}>
           {cst.loading
@@ -371,6 +384,12 @@ export default function HomeScreen() {
         </Animated.View>
       </ScrollView>
 
+      {/* The folded hero: floats just under the pinned search, outside the scroll so nothing jumps */}
+      {pastHero && !grocery && !sign && pinnedH ? (
+        <View pointerEvents="box-none" style={{ position: "absolute", left: 20, right: 20, top: pinnedH + 8 }}>
+          <SpecialsStrip style={{ shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 6, borderRadius: radius.pill }} />
+        </View>
+      ) : null}
       <CartBar aboveTabBar />
 
       <ProductSheet

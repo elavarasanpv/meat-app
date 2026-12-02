@@ -5,6 +5,7 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/store/auth";
 import { useChosenAddress } from "@/store/address";
 import { newRequestId, useCheckout } from "@/store/checkout";
+import { useCart } from "@/store/cart";
 import { usePickedSlot } from "@/store/slot";
 
 export type Address = {
@@ -197,17 +198,23 @@ export const istDay = (at: string | number = Date.now()) => new Date(new Date(at
  * the next two weeks). `closedToday`: no shop is taking orders for today.
  * `nextOpen`: the first later day one does. Unknown (no address, no shop near
  * it, or an older server) counts as open.
+ * With a meat basket: the days one shop can do the whole basket, so a product
+ * a shop sells only on some days leaves just those days.
  */
-export function useShopDays(vertical: "meat" | "grocery") {
+export function useShopDays(vertical: "meat" | "grocery", productIds?: string[]) {
   const a = useSelectedAddress();
+  const basket = vertical === "meat" && productIds?.length ? [...productIds].sort() : null;
   const q = useQuery({
-    queryKey: [vertical, "days", a?.pincode ?? "none", a?.lat ?? null, a?.lng ?? null],
+    queryKey: [vertical, "days", a?.pincode ?? "none", a?.lat ?? null, a?.lng ?? null, basket?.join(",") ?? ""],
     enabled: !!a,
     staleTime: 60_000,
     refetchInterval: 60_000,
     retry: false,
     queryFn: async () => {
-      const { data, error } = await supabase.rpc(vertical === "grocery" ? "grocery_open_days" : "meat_open_days", { p_pincode: a!.pincode, p_lat: a!.lat, p_lng: a!.lng });
+      const args = { p_pincode: a!.pincode, p_lat: a!.lat, p_lng: a!.lng };
+      // An older server has no basket days: the shop's days then.
+      const forBasket = basket ? await supabase.rpc("meat_cart_days", { ...args, p_products: basket }) : null;
+      const { data, error } = forBasket && !forBasket.error ? forBasket : await supabase.rpc(vertical === "grocery" ? "grocery_open_days" : "meat_open_days", args);
       if (error) throw error;
       return Object.fromEntries((data as { day: string; open: boolean }[]).map((r) => [r.day, r.open])) as Record<string, boolean>;
     },
@@ -225,10 +232,11 @@ export const useMeatDays = () => useShopDays("meat");
 
 /**
  * Delivery slots set by the admin; with a category, slots that are full for it
- * are left out. Slots on a day the shops of that kind are closed are left out too.
+ * are left out. Slots on a day the shops of that kind are closed (or, with a
+ * meat basket, cannot do that basket) are left out too.
  */
-export function useSlots(vertical?: "meat" | "grocery") {
-  const { days } = useShopDays(vertical === "grocery" ? "grocery" : "meat");
+export function useSlots(vertical?: "meat" | "grocery", productIds?: string[]) {
+  const { days } = useShopDays(vertical === "grocery" ? "grocery" : "meat", productIds);
   return useQuery({
     queryKey: ["slots", vertical ?? "any"],
     queryFn: () => api<Slot[]>(vertical ? `/orders/slots?vertical=${vertical}` : "/orders/slots"),
@@ -239,12 +247,18 @@ export function useSlots(vertical?: "meat" | "grocery") {
   });
 }
 
+/** The products in the meat basket: they decide which days the order can be for. */
+function useMeatBasket(vertical: "meat" | "grocery"): string[] | undefined {
+  const items = useCart((s) => s.baskets.meat);
+  return vertical === "meat" ? items.map((i) => i.productId) : undefined;
+}
+
 /**
  * The delivery time the order goes in: the one the customer picked while it
  * is still offered, otherwise the earliest (today first).
  */
 export function useChosenSlot(vertical: "meat" | "grocery") {
-  const slots = useSlots(vertical);
+  const slots = useSlots(vertical, useMeatBasket(vertical));
   const picked = usePickedSlot((s) => s[vertical]);
   const set = usePickedSlot((s) => s.set);
   const slot = slots.data?.find((s) => s.startsAt === picked) ?? slots.data?.[0];
@@ -260,9 +274,9 @@ export function useQuick(vertical: "meat" | "grocery") {
     queryFn: () => api<{ meat: QuickTerms; grocery: QuickTerms }>("/orders/quick"),
     staleTime: 60_000,
   });
-  const { closedToday } = useShopDays(vertical);
+  const { closedToday } = useShopDays(vertical, useMeatBasket(vertical));
   const terms = q.data?.[vertical];
-  // Quick means now: not while the shop is closed today.
+  // Quick means now: not while the shop is closed today, or the basket has something not sold today.
   if (closedToday) return null;
   return terms?.enabled ? terms : null;
 }

@@ -21,6 +21,8 @@ type Shop = {
   closedUntil: string | null;
   hours: [string, string][];
   weeklyOff: number | null;
+  workDays: number[] | null;
+  showSpecials: boolean;
   hasPin: boolean;
   pincodes: string[];
   products: number;
@@ -43,6 +45,8 @@ type ShopDetail = {
   isActive: boolean;
   openWindows: [string, string][];
   weeklyOff: number | null;
+  workDays: number[] | null;
+  showSpecials: boolean;
   pincodes: string[];
   products: { productId: string; pricePerKg: number | null }[];
 };
@@ -99,6 +103,12 @@ export function Shops() {
                 <span className="font-bold text-ink">Hours</span> {s.hours.map((w) => `${formatTime(w[0])}–${formatTime(w[1])}`).join(", ")}
                 {s.weeklyOff != null && ` · off ${DAYS[s.weeklyOff]}`}
               </div>
+              {s.workDays && (
+                <div className="text-muted">
+                  <span className="font-bold text-ink">Works on</span> {s.workDays.map((d) => DAYS[d].slice(0, 3)).join(", ")}
+                  {s.showSpecials && <span className="ml-1.5 rounded-md bg-tint px-1.5 py-0.5 text-[11px] font-bold text-primary">Specials on</span>}
+                </div>
+              )}
               <div className="flex flex-wrap gap-1">
                 {s.pincodes.map((p) => (
                   <span key={p} className="rounded-md bg-surface-2 px-1.5 py-0.5 text-[11px] font-bold">
@@ -159,10 +169,14 @@ type Form = {
   pincodes: string[];
   openWindows: [string, string][];
   weeklyOff: number | null;
+  /** Week days the shop takes orders for; null = every day. */
+  workDays: number[] | null;
+  /** Its part-week products go in the customer app's Specials banner. */
+  showSpecials: boolean;
   prices: Record<string, string>;
   isActive: boolean;
 };
-const blank: Form = { storeType: "meat", phone: "", ownerName: "", shopName: "", fssaiNo: "", pin: null, pincodes: [], openWindows: [["06:00", "13:00"], ["16:00", "20:00"]], weeklyOff: null, prices: {}, isActive: true };
+const blank: Form = { storeType: "meat", phone: "", ownerName: "", shopName: "", fssaiNo: "", pin: null, pincodes: [], openWindows: [["06:00", "13:00"], ["16:00", "20:00"]], weeklyOff: null, workDays: null, showSpecials: false, prices: {}, isActive: true };
 
 function ShopForm({ id, onClose }: { id: string | null; onClose: () => void }) {
   const qc = useQueryClient();
@@ -184,6 +198,8 @@ function ShopForm({ id, onClose }: { id: string | null; onClose: () => void }) {
       pincodes: d.pincodes,
       openWindows: d.openWindows,
       weeklyOff: d.weeklyOff,
+      workDays: d.workDays ?? null,
+      showSpecials: !!d.showSpecials,
       prices: Object.fromEntries(d.products.map((p) => [p.productId, p.pricePerKg == null ? "" : String(p.pricePerKg)])),
       isActive: d.isActive,
     });
@@ -223,6 +239,7 @@ function ShopForm({ id, onClose }: { id: string | null; onClose: () => void }) {
     const products = Object.entries(form!.prices).map(([productId, v]) => ({ productId, pricePerKg: Number(v) }));
     if (products.some((p) => !(p.pricePerKg > 0))) return setError("Every ticked product needs the shop's price.");
     if (form!.storeType === "meat" && !products.length) return setError("Tick at least one product the shop sells.");
+    if (form!.workDays && !form!.workDays.length) return setError("Pick at least one working day, or choose Every day.");
     save.mutate({
       storeType: form!.storeType,
       phone: form!.phone,
@@ -234,6 +251,7 @@ function ShopForm({ id, onClose }: { id: string | null; onClose: () => void }) {
       pincodes: form!.pincodes,
       openWindows: form!.openWindows,
       weeklyOff: form!.weeklyOff,
+      ...(form!.storeType === "meat" ? { workDays: form!.workDays, showSpecials: form!.showSpecials } : {}),
       products,
       isActive: form!.isActive,
     });
@@ -353,6 +371,45 @@ function ShopForm({ id, onClose }: { id: string | null; onClose: () => void }) {
           </div>
         </div>
       </Section>
+
+      {form.storeType === "meat" && (
+        <Section title="Working days">
+          <div className="mb-2 text-[11.5px] text-muted">
+            The days this shop takes orders for. Customers see its products only for these days.
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              onClick={() => set({ workDays: null })}
+              className={`rounded-lg border px-2.5 py-1 text-[12px] font-bold transition ${!form.workDays ? "border-primary bg-tint text-primary" : "border-line bg-surface text-muted hover:text-ink"}`}
+            >
+              Every day
+            </button>
+            {DAYS.map((name, d) => {
+              const on = !!form.workDays?.includes(d);
+              return (
+                <button
+                  key={name}
+                  onClick={() => {
+                    const cur = form.workDays ?? [];
+                    const next = on ? cur.filter((x) => x !== d) : [...cur, d].sort();
+                    set({ workDays: next.length === 7 ? null : next });
+                  }}
+                  className={`rounded-lg border px-2.5 py-1 text-[12px] font-bold transition ${on ? "border-primary bg-tint text-primary" : "border-line bg-surface text-muted hover:text-ink"}`}
+                >
+                  {name.slice(0, 3)}
+                </button>
+              );
+            })}
+          </div>
+          <label className={`mt-3 flex items-start gap-2 text-[12.5px] ${form.workDays ? "" : "opacity-50"}`}>
+            <input type="checkbox" className="mt-0.5" disabled={!form.workDays} checked={form.showSpecials} onChange={(e) => set({ showSpecials: e.target.checked })} />
+            <span>
+              <span className="font-bold">Show as Specials.</span> Puts what only this shop sells in the app's Specials banner ("Thursday Special", "Weekend Special"), and the day before it can be ordered for tomorrow. Leave it off when the shop is only covering for another one.
+              {!form.workDays && <span className="block text-muted">Pick its working days first. A shop that works every day has no specials.</span>}
+            </span>
+          </label>
+        </Section>
+      )}
 
       {form.storeType === "meat" && (
       <Section title={`Products and shop price (${chosen.length})`}>

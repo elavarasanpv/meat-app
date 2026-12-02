@@ -94,6 +94,7 @@ export default function RootLayout() {
           <Stack.Screen name="placed/[id]" options={{ animation: "fade", gestureEnabled: false }} />
           <Stack.Screen name="rate/[id]" options={{ presentation: "modal" }} />
           <Stack.Screen name="offer/[id]" />
+          <Stack.Screen name="specials" />
           <Stack.Screen name="support/new" />
           <Stack.Screen name="support/[id]" />
         </Stack.Protected>

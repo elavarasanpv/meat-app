@@ -751,7 +751,7 @@ export class AdminOpsService {
     const [{ data: shops }, { data: today }] = await Promise.all([
       db
         .from("dealers")
-        .select("id, shop_name, store_type, is_open, is_active, closed_until, open_windows, weekly_off, lat, lng, created_at, profiles(full_name, phone), dealer_pincodes(pincode), dealer_products(product_id)")
+        .select("id, shop_name, store_type, is_open, is_active, closed_until, open_windows, weekly_off, work_days, show_specials, lat, lng, created_at, profiles(full_name, phone), dealer_pincodes(pincode), dealer_products(product_id)")
         .order("created_at"),
       db.from("orders").select("dealer_id, status, final_amount, est_amount").gte("created_at", today0).not("dealer_id", "is", null),
     ]);
@@ -771,6 +771,8 @@ export class AdminOpsService {
         closedUntil: s.closed_until,
         hours: s.open_windows as [string, string][],
         weeklyOff: s.weekly_off,
+        workDays: (s.work_days as number[] | null) ?? null,
+        showSpecials: !!s.show_specials,
         hasPin: s.lat != null && s.lng != null,
         lat: s.lat,
         lng: s.lng,
@@ -785,7 +787,7 @@ export class AdminOpsService {
   async shopDetail(id: string) {
     const { data: s } = await this.db
       .from("dealers")
-      .select("id, shop_name, store_type, fssai_no, lat, lng, is_active, open_windows, weekly_off, profiles(full_name, phone), dealer_pincodes(pincode), dealer_products(product_id, price_per_kg)")
+      .select("id, shop_name, store_type, fssai_no, lat, lng, is_active, open_windows, weekly_off, work_days, show_specials, profiles(full_name, phone), dealer_pincodes(pincode), dealer_products(product_id, price_per_kg)")
       .eq("id", id)
       .maybeSingle();
     if (!s) throw new NotFoundException("Shop not found");
@@ -802,6 +804,8 @@ export class AdminOpsService {
       isActive: s.is_active,
       openWindows: s.open_windows,
       weeklyOff: s.weekly_off,
+      workDays: (s.work_days as number[] | null) ?? null,
+      showSpecials: !!s.show_specials,
       pincodes: (s.dealer_pincodes as { pincode: string }[]).map((x) => x.pincode),
       products: (s.dealer_products as { product_id: string; price_per_kg: number | null }[]).map((x) => ({ productId: x.product_id, pricePerKg: x.price_per_kg == null ? null : Number(x.price_per_kg) })),
     };
@@ -833,6 +837,9 @@ export class AdminOpsService {
         lng: input.lng,
         open_windows: input.openWindows,
         weekly_off: input.weeklyOff,
+        // All seven days is the same as no limit.
+        ...(input.workDays === undefined ? {} : { work_days: input.workDays && new Set(input.workDays).size < 7 ? [...new Set(input.workDays)].sort() : null }),
+        ...(input.showSpecials === undefined ? {} : { show_specials: input.showSpecials }),
         ...(input.isActive === undefined ? {} : { is_active: input.isActive }),
         ...(input.storeType ? { store_type: input.storeType } : {}),
       })

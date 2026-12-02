@@ -48,7 +48,7 @@ function MeatSearch() {
   const localName = useLocalName();
   const { width } = useWindowDimensions();
   const cardWidth = Math.floor((width - 40 - GAP) / 2);
-  const products = useProducts();
+  const products = useProducts(null, "orderable"); // tomorrow's products can be found and ordered too
   const categories = useCategories();
   const subcategories = useSubcategories();
   const stats = useProductStats();
