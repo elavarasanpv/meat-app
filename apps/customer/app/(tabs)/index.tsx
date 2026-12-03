@@ -16,7 +16,7 @@ import { ForYou } from "@/components/ForYou";
 import { ShopClosedNote } from "@/components/ShopClosedNote";
 import { SpecialsHero, SpecialsStrip } from "@/components/SpecialsBanner";
 import { ClosedSign } from "@/components/ClosedSign";
-import { PULL_ZONE, PullBadge, usePullRefresh } from "@/components/PullRefresh";
+import { PULL_ZONE, PullGap, usePullRefresh } from "@/components/PullRefresh";
 const INGREDIENTS = require("@thanjozmart/assets/images/doodle-ingredients.webp");
 const GROCERY_DOODLE = require("@thanjozmart/assets/images/doodle-grocery.webp");
 import { offerTag, useOfferForProduct } from "@/hooks/useOffers";
@@ -158,7 +158,15 @@ export default function HomeScreen() {
   const heroH = useRef(0);
   const insets = useSafeAreaInsets();
   const page = useRef<ScrollView>(null);
-  const refresh = usePullRefresh(page);
+  const refresh = usePullRefresh(page, (at) => {
+    const y = at - PULL_ZONE;
+    // greeting row is ~74px tall; past it the search block is pinned → add its shadow
+    setScrolled((prev) => (y > insets.top + 74 ? true : y < insets.top + 64 ? false : prev));
+    const end = heroH.current ? bodyY.current + heroH.current - HERO_TUCK - pinnedH - 40 : 0;
+    setPastHero((prev) => (!end ? false : y > end ? true : y < end - 24 ? false : prev));
+  });
+  // The gap's backdrop carries on from the search block's bottom edge, so no seam shows where they meet.
+  const washFrom = (() => { const edge = (pinnedH * pinnedH) / (screenWidth * screenWidth + pinnedH * pinnedH); return -edge / (1 - edge); })();
 
   // "All" → a section per category; a category → just that one. A section shows
   // sub-category cards when it has them (chicken), otherwise its products directly.
@@ -173,32 +181,36 @@ export default function HomeScreen() {
     }))
     .filter((s) => s.subs.length > 0 || s.items.length > 0);
 
+  // A category bubble shows only when a shop near the customer lists something in it,
+  // the same rule as the sections: no "Mutton" to tap when there is no mutton to buy.
+  const shownCategories = (categories.data ?? []).filter((cat) => !products.data || products.data.some((p) => p.category_id === cat.id));
+  const pickedGone = !!categoryId && !!categories.data && !shownCategories.some((cat) => cat.id === categoryId);
+  useEffect(() => { if (pickedGone) setCategoryId(null); }, [pickedGone]);
+
   const sheetProducts = openSub ? byPopularity((products.data ?? []).filter((p) => p.subcategory_id === openSub.id), stats.data) : [];
 
   return (
     <SafeAreaView edges={[]} style={{ flex: 1, backgroundColor: header[0] }}>
       {/* No RefreshControl: on Android its SwipeRefreshLayout steals fast horizontal
           swipes from the nested product/category rows. The page rests below an
-          empty space (PULL_ZONE) instead, and a pull down scrolls into it. */}
-      <ScrollView
+          empty space (PULL_ZONE) instead, and a pull down scrolls into it. The header
+          stays where it is meanwhile and a gap with the spinner opens under the search bar. */}
+      <Animated.ScrollView
         ref={page}
         style={{ backgroundColor: c.ground }}
         contentContainerStyle={{ paddingBottom: hasCart ? CART_BAR_SPACE : 24, gap: 8, minHeight: screenHeight + PULL_ZONE }}
         contentOffset={{ x: 0, y: PULL_ZONE }}
         stickyHeaderIndices={[2]}
+        // A fling up the page stops at its top instead of running on into the pull space
+        snapToOffsets={[PULL_ZONE]}
+        snapToStart={false}
+        snapToEnd={false}
         scrollEventThrottle={16}
-        onScrollBeginDrag={(e) => refresh.onBeginDrag(e.nativeEvent.contentOffset.y)}
-        onScrollEndDrag={(e) => refresh.onEndDrag(e.nativeEvent.contentOffset.y)}
+        onScrollBeginDrag={refresh.onBeginDrag}
+        onScrollEndDrag={refresh.onEndDrag}
         onMomentumScrollEnd={refresh.settle}
         onContentSizeChange={refresh.settle}
-        onScroll={(e) => {
-          refresh.onScroll(e.nativeEvent.contentOffset.y);
-          const y = e.nativeEvent.contentOffset.y - PULL_ZONE;
-          // greeting row is ~74px tall; past it the search block is pinned → add its shadow
-          setScrolled((prev) => (y > insets.top + 74 ? true : y < insets.top + 64 ? false : prev));
-          const end = heroH.current ? bodyY.current + heroH.current - HERO_TUCK - pinnedH - 40 : 0;
-          setPastHero((prev) => (!end ? false : y > end ? true : y < end - 24 ? false : prev));
-        }}
+        onScroll={refresh.onScroll}
       >
         {/* The space a pull-down scrolls into: the header's colour carried upward */}
         <View style={{ height: PULL_ZONE, marginBottom: -8 }}>
@@ -209,7 +221,7 @@ export default function HomeScreen() {
         </View>
 
         {/* Header (scrolls away): brand-orange block with greeting, address and actions */}
-        <View style={{ paddingHorizontal: 20, paddingTop: insets.top + 10, paddingBottom: 6, marginBottom: -8, overflow: "hidden" }}>
+        <Animated.View style={{ paddingHorizontal: 20, paddingTop: insets.top + 10, paddingBottom: 6, marginBottom: -8, overflow: "hidden", transform: [{ translateY: refresh.lift }] }}>
           <HeaderWash mix={mix} />
           <HeaderDecor mix={mix} />
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
@@ -239,11 +251,19 @@ export default function HomeScreen() {
               </Pressable>
             </View>
           </View>
-        </View>
+        </Animated.View>
 
         {/* Search block — sticky (stickyHeaderIndices). Same orange as the header so it
-            reads as part of it at rest, and as a compact header once pinned. */}
-        <View onLayout={(e) => setPinnedH(e.nativeEvent.layout.height)} style={[{ backgroundColor: c.ground, borderBottomLeftRadius: 26, borderBottomRightRadius: 26 }, scrolled && { shadowColor: "#000", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 8 }]}>
+            reads as part of it at rest, and as a compact header once pinned. The sticky
+            wrapper takes over its child's style, so the pull's lift sits one level in. */}
+        <View onLayout={(e) => setPinnedH(e.nativeEvent.layout.height)}>
+        <Animated.View style={[{ backgroundColor: c.ground, borderBottomLeftRadius: 26, borderBottomRightRadius: 26, transform: [{ translateY: refresh.lift }] }, scrolled && { shadowColor: "#000", shadowOpacity: 0.14, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 8 }]}>
+          <PullGap gap={refresh.gap} lift={refresh.lift} pull={refresh.pull} phase={refresh.phase} color={accent}>
+            <LinearGradient colors={[...tone.header]} start={{ x: washFrom, y: 0 }} end={{ x: 1, y: 0 }} style={StyleSheet.absoluteFill} />
+            <Animated.View style={[StyleSheet.absoluteFill, { opacity: mix }]}>
+              <LinearGradient colors={[...tone.groceryHeader]} start={{ x: washFrom, y: 0 }} end={{ x: 1, y: 0 }} style={StyleSheet.absoluteFill} />
+            </Animated.View>
+          </PullGap>
           <View style={{ paddingHorizontal: 20, paddingTop: scrolled ? insets.top + 8 : 10, paddingBottom: groceryLive ? 12 : 16, gap: 10, borderBottomLeftRadius: 26, borderBottomRightRadius: 26, overflow: "hidden" }}>
             <HeaderWash mix={mix} />
             <View pointerEvents="none" style={{ position: "absolute", right: -40, top: -120, width: 220, height: 220, borderRadius: 110, backgroundColor: glow(0.35) }} />
@@ -270,6 +290,7 @@ export default function HomeScreen() {
             {/* Meat & fish / Grocery — part of the pinned header, as in the design */}
             {groceryLive && <VerticalStrip />}
           </View>
+        </Animated.View>
         </View>
 
         {/* While the sign is up the page under it is cut to one screen: nothing to scroll through behind the film. */}
@@ -282,10 +303,10 @@ export default function HomeScreen() {
 
         {/* Category bubbles */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 20, gap: 14 }}>
-          {cst.loading
+          {cst.loading || pst.loading
             ? Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} style={{ width: 78, height: 86, borderRadius: 18 }} />)
             : null}
-          {[{ id: null as string | null, name: t("all") }, ...(categories.data ?? [])].map((cat) => {
+          {(cst.loading || pst.loading ? [] : [{ id: null as string | null, name: t("all") }, ...shownCategories]).map((cat) => {
             const selected = categoryId === cat.id;
             const img = categoryImage(cat.id === null ? null : cat.name);
             return (
@@ -401,8 +422,7 @@ export default function HomeScreen() {
           </Accent>
         ) : null}
         </Animated.View>
-      </ScrollView>
-      <PullBadge pull={refresh.pull} hold={refresh.hold} phase={refresh.phase} color={accent} />
+      </Animated.ScrollView>
 
       {/* The folded hero: floats just under the pinned search, outside the scroll so nothing jumps */}
       {pastHero && !grocery && !sign && pinnedH ? (
