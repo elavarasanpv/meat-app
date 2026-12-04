@@ -24,6 +24,8 @@ const AVATAR_STEP = 30;
 type Props = {
   /** True on tab screens, where the tab bar already covers the bottom inset. */
   aboveTabBar?: boolean;
+  /** Extra room to leave underneath, for the order bar on Home. */
+  raise?: number;
 };
 
 /**
@@ -31,7 +33,7 @@ type Props = {
  * cart has something in it, so adding an item never drags the customer away
  * from the catalog; one tap opens the cart.
  */
-export function CartBar({ aboveTabBar = false }: Props) {
+export function CartBar({ aboveTabBar = false, raise = 0 }: Props) {
   const { c, dark, tone, glow } = useTheme();
   const t = useT();
   const lang = useLang((s) => s.lang);
@@ -78,7 +80,7 @@ export function CartBar({ aboveTabBar = false }: Props) {
   // Up to the last three items, newest on top of the stack (items are kept in add order).
   const recent = items.slice(-3);
   const addedName = lastAdded ? (lang === "ta" && lastAdded.nameTa ? lastAdded.nameTa : lastAdded.name) : "";
-  const bottom = (aboveTabBar ? 0 : insets.bottom) + 12;
+  const bottom = (aboveTabBar ? 0 : insets.bottom) + 12 + raise;
   const summary = items.length === 1 ? t("itemTotalOne", { total: itemTotal }) : t("itemsTotal", { n: items.length, total: itemTotal });
 
   return (

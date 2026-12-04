@@ -12,6 +12,7 @@ import { ProductSheet } from "@/components/ProductSheet";
 import { SearchHint } from "@/components/SearchHint";
 import { SubcategoryCard } from "@/components/SubcategoryCard";
 import { CartBar, CART_BAR_SPACE } from "@/components/CartBar";
+import { OrderBar, ORDER_BAR_SPACE } from "@/components/OrderBar";
 import { ForYou } from "@/components/ForYou";
 import { ShopClosedNote } from "@/components/ShopClosedNote";
 import { SpecialsHero, SpecialsStrip } from "@/components/SpecialsBanner";
@@ -22,7 +23,7 @@ const GROCERY_DOODLE = require("@thanjozmart/assets/images/doodle-grocery.webp")
 import { offerTag, useOfferForProduct } from "@/hooks/useOffers";
 import { ErrorState, ProductGridSkeleton, Skeleton } from "@/components/States";
 import { byPopularity, useCategories, useProductStats, useProducts, useSubcategories, type Subcategory } from "@/hooks/useCatalog";
-import { useShopDays, useSelectedAddress, useSlots } from "@/hooks/useOrders";
+import { useLiveOrders, useShopDays, useSelectedAddress, useSlots } from "@/hooks/useOrders";
 import { useGroceryClosed, useGroceryLive } from "@/hooks/useGrocery";
 import { GroceryHome } from "@/components/GroceryHome";
 import { VerticalStrip } from "@/components/VerticalStrip";
@@ -96,6 +97,9 @@ export default function HomeScreen() {
   // The chosen delivery address (newest saved until one is picked). Tapping it opens its edit page.
   const address = useSelectedAddress();
   const hasCart = useCart((s) => s.items.length > 0);
+  // Orders on their way: a bar at the bottom says where each is, and the cart bar moves up to sit above it.
+  const liveOrders = useLiveOrders();
+  const orderRoom = liveOrders.length > 0 ? ORDER_BAR_SPACE : 0;
   const addressLine = address ? `${address.label} · ${address.landmark || address.address_text}` : t("setAddress");
   const openAddress = () => router.push(address ? { pathname: "/address/new", params: { id: address.id } } : "/address/location");
   const localName = useLocalName();
@@ -198,7 +202,7 @@ export default function HomeScreen() {
       <Animated.ScrollView
         ref={page}
         style={{ backgroundColor: c.ground }}
-        contentContainerStyle={{ paddingBottom: hasCart ? CART_BAR_SPACE : 24, gap: 8, minHeight: screenHeight + PULL_ZONE }}
+        contentContainerStyle={{ paddingBottom: (hasCart ? CART_BAR_SPACE : 24) + orderRoom, gap: 8, minHeight: screenHeight + PULL_ZONE }}
         contentOffset={{ x: 0, y: PULL_ZONE }}
         stickyHeaderIndices={[2]}
         // A fling up the page stops at its top instead of running on into the pull space
@@ -430,7 +434,8 @@ export default function HomeScreen() {
           <SpecialsStrip style={{ shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 6, borderRadius: radius.pill }} />
         </View>
       ) : null}
-      <CartBar aboveTabBar />
+      <OrderBar orders={liveOrders} aboveTabBar />
+      <CartBar aboveTabBar raise={orderRoom} />
 
       <ProductSheet
         title={openSub ? localName(openSub) : null}

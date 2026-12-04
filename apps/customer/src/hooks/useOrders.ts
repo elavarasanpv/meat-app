@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OrderStatus } from "@thanjozmart/shared";
 import { api, ApiError } from "@/lib/api";
@@ -414,6 +415,60 @@ export function useOrders() {
 
 /** Statuses where the customer is waiting on someone else, so the screen must stay fresh. */
 const LIVE: string[] = ["PLACED", "DEALER_ASSIGNED", "ACCEPTED", "PACKING", "PACKED", "RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY"];
+
+/** An order still on its way, as the bar on Home shows it. */
+export type LiveOrder = { id: string; display_id: string; status: OrderStatus; vertical_type: "meat" | "grocery"; created_at: string; items: { name: string; name_ta: string | null }[] };
+type LiveRow = Omit<LiveOrder, "items"> & { order_items: { id: string; products: LiveOrder["items"][number] | null; master_products: LiveOrder["items"][number] | null }[] };
+/** A list saved by an earlier visit and older than this is not shown while the fresh one loads: the order may be delivered by now. */
+const LIVE_TRUST_MS = 2 * 60_000;
+
+/**
+ * The customer's orders that are placed and not yet delivered or cancelled,
+ * newest first, for the order bar on Home. Empty when there are none. A status
+ * change comes in at once over realtime; the timed check behind it runs only
+ * while there is such an order and the app is on screen.
+ */
+export function useLiveOrders(): LiveOrder[] {
+  const userId = useAuth((s) => s.session?.user.id);
+  const qc = useQueryClient();
+  const query = useQuery({
+    // under "orders": placing, cancelling and the tracking page refresh it with the rest
+    queryKey: ["orders", "live", userId],
+    enabled: !!userId,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchInterval: (q) => ((q.state.data as LiveOrder[] | undefined)?.length ? 20_000 : false),
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("orders")
+        .select("id,display_id,status,vertical_type,created_at,order_items(id,products(name,name_ta),master_products(name,name_ta))")
+        .in("status", LIVE)
+        .order("created_at", { ascending: false })
+        .limit(5);
+      if (error) throw error;
+      return (data as unknown as LiveRow[]).map(({ order_items, ...o }): LiveOrder => ({
+        ...o,
+        items: order_items.map((i) => i.products ?? i.master_products).filter((p): p is LiveOrder["items"][number] => !!p),
+      }));
+    },
+  });
+
+  const ids = (query.data ?? []).map((o) => o.id).join(",");
+  useEffect(() => {
+    if (!ids) return;
+    const channel = supabase.channel(`live-orders-${Math.random().toString(36).slice(2, 8)}`);
+    for (const id of ids.split(",")) {
+      channel.on("postgres_changes", { event: "UPDATE", schema: "public", table: "orders", filter: `id=eq.${id}` }, () => qc.invalidateQueries({ queryKey: ["orders"] }));
+    }
+    channel.subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [ids]);
+
+  const old = query.isFetching && Date.now() - query.dataUpdatedAt > LIVE_TRUST_MS;
+  return old ? [] : (query.data ?? []);
+}
 
 export function useOrder(id: string | undefined) {
   return useQuery({
