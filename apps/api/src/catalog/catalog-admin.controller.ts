@@ -54,6 +54,20 @@ export class CatalogAdminController {
     return this.catalog.setVertical(type, parse(verticalToggleSchema, body).isActive);
   }
 
+  /** Grocery by area: each delivery pincode and whether grocery is open there. */
+  @Get("verticals/grocery/areas")
+  async groceryAreas(@Headers("authorization") auth: string | undefined) {
+    await this.guard(auth);
+    return this.catalog.groceryAreas();
+  }
+
+  @Patch("verticals/grocery/areas/:pincode")
+  async setGroceryArea(@Headers("authorization") auth: string | undefined, @Param("pincode") pincode: string, @Body() body: unknown) {
+    await this.guard(auth);
+    if (!/^[1-9][0-9]{5}$/.test(pincode)) throw new BadRequestException("A pincode has 6 digits");
+    return this.catalog.setGroceryArea(pincode, parse(verticalToggleSchema, body).isActive);
+  }
+
   // ── categories ──
   @Get("categories")
   async categories(@Headers("authorization") auth: string | undefined, @Query("vertical") vertical?: string) {

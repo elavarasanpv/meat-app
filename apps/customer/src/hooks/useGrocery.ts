@@ -1,33 +1,45 @@
 import { useEffect } from "react";
 import { AppState } from "react-native";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { ShopOfferKind } from "@thanjozmart/shared";
 import { api } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/store/auth";
 import type { FeeRule } from "@/store/cart";
 import { useDeliveryTerms } from "@/hooks/useDelivery";
-import { useSelectedAddress } from "@/hooks/useOrders";
+import { useAddresses, useSelectedAddress } from "@/hooks/useOrders";
 
 /**
  * Grocery vertical (G2). Everything here is empty/false until the admin
- * switches `verticals.grocery` on — RLS and the definer-rights lookups
- * (grocery_catalog, grocery_fee) both key on that flag, so the app needs no
- * build to go live. The customer never sees a shop: the catalog is whatever
+ * switches `verticals.grocery` on, and on for the customer's pincode — RLS and
+ * the definer-rights lookups (grocery_catalog, grocery_fee) key on those
+ * switches, so the app needs no build to go live. The customer never sees a shop: the catalog is whatever
  * the shops serving their address list, and checkout picks the shop(s).
  */
 
-/** True once customers may see grocery. Re-checked each minute and on foreground. */
-export function useGroceryLive(): boolean {
+/**
+ * Is grocery open for this customer? The admin has a main switch and one per
+ * delivery pincode, so the answer follows the chosen address (with no address
+ * yet, the main switch alone). Re-checked each minute and on foreground.
+ * `settled` is false while the answer is still loading or belongs to the
+ * address chosen before.
+ */
+export function useGroceryArea(): { live: boolean; settled: boolean } {
+  const addresses = useAddresses();
+  const pincode = useSelectedAddress()?.pincode ?? null;
   const q = useQuery({
-    queryKey: ["verticals", "grocery"],
+    queryKey: ["verticals", "grocery", pincode],
+    // Wait for the addresses: without them every area would look like the main switch.
+    enabled: !addresses.isLoading,
     staleTime: 60_000,
     // Home stays mounted, so poll: an admin switching grocery on shows up within a minute.
     refetchInterval: 60_000,
+    // Changing address keeps the last answer on screen until the new one arrives.
+    placeholderData: keepPreviousData,
     queryFn: async () => {
-      const { data, error } = await supabase.from("verticals").select("is_active").eq("type", "grocery").maybeSingle();
+      const { data, error } = await supabase.rpc("grocery_area_on", { p_pincode: pincode });
       if (error) throw error;
-      return !!data?.is_active;
+      return data === true;
     },
   });
   // …and straight away when the customer comes back to the app.
@@ -36,7 +48,12 @@ export function useGroceryLive(): boolean {
     const sub = AppState.addEventListener("change", (st) => st === "active" && void refetch());
     return () => sub.remove();
   }, [refetch]);
-  return q.data === true;
+  return { live: q.data === true, settled: q.isSuccess && !q.isPlaceholderData };
+}
+
+/** True once customers at the chosen address may see grocery. */
+export function useGroceryLive(): boolean {
+  return useGroceryArea().live;
 }
 
 /** Delivery rule for the pincode: min order, fee, free-above. Null when grocery has no rule. */

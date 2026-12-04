@@ -24,7 +24,7 @@ import { offerTag, useOfferForProduct } from "@/hooks/useOffers";
 import { ErrorState, ProductGridSkeleton, Skeleton } from "@/components/States";
 import { byPopularity, useCategories, useProductStats, useProducts, useSubcategories, type Subcategory } from "@/hooks/useCatalog";
 import { useLiveOrders, useShopDays, useSelectedAddress, useSlots } from "@/hooks/useOrders";
-import { useGroceryClosed, useGroceryLive } from "@/hooks/useGrocery";
+import { useGroceryArea, useGroceryClosed } from "@/hooks/useGrocery";
 import { GroceryHome } from "@/components/GroceryHome";
 import { VerticalStrip } from "@/components/VerticalStrip";
 import { useVertical } from "@/store/vertical";
@@ -112,7 +112,7 @@ export default function HomeScreen() {
     if (products.data) prefetchPhotos(products.data.map((p) => (p.image_path ? productImage(p.name, p.image_path) : undefined)), 320);
   }, [products.data]);
   const stats = useProductStats(); // stars + how many customers bought each; most-bought first
-  const groceryLive = useGroceryLive(); // false until admin switches the vertical on
+  const { live: groceryLive, settled: grocerySettled } = useGroceryArea(); // false until admin switches grocery on, for this address's area
   const vertical = useVertical((s) => s.vertical);
   const grocery = groceryLive && vertical === "grocery";
   // The header turns green for grocery; everything else keeps the brand orange.
@@ -138,6 +138,10 @@ export default function HomeScreen() {
   // Shop closed: the sign goes up over the products. It comes down once the customer chooses
   // to order for the next open day (until the app is opened again).
   const setVertical = useVertical((s) => s.set);
+  // Grocery not open at this address (another area, or switched off): the whole app goes back to meat, not just this page.
+  useEffect(() => {
+    if (grocerySettled && !groceryLive && vertical === "grocery") setVertical("meat");
+  }, [grocerySettled, groceryLive, vertical]);
   const side = grocery ? "grocery" : "meat";
   const shopDays = useShopDays(side);
   const nextSlot = useSlots(side).data?.[0];

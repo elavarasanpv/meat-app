@@ -5,6 +5,7 @@ import type {
   MasterProductInput,
   OwnProductPatchInput,
 } from "@thanjozmart/shared";
+import { SHOP_REGION_KM, shopServes } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { mapRows, normaliseUnit, parseCsv } from "./csv";
 
@@ -97,6 +98,37 @@ export class CatalogService {
     if (error) throw error;
     if (!data) throw new NotFoundException("No such vertical");
     return data;
+  }
+
+  /**
+   * Grocery opens area by area: every delivery pincode with its own switch
+   * (zone_pincodes.grocery_on) and how many live grocery shops deliver there,
+   * counted with the pincode's map centre.
+   */
+  async groceryAreas() {
+    const [pins, shops] = await Promise.all([
+      this.db.from("zone_pincodes").select("pincode, area, lat, lng, grocery_on, zones(name, is_active)").order("pincode"),
+      this.db.from("dealers").select("lat, lng, dealer_pincodes(pincode)").eq("store_type", "grocery").eq("is_active", true),
+    ]);
+    if (pins.error) throw pins.error;
+    if (shops.error) throw shops.error;
+    const live = (shops.data ?? []).map((d) => ({ lat: d.lat as number | null, lng: d.lng as number | null, pincodes: ((d.dealer_pincodes as { pincode: string }[] | null) ?? []).map((x) => x.pincode) }));
+    return (pins.data ?? [])
+      .filter((z) => (z.zones as unknown as { is_active: boolean } | null)?.is_active !== false)
+      .map((z) => ({
+        pincode: z.pincode as string,
+        area: z.area as string | null,
+        zone: (z.zones as unknown as { name: string } | null)?.name ?? null,
+        groceryOn: z.grocery_on as boolean,
+        shops: live.filter((s) => shopServes(s, { pincode: z.pincode, lat: z.lat, lng: z.lng }, SHOP_REGION_KM)).length,
+      }));
+  }
+
+  async setGroceryArea(pincode: string, isActive: boolean) {
+    const { data, error } = await this.db.from("zone_pincodes").update({ grocery_on: isActive }).eq("pincode", pincode).select("pincode");
+    if (error) throw error;
+    if (!data?.length) throw new NotFoundException("We do not deliver to this pincode");
+    return { pincode, groceryOn: isActive };
   }
 
   // ───────────────────────────── categories ────────────────────────────

@@ -9,6 +9,7 @@ import { PageHeader } from "../shell/Shell";
 import { IconAlert, IconCheck, IconPlus, IconX } from "../ui/icons";
 import { Btn, Chip, Empty, ErrorBox, Field, Modal, Segments, ago, inputCls, inr } from "../ui/kit";
 import { Select } from "../ui/pickers";
+import { ask } from "../ui/confirm";
 
 /**
  * Catalog (grocery vertical, G1). Four tabs:
@@ -21,6 +22,9 @@ const VERTICAL = "grocery";
 const BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:3001").replace(/\/$/, "");
 
 type Vertical = { type: string; label: string; label_ta: string | null; sort: number; is_active: boolean };
+/** One delivery pincode: is grocery open there, and how many live grocery shops deliver to it. */
+type Area = { pincode: string; area: string | null; zone: string | null; groceryOn: boolean; shops: number };
+const AREAS_KEY = ["catalog", "grocery-areas"];
 type Category = { id: string; vertical_type: string; parent_id: string | null; name: string; name_ta: string | null; image_path: string | null; sort: number; is_active: boolean };
 
 /** Groups in sort order, each followed by its sub-categories, for a category dropdown. */
@@ -76,6 +80,70 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
+/**
+ * Grocery opens area by area. The switch above is the main one; under it each
+ * delivery pincode has its own. A customer sees grocery only when both are on
+ * for the pincode of their delivery address.
+ */
+function GroceryAreas({ live }: { live: boolean }) {
+  const qc = useQueryClient();
+  const areas = useQuery({ queryKey: AREAS_KEY, queryFn: () => api<Area[]>("/admin/catalog/verticals/grocery/areas") });
+  const set = useMutation({
+    mutationFn: (a: { pincode: string; isActive: boolean }) => api(`/admin/catalog/verticals/grocery/areas/${a.pincode}`, { method: "PATCH", body: { isActive: a.isActive } }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: AREAS_KEY }),
+  });
+  const list = areas.data ?? [];
+  const open = list.filter((a) => a.groceryOn).length;
+  const name = (a: Area) => (a.area ? `${a.area} (${a.pincode})` : a.pincode);
+  const flip = async (a: Area) => {
+    if (a.groceryOn && live && !(await ask({ title: `Switch grocery off in ${name(a)}?`, body: "Customers with a delivery address there stop seeing grocery straight away. Orders already placed carry on.", yes: "Switch off", danger: true }))) return;
+    set.mutate({ pincode: a.pincode, isActive: !a.groceryOn });
+  };
+
+  return (
+    <section className="card mb-4">
+      <div className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
+        <div className="min-w-0">
+          <div className="card-title">Where grocery is open</div>
+          <div className="card-sub">
+            {live
+              ? "Customers see grocery only when their delivery address is in an area switched on here."
+              : "Grocery is switched off everywhere. These take effect once it is switched on above."}
+          </div>
+        </div>
+        {list.length > 0 && (
+          <span className="text-[11.5px] font-bold text-muted">
+            {open} of {list.length} areas on
+          </span>
+        )}
+      </div>
+      <ErrorBox error={areas.error ?? set.error} />
+      {areas.data && list.length === 0 ? (
+        <Empty>No delivery areas yet.</Empty>
+      ) : (
+        <ul className="divide-y divide-line">
+          {list.map((a) => (
+            <li key={a.pincode} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 text-[12.5px]">
+              <div className="min-w-0 flex-1">
+                <div className="font-extrabold">
+                  {a.area ?? a.pincode} {a.area && <span className="font-bold tabular-nums text-muted">{a.pincode}</span>}
+                </div>
+                <div className={a.shops === 0 ? "text-[11.5px] text-bad" : "text-[11.5px] text-muted"}>
+                  {a.shops === 0 ? "No grocery shop delivers here yet" : `${a.shops} grocery ${a.shops === 1 ? "shop delivers" : "shops deliver"} here`}
+                </div>
+              </div>
+              <Chip tone={a.groceryOn ? (live ? "ok" : "mute") : "mute"}>{a.groceryOn ? "On" : "Off"}</Chip>
+              <Btn kind={a.groceryOn ? "ghost" : "primary"} busy={set.isPending && set.variables?.pincode === a.pincode} onClick={() => void flip(a)}>
+                {a.groceryOn ? "Switch off" : "Switch on"}
+              </Btn>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 /** Multipart upload with the admin's token (the JSON `api` helper can't carry a file). */
 
 export function CatalogPage() {
@@ -102,7 +170,7 @@ export function CatalogPage() {
                 Grocery is {grocery.is_active ? <span className="text-ok">live</span> : <span className="text-muted">switched off</span>}
               </div>
               <div className="text-[11.5px] text-muted">
-                {grocery.is_active ? "Customers can see grocery shops and products." : "Nothing here is visible to customers. Shops can still be onboarded."}
+                {grocery.is_active ? "Customers in the areas switched on below can see grocery products and order them." : "Nothing here is visible to customers. Shops can still be onboarded."}
               </div>
             </div>
             {grocery.is_active ? (
@@ -116,6 +184,7 @@ export function CatalogPage() {
             )}
           </div>
         )}
+        {grocery && <GroceryAreas live={grocery.is_active} />}
         <Segments value={tab} onChange={go} items={TABS.map((t) => ({ id: t.id, label: t.label }))} />
       </div>
       <div className="px-4 pt-4 md:px-6">
@@ -125,7 +194,7 @@ export function CatalogPage() {
         {tab === "imports" && <ImportsTab />}
       </div>
       {confirmLive && (
-        <Modal pad title="Switch grocery on for customers?" sub="Every active grocery shop and approved product becomes visible in the customer app immediately." onClose={() => setConfirmLive(false)}>
+        <Modal pad title="Switch grocery on for customers?" sub="Every active grocery shop and approved product becomes visible in the customer app immediately, in the areas switched on." onClose={() => setConfirmLive(false)}>
           <div className="flex justify-end gap-2">
             <Btn kind="ghost" onClick={() => setConfirmLive(false)}>
               Not yet
