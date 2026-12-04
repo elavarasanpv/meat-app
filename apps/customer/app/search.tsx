@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, TextInput, View, useWindowDimensions, type ImageSourcePropType } from "react-native";
+import { Keyboard, Pressable, ScrollView, TextInput, View, useWindowDimensions, type ImageSourcePropType } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AppText } from "@/components/AppText";
@@ -27,6 +27,31 @@ import { useVertical } from "@/store/vertical";
 import { Accent, fonts, radius, useTheme } from "@/theme";
 
 const GAP = 12;
+/** Price chips on grocery results: under the first, between each pair, above the last. */
+const PRICE_EDGES = [50, 100, 200, 500];
+const bandOf = (price: number) => PRICE_EDGES.filter((edge) => price >= edge).length;
+type Sort = "low" | "high" | "save";
+/**
+ * A pack size as a chip: "500ml", "500 ML" and "0.5 L" written by different shops are one
+ * size. `order` lines the chips up: weights, then volumes, then counts, small to large.
+ */
+type Size = { key: string; label: string; order: number };
+function sizeOf(pack: string | null | undefined): Size | null {
+  const text = pack?.trim();
+  if (!text) return null;
+  const m = /^(\d+(?:\.\d+)?)\s*(g|gm|gms|gram|grams|kg|kgs|ml|l|ltr|litre|litres|liter|pcs|pc|nos)$/i.exec(text);
+  if (!m) return { key: text.toLowerCase(), label: text, order: 4e9 };
+  const n = Number(m[1]);
+  const u = m[2].toLowerCase();
+  const weight = u.startsWith("g") || u.startsWith("kg");
+  const volume = u === "ml" || u.startsWith("l");
+  const big = u.startsWith("kg") || u.startsWith("l");
+  const base = weight || volume ? n * (big ? 1000 : 1) : n;
+  const show = (v: number) => String(Math.round(v * 100) / 100);
+  const label = weight ? (base >= 1000 ? `${show(base / 1000)} kg` : `${show(base)} g`) : volume ? (base >= 1000 ? `${show(base / 1000)} L` : `${show(base)} ml`) : `${show(n)} pcs`;
+  return { key: label, label, order: (weight ? 0 : volume ? 1e9 : 2e9) + base };
+}
+const saving = (r: GroceryItem) => (r.mrp != null && r.mrp > r.selling_price ? (r.mrp - r.selling_price) / r.mrp : 0);
 /** Most cards a result grid builds; a one-letter query on a big catalog would otherwise draw hundreds. */
 const MAX_RESULTS = 60;
 
@@ -35,6 +60,11 @@ const MAX_RESULTS = 60;
  * catalog, Grocery the grocery one, each in its own colour. Before anything is typed the
  * page offers recent searches, popular words, categories to browse and a few products;
  * results come back as the same cards the rest of the section uses.
+ *
+ * Grocery also helps while the words are being typed: a short list under the search bar
+ * completes them ("oi" → Oil, Sunflower Oil), with the matching products already below.
+ * Once the words are settled (a suggestion picked, or Search pressed) the list makes way
+ * for ways to narrow the results: kinds, sort, price and brand.
  */
 export default function SearchScreen() {
   // Fixed for this visit: adding a product must not swap the page to the other section.
@@ -141,14 +171,45 @@ function GrocerySearch() {
   const items = catalog.data ?? [];
   const index = useMemo(() => buildGroceryIndex(catalog.data ?? [], cats.data ?? []), [catalog.data, cats.data]);
   const found = useMemo(() => searchGrocery(index, query), [index, query]);
+  // The words are settled once a suggestion is picked or Search is pressed; typing again unsettles them.
+  const [settled, setSettled] = useState<string | null>(null);
+  const typing = query.trim().length > 0 && settled !== query;
+  const settle = (q: string) => {
+    setQuery(q);
+    setSettled(q);
+  };
   // The brand chip belongs to the words it was picked under; new words start from "All" again.
   const [pick, setPick] = useState<{ query: string; brand: string } | null>(null);
   const brand = pick && pick.query === query ? pick.brand : null;
   const narrowable = !found.brandQuery && found.brands.length > 1;
-  const shown = useMemo(
-    () => (brand && narrowable ? found.results.filter((r) => r.brand?.trim().toLowerCase() === brand.toLowerCase()) : found.results).slice(0, MAX_RESULTS),
+  const ofBrand = useMemo(
+    () => (brand && narrowable ? found.results.filter((r) => r.brand?.trim().toLowerCase() === brand.toLowerCase()) : found.results),
     [found.results, brand, narrowable],
   );
+  // Sort and price belong to the words too.
+  const [view, setView] = useState<{ query: string; sort: Sort | null; band: number | null; size: string | null }>({ query: "", sort: null, band: null, size: null });
+  // The pack sizes among the results ("500 ml", "1 L"); a picked size narrows the price chips too.
+  const sizes = useMemo(() => {
+    const map = new Map<string, Size>();
+    for (const r of ofBrand) {
+      const z = sizeOf(r.pack_size);
+      if (z) map.set(z.key, z);
+    }
+    return [...map.values()].sort((a, b) => a.order - b.order);
+  }, [ofBrand]);
+  const size = view.query === query && view.size != null && sizes.some((z) => z.key === view.size) ? view.size : null;
+  const ofSize = useMemo(() => (size == null ? ofBrand : ofBrand.filter((r) => sizeOf(r.pack_size)?.key === size)), [ofBrand, size]);
+  const bands = useMemo(() => [...new Set(ofSize.map((r) => bandOf(r.selling_price)))].sort((a, b) => a - b), [ofSize]);
+  const sort = view.query === query ? view.sort : null;
+  const band = view.query === query && view.band != null && bands.includes(view.band) ? view.band : null;
+  const canSave = useMemo(() => ofBrand.some((r) => saving(r) > 0), [ofBrand]);
+  const shown = useMemo(() => {
+    const rows = band == null ? ofSize : ofSize.filter((r) => bandOf(r.selling_price) === band);
+    if (!sort) return rows.slice(0, MAX_RESULTS);
+    const by = sort === "low" ? (a: GroceryItem, b: GroceryItem) => a.selling_price - b.selling_price : sort === "high" ? (a: GroceryItem, b: GroceryItem) => b.selling_price - a.selling_price : (a: GroceryItem, b: GroceryItem) => saving(b) - saving(a);
+    // What can be bought now stays ahead of what is out of stock, whatever the order.
+    return [...rows].sort((a, b) => Number(b.in_stock) - Number(a.in_stock) || by(a, b)).slice(0, MAX_RESULTS);
+  }, [ofSize, band, sort]);
   // A brand was typed ("tata"): lay its products out brand by brand, or shelf by shelf when it is one brand.
   const groups = useMemo(() => {
     if (!found.brandQuery) return null;
@@ -204,7 +265,7 @@ function GrocerySearch() {
   const cs = queryState(catalog);
 
   return (
-    <Frame vertical="grocery" query={query} setQuery={setQuery} after={<BasketConfirm basket={basket} />}>
+    <Frame vertical="grocery" query={query} setQuery={setQuery} onSettle={setSettled} after={<BasketConfirm basket={basket} />}>
       {cs.loading ? <Pad><ListSkeleton rows={2} height={cardWidth * 1.2} /></Pad> : null}
       {cs.failed ? <Pad><ErrorState onRetry={() => catalog.refetch()} /></Pad> : null}
 
@@ -234,7 +295,30 @@ function GrocerySearch() {
               <AppText variant="caption" color={c.primary} style={{ flexShrink: 1 }}>{t("srShowing", { q: found.corrected })}</AppText>
             </View>
           ) : null}
-          {found.phrases.length > 0 ? <PhraseRail phrases={found.phrases} onPick={setQuery} /> : null}
+          {typing && found.suggestions.length > 0 ? (
+            <Suggestions
+              rows={found.suggestions}
+              onPick={(q) => {
+                Keyboard.dismiss();
+                remember("grocery", q);
+                settle(q);
+              }}
+            />
+          ) : null}
+          {!typing && found.phrases.length > 0 ? <PhraseRail phrases={found.phrases} onPick={settle} /> : null}
+          {ofBrand.length > 1 ? (
+            <FilterRail
+              sort={sort}
+              onSort={(v) => setView({ query, sort: v, band, size })}
+              sizes={sizes.length > 1 ? sizes : []}
+              size={size}
+              onSize={(v) => setView({ query, sort, band, size: v })}
+              bands={bands.length > 1 || band != null ? bands : []}
+              band={band}
+              onBand={(v) => setView({ query, sort, band: v, size })}
+              canSave={canSave}
+            />
+          ) : null}
           {narrowable ? <BrandRail brands={found.brands} total={found.results.length} active={brand} onPick={(b) => setPick(b ? { query, brand: b } : null)} /> : null}
           {groups ? (
             groups.map((g) => (
@@ -257,6 +341,74 @@ function GrocerySearch() {
         </Results>
       )}
     </Frame>
+  );
+}
+
+/** The list under the search bar while typing: what the words may become, each with a pack that has it. The typed word is plain, the rest bold. */
+function Suggestions({ rows, onPick }: { rows: Phrase<GroceryItem>[]; onPick: (q: string) => void }) {
+  const { c } = useTheme();
+  return (
+    <View style={{ marginHorizontal: 20, borderRadius: 18, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, overflow: "hidden" }}>
+      {rows.map((p, i) => {
+        const text = [p.before, p.word, p.after].filter(Boolean).join(" ");
+        const img = groceryThumb(p.item.image_path);
+        return (
+          <Pressable
+            key={p.key}
+            onPress={() => onPick(text)}
+            accessibilityRole="button"
+            accessibilityLabel={text}
+            style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 56, paddingHorizontal: 10, paddingVertical: 7, backgroundColor: pressed ? c.tintSoft : "transparent", borderTopWidth: i === 0 ? 0 : 1, borderTopColor: c.border })}
+          >
+            <View style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: c.tintSoft, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
+              {img ? <Photo source={img} width={42} style={{ width: 34, height: 34 }} /> : <Icon name="search" color={c.primary} size={16} />}
+            </View>
+            <AppText variant="body" style={{ flex: 1, fontSize: 15 }}>
+              {p.before ? <AppText variant="bodyBold" style={{ fontSize: 15 }}>{p.before} </AppText> : null}
+              {p.word}
+              {p.after ? <AppText variant="bodyBold" style={{ fontSize: 15 }}> {p.after}</AppText> : null}
+            </AppText>
+            <Icon name="search" color={c.muted} size={16} />
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+/** Size, price and sort for the results: one tap on, the same tap off. Size and price chips come only for the pack sizes and price ranges the results have. */
+function FilterRail({ sort, onSort, sizes, size, onSize, bands, band, onBand, canSave }: { sort: Sort | null; onSort: (v: Sort | null) => void; sizes: Size[]; size: string | null; onSize: (v: string | null) => void; bands: number[]; band: number | null; onBand: (v: number | null) => void; canSave: boolean }) {
+  const { c } = useTheme();
+  const t = useT();
+  const chip = (key: string, label: string, on: boolean, press: () => void) => (
+    <Pressable
+      key={key}
+      onPress={press}
+      accessibilityRole="button"
+      accessibilityState={{ selected: on }}
+      accessibilityLabel={label}
+      style={{ height: 40, paddingHorizontal: 14, borderRadius: 20, backgroundColor: on ? c.tint : c.surface, borderWidth: 1.5, borderColor: on ? c.primary : c.border, alignItems: "center", justifyContent: "center" }}
+    >
+      <AppText variant="label" color={on ? c.primary : c.ink} style={{ fontSize: 13 }}>{label}</AppText>
+    </Pressable>
+  );
+  const head = (label: string) => <AppText key={label} variant="label" muted style={{ fontSize: 13 }}>{label}</AppText>;
+  const rule = (key: string) => <View key={key} style={{ width: 1, height: 22, marginHorizontal: 4, backgroundColor: c.border }} />;
+  const sorts: [Sort, string][] = [["low", t("srSortLow")], ["high", t("srSortHigh")]];
+  if (canSave) sorts.push(["save", t("srSortSave")]);
+  const bandLabel = (b: number) =>
+    b === 0 ? t("srUnder", { n: PRICE_EDGES[0] }) : b === PRICE_EDGES.length ? t("srAbove", { n: PRICE_EDGES[b - 1] }) : t("srBetween", { a: PRICE_EDGES[b - 1], b: PRICE_EDGES[b] });
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 20, gap: 8, alignItems: "center" }}>
+      {sizes.length > 0 ? head(t("srSize")) : null}
+      {sizes.map((z) => chip(`size${z.key}`, z.label, size === z.key, () => onSize(size === z.key ? null : z.key)))}
+      {sizes.length > 0 ? rule("afterSize") : null}
+      {bands.length > 0 ? head(t("srPrice")) : null}
+      {bands.map((b) => chip(`band${b}`, bandLabel(b), band === b, () => onBand(band === b ? null : b)))}
+      {bands.length > 0 ? rule("afterPrice") : null}
+      {head(t("srSort"))}
+      {sorts.map(([key, label]) => chip(key, label, sort === key, () => onSort(sort === key ? null : key)))}
+    </ScrollView>
   );
 }
 
@@ -375,7 +527,7 @@ function ShelfRow({ label, image, count, onPress }: { label: string; image?: Ima
 }
 
 /** The page around both searches: the search bar with voice, recent and popular words, then the section's own content. */
-function Frame({ vertical, query, setQuery, children, after }: { vertical: Vertical; query: string; setQuery: (q: string) => void; children: ReactNode; after?: ReactNode }) {
+function Frame({ vertical, query, setQuery, onSettle, children, after }: { vertical: Vertical; query: string; setQuery: (q: string) => void; /** The words are final for now: Search pressed, a chip picked, or spoken. */ onSettle?: (q: string) => void; children: ReactNode; after?: ReactNode }) {
   const { c } = useTheme();
   const t = useT();
   const router = useRouter();
@@ -388,6 +540,10 @@ function Frame({ vertical, query, setQuery, children, after }: { vertical: Verti
   const forget = useRecentSearches((s) => s.clear);
   const words = t(vertical === "grocery" ? "searchWordsGrocery" : "searchWords").split(",").map((w) => w.trim()).filter(Boolean);
   const empty = query.trim().length === 0;
+  const pick = (q: string) => {
+    setQuery(q);
+    onSettle?.(q);
+  };
 
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: c.ground }}>
@@ -410,7 +566,10 @@ function Frame({ vertical, query, setQuery, children, after }: { vertical: Verti
           <TextInput
             value={query}
             onChangeText={setQuery}
-            onSubmitEditing={() => remember(vertical, query)}
+            onSubmitEditing={() => {
+              remember(vertical, query);
+              onSettle?.(query);
+            }}
             returnKeyType="search"
             autoFocus={voice !== "1"}
             autoCorrect={false}
@@ -447,13 +606,13 @@ function Frame({ vertical, query, setQuery, children, after }: { vertical: Verti
         {empty && recent.length > 0 ? (
           <View style={{ gap: 12 }}>
             <Heading title={t("srRecent")} action={t("srClear")} onAction={() => forget(vertical)} />
-            <Chips words={recent} icon="clock" onPick={setQuery} />
+            <Chips words={recent} icon="clock" onPick={pick} />
           </View>
         ) : null}
         {empty ? (
           <View style={{ gap: 12 }}>
             <Heading title={t("srTry")} />
-            <Chips words={words} icon="search" onPick={setQuery} tinted />
+            <Chips words={words} icon="search" onPick={pick} tinted />
             <AppText variant="caption" muted style={{ paddingHorizontal: 20 }}>{t("searchHint")}</AppText>
           </View>
         ) : null}
@@ -469,7 +628,7 @@ function Frame({ vertical, query, setQuery, children, after }: { vertical: Verti
         onResult={(text) => {
           const q = toQuery(text);
           setHeard({ text, query: q });
-          setQuery(q);
+          pick(q);
           remember(vertical, q);
           setVoiceOpen(false);
         }}
