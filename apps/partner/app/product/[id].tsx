@@ -20,6 +20,17 @@ const show = (n: number | null | undefined) => (n == null ? "" : String(Number(n
 const clean = (s: string) => s.trim() || null;
 const priceKeys = (s: string) => s.replace(/[^0-9.]/g, "");
 
+/** Pack size is a number and one of these, saved as "500 g": the same as the admin page saves it. */
+const PACK_UNITS = ["g", "kg", "ml", "L", "pcs"] as const;
+type PackUnit = (typeof PACK_UNITS)[number];
+/** "500 g" → 500 and g. Any other text ("Pack of 6") gives no number, and is kept until a number is typed. */
+function parsePack(v: string | null | undefined): { qty: string; unit: PackUnit } {
+  const m = /^\s*(\d+(?:\.\d*)?)\s*(g|gm|gms|kg|ml|l|ltr|pcs|pc|nos)?\s*$/i.exec(v ?? "");
+  if (!m) return { qty: "", unit: "g" };
+  const u = (m[2] ?? "g").toLowerCase();
+  return { qty: m[1], unit: u.startsWith("g") ? "g" : u === "kg" ? "kg" : u === "ml" ? "ml" : u === "l" || u === "ltr" ? "L" : "pcs" };
+}
+
 function Field({ label, hint, error, optional, ...input }: { label: string; hint?: string; error?: string; optional?: boolean } & React.ComponentProps<typeof TextInput>) {
   const c = useC();
   const t = useT();
@@ -66,6 +77,10 @@ export default function ProductForm() {
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [unit, setUnit] = useState<Unit>("pack");
   const [packSize, setPackSize] = useState("");
+  const [packQty, setPackQty] = useState("");
+  const [packUnit, setPackUnit] = useState<PackUnit>("g");
+  // A pack size saved as other text ("Pack of 6") stays as it is until the shop types a number.
+  const oddPack = !!packSize.trim() && !parsePack(packSize).qty;
   const [mrp, setMrp] = useState("");
   const [selling, setSelling] = useState("");
   const [discount, setDiscount] = useState("");
@@ -94,6 +109,9 @@ export default function ProductForm() {
     setCategoryId(p.category_id);
     setUnit(p.unit);
     setPackSize(p.pack_size ?? "");
+    const pack = parsePack(p.pack_size);
+    setPackQty(pack.qty);
+    setPackUnit(pack.unit);
     setMrp(show(listing.mrp));
     setSelling(show(listing.selling_price));
     setDiscount(discountOf(show(listing.mrp), show(listing.selling_price)));
@@ -173,7 +191,7 @@ export default function ProductForm() {
     try {
       let pid = id;
       if (own) {
-        const d: ProductDetails = { name: name.trim(), nameTa: clean(nameTa), brand: clean(brand), description: clean(desc), descriptionTa: clean(descTa), categoryId, unit, packSize: unit === "kg" ? null : clean(packSize), mrp: m!, shopPrice: sh!, sellingPrice: s! };
+        const d: ProductDetails = { name: name.trim(), nameTa: clean(nameTa), brand: clean(brand), description: clean(desc), descriptionTa: clean(descTa), categoryId, unit, packSize: unit === "kg" ? null : packQty ? `${packQty} ${packUnit}` : oddPack ? clean(packSize) : null, mrp: m!, shopPrice: sh!, sellingPrice: s! };
         if (isNew) pid = await act.create(d);
         else await act.updateOwn(pid, d);
       } else {
@@ -270,7 +288,15 @@ export default function ProductForm() {
                 </View>
               </View>
             ) : null}
-            {unit !== "kg" && (own || packSize) ? <Field label={t("pPackSize")} optional={own} hint={own ? t("pPackSizeHint") : undefined} value={packSize} onChangeText={setPackSize} editable={own} maxLength={40} /> : null}
+            {unit !== "kg" && own ? (
+              <View style={{ gap: 8 }}>
+                <Field label={t("pPackSize")} optional hint={oddPack && !packQty ? t("pPackSizeWas").replace("{v}", packSize.trim()) : t("pPackSizeHint")} value={packQty} onChangeText={(v) => setPackQty(priceKeys(v))} keyboardType="decimal-pad" placeholder="500" maxLength={7} />
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  {PACK_UNITS.map((u) => <Chip key={u} label={u} selected={packUnit === u} onPress={() => setPackUnit(u)} />)}
+                </View>
+              </View>
+            ) : null}
+            {unit !== "kg" && !own && packSize ? <Field label={t("pPackSize")} value={packSize} editable={false} /> : null}
 
             {/* prices */}
             <View style={{ padding: 14, borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, gap: 16 }}>
