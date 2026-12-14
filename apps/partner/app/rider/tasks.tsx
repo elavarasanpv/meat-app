@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ScrollView, View } from "react-native";
 import * as Haptics from "expo-haptics";
+import { RIDER_MAX_ACTIVE_ORDERS } from "@thanjozmart/shared";
 import { Header } from "@/components/Header";
 import { Icon } from "@/components/Icon";
 import { StopCard } from "@/components/StopCard";
@@ -8,17 +9,24 @@ import { usePullRefreshKeys } from "@/hooks/usePullRefresh";
 import { DeliverBanner } from "@/components/DeliverBanner";
 import { OfferCard } from "@/components/OfferCard";
 import { ComingUp } from "@/components/ComingUp";
-import { amountDue, offerJobs, useOffers, usePickup, useRiderMe, useTasks, type RiderOrder } from "@/hooks/useRider";
+import { KIND, KindHeader, KindTag, kindOf, type Kind } from "@/components/KindTag";
+import { amountDue, collectGroups, offerJobs, useOffers, usePickup, useRiderMe, useTasks, type CollectGroup, type OfferJob, type RiderOrder } from "@/hooks/useRider";
 import { navigateTo } from "@/lib/maps";
 import { useT } from "@/i18n";
 import { Btn, Txt, useC } from "@/ui";
 
+const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true });
+
 /**
- * The rider's work, top to bottom (above it all: the time left to deliver,
- * and every order still waiting for a rider, so none hides behind another):
- *  1. orders accepted but not yet collected → "At the shop" card with Picked up;
- *  2. the open trip → one StopCard per customer in sequence;
- *  3. failed stops → Return to shop once the other stops are done.
+ * The rider's work, top to bottom (above it all: the time left to deliver).
+ * Meat, grocery and bakery never mix: every order carries its kind in its own
+ * colour, and the rider always sees what to do now and what waits.
+ *  1. orders waiting for a rider, grouped by kind, each saying what accepting
+ *     means while the rider already holds orders;
+ *  2. the trip the rider is on → one StopCard per customer in sequence;
+ *  3. accepted orders still at the shops, one card per shop (a trip collects
+ *     from one shop): the first is "Collect now" with Picked up, the rest wait;
+ *  4. failed stops → Return to shop once the other stops are done.
  */
 export default function TasksScreen() {
   const c = useC();
@@ -29,11 +37,13 @@ export default function TasksScreen() {
   const pickup = usePickup();
   const offers = useOffers(me.data?.isOnline);
   const jobs = me.data?.isOnline ? offerJobs(offers.data ?? []) : [];
-  const [picking, setPicking] = useState<Set<string>>(new Set());
+  // The shop the rider chose to collect first; otherwise the shop of the oldest order.
+  const [firstShop, setFirstShop] = useState<string | null>(null);
+  const [pickFailed, setPickFailed] = useState<{ key: string; text: string } | null>(null);
 
   const orders = tasks.data?.orders ?? [];
   const trip = tasks.data?.trip ?? null;
-  const toCollect = orders.filter((o) => o.status === "RIDER_ASSIGNED");
+  const pickups = collectGroups(orders, firstShop);
   const stopOf = (o: RiderOrder) => trip?.trip_stops.find((s) => s.order_id === o.id);
   const onTrip = orders.filter((o) => o.status !== "RIDER_ASSIGNED" && stopOf(o)).sort((a, b) => (stopOf(a)!.seq ?? 0) - (stopOf(b)!.seq ?? 0));
   // Failed packets from a trip that has already closed still have to go back to the shop.
@@ -42,28 +52,37 @@ export default function TasksScreen() {
   // Failed packets go back only after every other stop is handled.
   const canReturn = openStops === 0;
 
-  // Cash to take at the doors for everything collected here.
-  const cashAll = toCollect.filter((o) => o.payment_mode !== "prepaid_upi").reduce((sum, o) => sum + amountDue(o), 0);
   // Stops still to drop, in trip order: Google Maps gets them all as one route.
   const ahead = onTrip.filter((o) => o.status === "OUT_FOR_DELIVERY");
   const openRoute = () => {
     const pts = ahead.map((o) => ({ lat: o.addresses?.lat, lng: o.addresses?.lng }));
     if (pts.length) navigateTo(pts[pts.length - 1], pts.slice(0, -1));
   };
-  // Slot orders go out together: the rider sees the time the customers were promised.
-  const slotOrder = toCollect.find((o) => o.delivery_slots);
-  const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true });
-  const slotText = slotOrder?.delivery_slots ? `${clock(slotOrder.delivery_slots.starts_at)} – ${clock(slotOrder.delivery_slots.ends_at)}` : null;
-  const selected = toCollect.filter((o) => picking.size === 0 || picking.has(o.id));
-  const shop = toCollect[0]?.dealers;
 
-  async function onPickup() {
+  async function onPickup(g: CollectGroup) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
-    await pickup.mutateAsync(selected.map((o) => o.id));
-    setPicking(new Set());
+    setPickFailed(null);
+    try {
+      await pickup.mutateAsync(g.orders.map((o) => o.id));
+      setFirstShop(null);
+    } catch (e) {
+      // Never silent: the rider must know the tap did not go through.
+      setPickFailed({ key: g.key, text: e instanceof Error && e.message ? e.message : t("error") });
+    }
   }
 
-  const empty = !toCollect.length && !onTrip.length && !toReturn.length && !jobs.length;
+  // What accepting an offer means while the rider already holds orders.
+  const offerNote = (j: OfferJob) => {
+    if (!orders.length) return null;
+    if (orders.length >= RIDER_MAX_ACTIVE_ORDERS) return t("offerFull").replace("{n}", String(orders.length));
+    if (j.orders.length > 1) return t("offerTripBusy");
+    const sameShop = !trip && !!j.first.dealer_id && pickups.some((g) => g.orders[0].dealer_id === j.first.dealer_id);
+    return t(sameShop ? "offerSameShop" : "offerWaits");
+  };
+  const offerKinds = [...new Set(jobs.map((j) => kindOf(j.first)))] as Kind[];
+  const tripKind = onTrip.length ? kindOf(onTrip[0]) : null;
+
+  const empty = !pickups.length && !onTrip.length && !toReturn.length && !jobs.length;
 
   return (
     <View style={{ flex: 1 }}>
@@ -77,72 +96,24 @@ export default function TasksScreen() {
               <Txt bold size={17}>{t("openOffersTitle")} ({jobs.length})</Txt>
               <Txt size={12} muted>{t("openOffersHint")}</Txt>
             </View>
-            {jobs.map((j) => (
-              <OfferCard key={j.key} job={j} />
-            ))}
+            {offerKinds.map((kind) => {
+              const list = jobs.filter((j) => kindOf(j.first) === kind);
+              return (
+                <View key={kind} style={{ gap: 10 }}>
+                  <KindHeader kind={kind} count={list.length} />
+                  {list.map((j) => (
+                    <OfferCard key={j.key} job={j} note={offerNote(j)} />
+                  ))}
+                </View>
+              );
+            })}
           </View>
         ) : null}
 
         <ComingUp online={me.data?.isOnline} />
 
-        {toCollect.length ? (
-          <View style={{ borderRadius: 22, borderWidth: 2, borderColor: c.primary, backgroundColor: c.surface, padding: 16, gap: 12 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <View style={{ width: 40, height: 40, borderRadius: 13, backgroundColor: c.tint, alignItems: "center", justifyContent: "center" }}>
-                <Icon name="shop" color={c.primary} size={22} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Txt bold size={17}>{shop?.shop_name ?? t("atShop")}</Txt>
-                <Txt size={13} muted>{t("pickupHint")}</Txt>
-                {slotText ? <Txt bold size={13} color={c.primary}>{t("deliverBy")} {slotText}</Txt> : null}
-              </View>
-              <Btn label={t("navigate")} icon="navigate" kind="soft" onPress={() => navigateTo({ lat: shop?.lat, lng: shop?.lng })} />
-            </View>
-            <View style={{ gap: 6 }}>
-              {toCollect.map((o) => {
-                const on = picking.size === 0 || picking.has(o.id);
-                return (
-                  <View key={o.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, padding: 10, borderRadius: 14, backgroundColor: on ? c.tintSoft : c.surface2 }}>
-                    <View style={{ marginTop: 1 }}>
-                      <Icon name="box" color={on ? c.primary : c.muted} size={20} filled={on} />
-                    </View>
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        <Txt bold size={14}>{o.display_id}</Txt>
-                        {o.is_quick ? (
-                          <View style={{ paddingHorizontal: 8, minHeight: 20, borderRadius: 10, backgroundColor: c.warningBg, justifyContent: "center" }}>
-                            <Txt bold size={11} color={c.warning}>{t("quick")}</Txt>
-                          </View>
-                        ) : null}
-                      </View>
-                      {o.addresses ? <Txt size={13} muted>{o.addresses.label ? `${o.addresses.label} · ` : ""}{o.addresses.address_text}</Txt> : null}
-                    </View>
-                    <Txt size={13} muted style={{ textAlign: "right" }}>
-                      {o.order_items.length} {t(o.order_items.length === 1 ? "item" : "items")}
-                      {"\n"}
-                      {o.payment_mode === "prepaid_upi" ? t("paidOnline") : `₹${amountDue(o)}`}
-                    </Txt>
-                  </View>
-                );
-              })}
-            </View>
-            {toCollect.length > 1 ? (
-              <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 10, paddingHorizontal: 4 }}>
-                <Txt size={14} muted style={{ flex: 1 }}>{toCollect.length} {t("deliveries")}</Txt>
-                <Txt bold size={14} color={c.primary}>{cashAll > 0 ? `${t("collectAll")} ₹${cashAll}` : t("paidOnline")}</Txt>
-              </View>
-            ) : null}
-            <Btn
-              label={selected.length > 1 ? t("pickedUpN").replace("{n}", String(selected.length)) : t("pickedUp")}
-              icon="check"
-              kind="success"
-              big
-              onPress={onPickup}
-              loading={pickup.isPending}
-              disabled={!!trip || selected.length === 0}
-            />
-            {trip ? <Txt size={12} muted style={{ textAlign: "center" }}>{t("tripDone")} → {t("pickedUp")}</Txt> : null}
-          </View>
+        {onTrip.length && tripKind ? (
+          <StepStrip step={1} label={t("deliveringNow")} sub={onTrip[0].dealers?.shop_name} kind={tripKind} on />
         ) : null}
 
         {ahead.length > 1 ? (
@@ -166,6 +137,29 @@ export default function TasksScreen() {
           />
         ))}
 
+        {pickups.length ? (
+          <View style={{ gap: 10 }}>
+            {pickups.length > 1 || trip ? (
+              <View>
+                <Txt bold size={17}>{t("toCollectTitle")} ({pickups.length})</Txt>
+                <Txt size={12} muted>{t("toCollectHint")}</Txt>
+              </View>
+            ) : null}
+            {pickups.map((g, i) => (
+              <CollectCard
+                key={g.key}
+                g={g}
+                step={i + (onTrip.length ? 2 : 1)}
+                state={trip ? "afterTrip" : i === 0 ? "now" : "next"}
+                loading={pickup.isPending}
+                failed={pickFailed?.key === g.key ? pickFailed.text : null}
+                onPickup={() => onPickup(g)}
+                onFirst={() => setFirstShop(g.key)}
+              />
+            ))}
+          </View>
+        ) : null}
+
         {toReturn.map((o) => (
           <StopCard key={o.id} o={o} canReturn />
         ))}
@@ -177,6 +171,128 @@ export default function TasksScreen() {
           </View>
         ) : null}
       </ScrollView>
+    </View>
+  );
+}
+
+/** The numbered band that says what a block is: in the kind's colour for the one to do now, grey for one that waits. */
+function StepStrip({ step, label, sub, kind, on, inCard }: { step: number; label: string; sub?: string | null; kind: Kind; on: boolean; inCard?: boolean }) {
+  const c = useC();
+  const t = useT();
+  const k = KIND[kind];
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 9, borderRadius: inCard ? 0 : 16, backgroundColor: on ? k.color : c.surface2 }}>
+      <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: on ? "#FFFFFF" : c.muted, alignItems: "center", justifyContent: "center" }}>
+        <Txt bold size={13} color={on ? k.color : "#FFFFFF"}>{step}</Txt>
+      </View>
+      <View style={{ flex: 1 }}>
+        <Txt bold size={14} color={on ? "#FFFFFF" : c.muted}>{label}</Txt>
+        {sub ? <Txt size={12} color={on ? "#FFFFFF" : c.muted} numberOfLines={1}>{sub}</Txt> : null}
+      </View>
+      {on ? (
+        <View style={{ paddingHorizontal: 10, minHeight: 24, borderRadius: 12, backgroundColor: "#FFFFFF", justifyContent: "center" }}>
+          <Txt bold size={12} color={k.color}>{t(k.label)}</Txt>
+        </View>
+      ) : (
+        <Icon name="hourglass" color={c.muted} size={18} />
+      )}
+    </View>
+  );
+}
+
+/**
+ * One shop's accepted orders, still at the shop.
+ *  now       → the pickup to do: Picked up starts the trip;
+ *  next      → waits for the pickup above; the rider may choose to collect it first;
+ *  afterTrip → waits until the trip the rider is on is finished.
+ */
+function CollectCard({
+  g,
+  step,
+  state,
+  loading,
+  failed,
+  onPickup,
+  onFirst,
+}: {
+  g: CollectGroup;
+  step: number;
+  state: "now" | "next" | "afterTrip";
+  loading: boolean;
+  failed: string | null;
+  onPickup: () => void;
+  onFirst: () => void;
+}) {
+  const c = useC();
+  const t = useT();
+  const k = KIND[g.kind];
+  const now = state === "now";
+  // Cash to take at the doors for everything collected here.
+  const cash = g.orders.filter((o) => o.payment_mode !== "prepaid_upi").reduce((sum, o) => sum + amountDue(o), 0);
+  // Slot orders go out together: the rider sees the time the customers were promised.
+  const slot = g.orders.find((o) => o.delivery_slots)?.delivery_slots;
+  const slotText = slot ? `${clock(slot.starts_at)} – ${clock(slot.ends_at)}` : null;
+
+  return (
+    <View style={{ borderRadius: 22, borderWidth: now ? 2 : 1.5, borderColor: now ? k.color : c.border, backgroundColor: c.surface, overflow: "hidden" }}>
+      <StepStrip step={step} label={now ? t("collectNow") : `${t("collectWaiting")} · ${t(state === "afterTrip" ? "collectAfterCurrent" : "collectNext")}`} kind={g.kind} on={now} inCard />
+      <View style={{ padding: 16, gap: 12 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          <View style={{ width: 40, height: 40, borderRadius: 13, backgroundColor: k.bg, alignItems: "center", justifyContent: "center" }}>
+            <Icon name="shop" color={k.color} size={22} />
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Txt bold size={17}>{g.shop?.shop_name ?? t("atShop")}</Txt>
+            {now ? <Txt size={13} muted>{t("pickupHint")}</Txt> : <KindTag kind={g.kind} small />}
+            {slotText ? <Txt bold size={13} color={k.color}>{t("deliverBy")} {slotText}</Txt> : null}
+          </View>
+          <Btn label={t("navigate")} icon="navigate" kind="soft" onPress={() => navigateTo({ lat: g.shop?.lat, lng: g.shop?.lng })} />
+        </View>
+        <View style={{ gap: 6 }}>
+          {g.orders.map((o) => (
+            <View key={o.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, padding: 10, borderRadius: 14, backgroundColor: now ? k.soft : c.surface2 }}>
+              <View style={{ marginTop: 1 }}>
+                <Icon name="box" color={now ? k.color : c.muted} size={20} filled={now} />
+              </View>
+              <View style={{ flex: 1, gap: 2 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <Txt bold size={14}>{o.display_id}</Txt>
+                  {o.is_quick ? (
+                    <View style={{ paddingHorizontal: 8, minHeight: 20, borderRadius: 10, backgroundColor: c.warningBg, justifyContent: "center" }}>
+                      <Txt bold size={11} color={c.warning}>{t("quick")}</Txt>
+                    </View>
+                  ) : null}
+                </View>
+                {o.addresses ? <Txt size={13} muted>{o.addresses.label ? `${o.addresses.label} · ` : ""}{o.addresses.address_text}</Txt> : null}
+              </View>
+              <Txt size={13} muted style={{ textAlign: "right" }}>
+                {o.order_items.length} {t(o.order_items.length === 1 ? "item" : "items")}
+                {"\n"}
+                {o.payment_mode === "prepaid_upi" ? t("paidOnline") : `₹${amountDue(o)}`}
+              </Txt>
+            </View>
+          ))}
+        </View>
+        {g.orders.length > 1 ? (
+          <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 10, paddingHorizontal: 4 }}>
+            <Txt size={14} muted style={{ flex: 1 }}>{g.orders.length} {t("deliveries")}</Txt>
+            <Txt bold size={14} color={now ? k.color : c.muted}>{cash > 0 ? `${t("collectAll")} ₹${cash}` : t("paidOnline")}</Txt>
+          </View>
+        ) : null}
+        {now ? (
+          <Btn
+            label={g.orders.length > 1 ? t("pickedUpN").replace("{n}", String(g.orders.length)) : t("pickedUp")}
+            icon="check"
+            kind="success"
+            big
+            onPress={onPickup}
+            loading={loading}
+          />
+        ) : state === "next" ? (
+          <Btn label={t("collectFirst")} icon="shop" kind="soft" onPress={onFirst} />
+        ) : null}
+        {failed ? <Txt size={13} color={c.danger} style={{ textAlign: "center" }}>{t("pickupFailed")} ({failed})</Txt> : null}
+      </View>
     </View>
   );
 }

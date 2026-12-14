@@ -4,6 +4,7 @@ import { amountDue, useAcceptOffer, useRejectOffer, type OfferJob } from "@/hook
 import { useLang, useT } from "@/i18n";
 import { Btn, Txt, useC } from "@/ui";
 import { Icon } from "./Icon";
+import { KIND, KindTag, kindOf } from "./KindTag";
 
 function clock(iso: string) {
   return new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true });
@@ -13,14 +14,17 @@ function clock(iso: string) {
  * One order (or one slot trip) waiting for a rider, in the Tasks list: the
  * rider sees every open order at once and takes the one they want. Accept
  * races the other riders; Skip moves it to "Orders you skipped" on Home.
+ * `note` says what accepting means while the rider already holds orders (it waits, or goes with them).
  */
-export function OfferCard({ job }: { job: OfferJob }) {
+export function OfferCard({ job, note }: { job: OfferJob; note?: string | null }) {
   const c = useC();
   const t = useT();
   const lang = useLang((s) => s.lang);
   const accept = useAcceptOffer();
   const reject = useRejectOffer();
   const o = job.first;
+  const kind = kindOf(o);
+  const k = KIND[kind];
   const trip = job.orders.length > 1;
   const cash = job.orders.filter((x) => x.payment_mode !== "prepaid_upi").reduce((sum, x) => sum + amountDue(x), 0);
   const far = job.orders.reduce((m, x) => Math.max(m, x.drop_km ?? 0), 0);
@@ -28,20 +32,23 @@ export function OfferCard({ job }: { job: OfferJob }) {
   const slot = o.delivery_slots && !o.is_quick ? `${clock(o.delivery_slots.starts_at)} – ${clock(o.delivery_slots.ends_at)}` : null;
 
   return (
-    <View style={{ borderRadius: 20, backgroundColor: c.surface, borderWidth: 1.5, borderColor: c.primary, padding: 14, gap: 10 }}>
+    <View style={{ borderRadius: 20, backgroundColor: c.surface, borderWidth: 1.5, borderColor: k.color, padding: 14, gap: 10 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <View style={{ width: 40, height: 40, borderRadius: 13, backgroundColor: c.tint, alignItems: "center", justifyContent: "center" }}>
-          <Icon name="shop" color={c.primary} size={22} />
+        <View style={{ width: 40, height: 40, borderRadius: 13, backgroundColor: k.bg, alignItems: "center", justifyContent: "center" }}>
+          <Icon name="shop" color={k.color} size={22} />
         </View>
         <View style={{ flex: 1 }}>
           <Txt bold size={16}>{o.dealers?.shop_name ?? ""}</Txt>
           <Txt size={13} muted>{trip ? `${t("slotTrip")} · ${job.orders.length} ${t("deliveries")}` : o.display_id}</Txt>
         </View>
-        {o.is_quick ? (
-          <View style={{ paddingHorizontal: 10, minHeight: 26, borderRadius: 13, backgroundColor: c.warningBg, justifyContent: "center" }}>
-            <Txt bold size={12} color={c.warning}>{t("quick")}</Txt>
-          </View>
-        ) : null}
+        <View style={{ alignItems: "flex-end", gap: 4 }}>
+          <KindTag kind={kind} />
+          {o.is_quick ? (
+            <View style={{ paddingHorizontal: 10, minHeight: 22, borderRadius: 11, backgroundColor: c.warningBg, justifyContent: "center" }}>
+              <Txt bold size={12} color={c.warning}>{t("quick")}</Txt>
+            </View>
+          ) : null}
+        </View>
       </View>
       <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
         {slot ? <Pill label={`${t("deliverBy")} ${slot}`} icon /> : null}
@@ -50,6 +57,12 @@ export function OfferCard({ job }: { job: OfferJob }) {
         <Pill label={cash > 0 ? `${t("collect")} ₹${cash}` : t("paidOnline")} strong />
       </View>
       <Txt size={13} muted numberOfLines={2}>{trip ? t("slotTripNote") : items}</Txt>
+      {note ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, paddingHorizontal: 10, borderRadius: 12, backgroundColor: c.infoBg }}>
+          <Icon name="hourglass" color={c.info} size={16} />
+          <Txt size={12} color={c.info} style={{ flex: 1 }}>{note}</Txt>
+        </View>
+      ) : null}
       <View style={{ flexDirection: "row", gap: 10 }}>
         <Btn label={t("skip")} icon="x" kind="outlineDanger" loading={reject.isPending} onPress={() => reject.mutate(o.id)} style={{ flex: 1 }} />
         <Btn

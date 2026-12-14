@@ -7,6 +7,7 @@ import { amountDue, offerJobs, useAcceptOffer, useOffers, useRejectOffer, useRid
 import { useLang, useT } from "@/i18n";
 import { Btn, Txt, useC } from "@/ui";
 import { Icon } from "./Icon";
+import { KindTag, kindOf } from "./KindTag";
 import { playOrderAlert } from "@/lib/sounds";
 
 /**
@@ -104,11 +105,14 @@ export function OfferSheet() {
                 <Txt size={13} muted>{offer.dealers?.shop_name}{trip ? "" : ` · ${offer.display_id}`}</Txt>
                 {trip && offer.delivery_slots ? <Txt size={13} muted>{slotTime(offer.delivery_slots.starts_at)} – {slotTime(offer.delivery_slots.ends_at)}</Txt> : null}
               </View>
-              {offer.is_quick ? (
-                <View style={{ paddingHorizontal: 10, minHeight: 26, borderRadius: 13, backgroundColor: c.warningBg, justifyContent: "center" }}>
-                  <Txt bold size={12} color={c.warning}>{t("quick")}</Txt>
-                </View>
-              ) : null}
+              <View style={{ alignItems: "flex-end", gap: 4 }}>
+                <KindTag kind={kindOf(offer)} />
+                {offer.is_quick ? (
+                  <View style={{ paddingHorizontal: 10, minHeight: 22, borderRadius: 11, backgroundColor: c.warningBg, justifyContent: "center" }}>
+                    <Txt bold size={12} color={c.warning}>{t("quick")}</Txt>
+                  </View>
+                ) : null}
+              </View>
             </View>
             <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
               <Pill label={`${offer.distance_km ?? "–"} km ${t("toShop")}`} />

@@ -25,6 +25,8 @@ export type RiderOrder = {
   payment_mode: "cod" | "upi_on_delivery" | "prepaid_upi";
   created_at: string;
   arrived_at: string | null;
+  /** The shop to collect from (sent by the API from December 2026). */
+  dealer_id?: string;
   dealers: { shop_name: string; lat: number | null; lng: number | null } | null;
   addresses: { label: string | null; address_text: string; landmark: string | null; lat: number | null; lng: number | null; receiver_name?: string | null } | null;
   delivery_slots: { starts_at: string; ends_at: string } | null;
@@ -115,6 +117,27 @@ export function useComing(online: boolean | undefined) {
 /** One job to take: a single order, or a slot trip (one shop's orders for one slot, taken together). */
 export type OfferJob = { key: string; first: RiderOrder; orders: RiderOrder[] };
 
+/** One shop's accepted orders still waiting at the shop. A trip collects from one shop, so each group is one pickup. */
+export type CollectGroup = { key: string; kind: "meat" | "grocery" | "bakery"; shop: RiderOrder["dealers"]; orders: RiderOrder[] };
+
+/**
+ * The rider's pickups, one per shop: the shop of the oldest order first (the API sends orders oldest first);
+ * `first` puts the shop the rider chose on top.
+ */
+export function collectGroups(orders: RiderOrder[], first?: string | null): CollectGroup[] {
+  const groups = new Map<string, CollectGroup>();
+  for (const o of orders) {
+    if (o.status !== "RIDER_ASSIGNED") continue;
+    const key = o.dealer_id ?? o.dealers?.shop_name ?? "";
+    const g = groups.get(key);
+    if (g) g.orders.push(o);
+    else groups.set(key, { key, kind: o.vertical_type ?? "meat", shop: o.dealers, orders: [o] });
+  }
+  const list = [...groups.values()];
+  const top = first ? list.find((g) => g.key === first) : undefined;
+  return top ? [top, ...list.filter((g) => g !== top)] : list;
+}
+
 /** Open offers as jobs: slot trips first (they must leave by their slot), then the oldest order. */
 export function offerJobs(offers: RiderOrder[]): OfferJob[] {
   const jobs = new Map<string, OfferJob>();
@@ -189,7 +212,7 @@ export function useRiderRealtime(riderId: string | undefined) {
 export function usePickup() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (orderIds: string[]) => api<{ tripId: string; stops: number }>("/rider/pickup", { method: "POST", body: { orderIds } }),
+    mutationFn: (orderIds: string[]) => api<{ tripId: string; stops: number; left?: number }>("/rider/pickup", { method: "POST", body: { orderIds } }),
     onSettled: () => invalidate(qc),
   });
 }

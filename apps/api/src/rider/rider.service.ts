@@ -27,7 +27,7 @@ const iso = (ms: number) => (ms > 0 ? new Date(ms).toISOString() : null);
 const RIDER_ACTIVE = ["RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY", "DELIVERY_FAILED"];
 
 const ORDER_SELECT =
-  "id, display_id, status, vertical_type, is_quick, batch_id, est_amount, final_amount, advance_paid, payment_mode, rider_fee, created_at, pickup_lat, pickup_lng, arrived_at, rider_rung_at, " +
+  "id, display_id, status, vertical_type, is_quick, batch_id, dealer_id, est_amount, final_amount, advance_paid, payment_mode, rider_fee, created_at, pickup_lat, pickup_lng, arrived_at, rider_rung_at, " +
   "dealers(shop_name, lat, lng), addresses(label, address_text, landmark, lat, lng, receiver_name), " +
   "delivery_slots(starts_at, ends_at), order_items(id, requested_kg, size, notes, unavailable, products(name, name_ta, unit), master_products(name, name_ta, unit))";
 
@@ -345,6 +345,8 @@ export class RiderService {
       .order("created_at")
       .then((r) => ({ ...r, data: r.data?.map(normaliseItems) }));
 
+    // A trip with nothing left to deliver is closed here, so it can never keep "Picked up" switched off in the app.
+    await this.settleTrips(rider.id);
     const { data: trip } = await db
       .from("trips")
       .select("id, dealer_id, started_at, total_km, trip_stops(order_id, seq, actual_seq, arrived_at, delivered_at, failed_at, returned_at, cash_collected)")
@@ -366,20 +368,39 @@ export class RiderService {
     const rider = await this.resolveRider(profileId);
     const db = this.supabase.admin;
 
-    const { data: orders } = await db
+    const { data: asked } = await db
       .from("orders")
       .select("id, status, rider_id, dealer_id, created_at, dealers(lat, lng), addresses(lat, lng)")
       .in("id", input.orderIds);
-    if (!orders || orders.length !== input.orderIds.length) throw new NotFoundException("Order not found");
-    for (const o of orders) {
+    if (!asked || asked.length !== input.orderIds.length) throw new NotFoundException("Order not found");
+    for (const o of asked) {
       if (o.rider_id !== rider.id) throw new ForbiddenException("Not your order");
       if (o.status !== "RIDER_ASSIGNED") throw new BadRequestException(`${o.id} is ${o.status}`);
     }
-    const dealerIds = new Set(orders.map((o) => o.dealer_id));
-    if (dealerIds.size !== 1) throw new BadRequestException("One trip collects from one shop");
+    // One trip collects from one shop. A rider can hold single orders of two shops, and app builds up to
+    // December 2026 send them all in one go: then this trip takes the shop the rider is at (the nearest to
+    // their last position; with no position, the shop of the oldest order). The rest stay "to collect"
+    // and are picked up after this trip.
+    let orders = asked;
+    if (new Set(asked.map((o) => o.dealer_id)).size > 1) {
+      const { data: at } = await db.from("rider_locations").select("lat, lng").eq("rider_id", rider.id).maybeSingle();
+      const km = (o: (typeof asked)[number]) => {
+        const d = o.dealers as unknown as { lat: number | null; lng: number | null } | null;
+        return at?.lat != null && at?.lng != null && d?.lat != null && d?.lng != null ? haversineKm({ lat: at.lat, lng: at.lng }, { lat: d.lat, lng: d.lng }) : null;
+      };
+      const first = [...asked].sort((a, b) => (km(a) ?? 1e9) - (km(b) ?? 1e9) || a.created_at.localeCompare(b.created_at))[0];
+      orders = asked.filter((o) => o.dealer_id === first.dealer_id);
+    }
+    const orderIds = orders.map((o) => o.id);
 
-    const { data: openTrip } = await db.from("trips").select("id").eq("rider_id", rider.id).is("ended_at", null).maybeSingle();
-    if (openTrip) throw new BadRequestException("Finish the current trip first");
+    // A trip with nothing left to deliver (every stop handled, or a pickup that stopped halfway) is closed first.
+    await this.settleTrips(rider.id);
+    const { data: openTrips } = await db.from("trips").select("id").eq("rider_id", rider.id).is("ended_at", null).limit(1);
+    if (openTrips?.length) throw new BadRequestException("Finish the current trip first");
+
+    // An order waiting to be collected has no stop yet; one left behind by a pickup that stopped halfway
+    // would block the new one (an order has one stop).
+    await db.from("trip_stops").delete().in("order_id", orderIds);
 
     const { data: trip, error } = await db
       .from("trips")
@@ -399,17 +420,28 @@ export class RiderService {
         ? sequenceStops({ lat: shop.lat, lng: shop.lng }, orders.map((o) => ({ id: o.id, createdAt: o.created_at, point: point(o) })))
         : [...orders].sort((a, b) => a.created_at.localeCompare(b.created_at)).map((o) => o.id);
     const sorted = order.map((id) => orders.find((o) => o.id === id)!);
-    await db.from("trip_stops").insert(sorted.map((o, i) => ({ trip_id: trip.id, order_id: o.id, seq: i + 1 })));
-
-    for (const o of sorted) {
-      await this.orders.transition({ orderId: o.id, to: "PICKED_UP", actorId: rider.profile_id, note: "Picked up at shop" });
-      await this.orders.transition({ orderId: o.id, to: "OUT_FOR_DELIVERY", actorId: rider.profile_id });
+    // Orders already on their way stay on the trip if a later one fails; the rest go back to "to collect",
+    // and a trip nothing left on is removed, so the rider can simply tap "Picked up" again.
+    const out: string[] = [];
+    try {
+      const { error: stopsError } = await db.from("trip_stops").insert(sorted.map((o, i) => ({ trip_id: trip.id, order_id: o.id, seq: i + 1 })));
+      if (stopsError) throw new BadRequestException(stopsError.message);
+      for (const o of sorted) {
+        await this.orders.transition({ orderId: o.id, to: "PICKED_UP", actorId: rider.profile_id, note: "Picked up at shop" });
+        out.push(o.id);
+        await this.orders.transition({ orderId: o.id, to: "OUT_FOR_DELIVERY", actorId: rider.profile_id });
+      }
+    } catch (e) {
+      const left = sorted.map((o) => o.id).filter((id) => !out.includes(id));
+      if (left.length) await db.from("trip_stops").delete().eq("trip_id", trip.id).in("order_id", left);
+      if (!out.length) await db.from("trips").delete().eq("id", trip.id);
+      throw e;
     }
     // The shop is where the trip starts: the customer's map draws its line and road from here.
     if (shop?.lat != null && shop?.lng != null) {
       await db.from("orders").update({ pickup_lat: shop.lat, pickup_lng: shop.lng }).in("id", sorted.map((o) => o.id));
     }
-    return { tripId: trip.id, stops: sorted.length };
+    return { tripId: trip.id, stops: sorted.length, left: asked.length - sorted.length };
   }
 
   /**
@@ -659,10 +691,38 @@ export class RiderService {
       .eq("trip_id", stop.trip_id);
     const done = (all ?? []).filter((s) => s.id !== stop.id && (s.delivered_at || s.failed_at)).length;
     await db.from("trip_stops").update({ ...patch, actual_seq: done + 1 }).eq("id", stop.id);
+    await this.closeTripIfDone(stop.trip_id, riderId);
+  }
 
-    if (done + 1 === (all ?? []).length) {
-      const km = await this.tripKm(stop.trip_id);
-      await db.from("trips").update({ ended_at: new Date().toISOString(), total_km: km }).eq("id", stop.trip_id);
+  /**
+   * Close the trip when no stop on it is still to be delivered. A stop is still to be delivered while it is
+   * neither delivered nor failed AND its order is still out with this rider. So a stop whose order was taken
+   * away, cancelled or never left the shop does not hold the trip open for ever.
+   */
+  private async closeTripIfDone(tripId: string, riderId: string): Promise<boolean> {
+    const db = this.supabase.admin;
+    const { data: stops, error } = await db.from("trip_stops").select("id, delivered_at, failed_at, orders(status, rider_id)").eq("trip_id", tripId);
+    if (error) return false; // never close a trip on a failed read
+    const live = (stops ?? []).filter((s) => {
+      if (s.delivered_at || s.failed_at) return false;
+      const o = (Array.isArray(s.orders) ? s.orders[0] : s.orders) as { status: string; rider_id: string | null } | null;
+      return !!o && o.rider_id === riderId && (o.status === "PICKED_UP" || o.status === "OUT_FOR_DELIVERY");
+    });
+    if (live.length) return false;
+    const km = await this.tripKm(tripId);
+    await db.from("trips").update({ ended_at: new Date().toISOString(), total_km: km }).eq("id", tripId).is("ended_at", null);
+    return true;
+  }
+
+  /**
+   * Close every open trip of this rider that has nothing left to deliver. A trip started in the last two
+   * minutes is left alone: a pickup may still be moving its orders out (pickup() undoes itself if it fails).
+   */
+  private async settleTrips(riderId: string) {
+    const { data: open } = await this.supabase.admin.from("trips").select("id, started_at").eq("rider_id", riderId).is("ended_at", null);
+    for (const t of open ?? []) {
+      if (Date.now() - new Date(t.started_at as string).getTime() < 2 * 60_000) continue;
+      await this.closeTripIfDone(t.id as string, riderId);
     }
   }
 

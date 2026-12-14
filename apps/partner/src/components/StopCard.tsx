@@ -8,6 +8,7 @@ import { useScaleCamera } from "@/store/camera";
 import { useLang, useT, type TKey } from "@/i18n";
 import { Btn, Chip, Txt, useC } from "@/ui";
 import { Icon } from "./Icon";
+import { KindTag, kindOf } from "./KindTag";
 
 /** Minutes the rider must wait after arriving (and calling) before a stop can be marked failed. */
 const FAIL_WAIT_MIN = 10;
@@ -79,11 +80,14 @@ export function StopCard({ o, stop, canReturn, isNext = true }: { o: RiderOrder;
           <Txt bold size={16}>{contact.data?.name || o.addresses?.label || t("stop")} · {o.display_id}</Txt>
           <Txt size={13} muted>{o.addresses?.address_text}{o.addresses?.landmark ? ` · ${o.addresses.landmark}` : ""}</Txt>
         </View>
-        {delivered ? (
-          <Txt bold size={12} color={c.success}>{t("delivered")}</Txt>
-        ) : failed ? (
-          <Txt bold size={12} color={c.danger}>{t("failed")}</Txt>
-        ) : null}
+        <View style={{ alignItems: "flex-end", gap: 4 }}>
+          <KindTag kind={kindOf(o)} small />
+          {delivered ? (
+            <Txt bold size={12} color={c.success}>{t("delivered")}</Txt>
+          ) : failed ? (
+            <Txt bold size={12} color={c.danger}>{t("failed")}</Txt>
+          ) : null}
+        </View>
       </View>
 
       {/* ordered for someone else: who is at the door, and who placed it */}

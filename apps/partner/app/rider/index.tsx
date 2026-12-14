@@ -6,8 +6,9 @@ import { Icon, type IconName } from "@/components/Icon";
 import { StopCard } from "@/components/StopCard";
 import { DeliverBanner } from "@/components/DeliverBanner";
 import { ComingUp } from "@/components/ComingUp";
+import { KIND, KindTag, kindOf } from "@/components/KindTag";
 import { usePullRefreshKeys } from "@/hooks/usePullRefresh";
-import { amountDue, useAcceptOffer, useRiderMe, useRiderSummary, useSetOnline, useSkippedOffers, useTasks, useUnskipOffer } from "@/hooks/useRider";
+import { amountDue, collectGroups, useAcceptOffer, useRiderMe, useRiderSummary, useSetOnline, useSkippedOffers, useTasks, useUnskipOffer } from "@/hooks/useRider";
 import { navigateTo } from "@/lib/maps";
 import { useT, type TKey } from "@/i18n";
 import { Btn, Txt, useC } from "@/ui";
@@ -44,6 +45,10 @@ export default function RiderHome() {
       .filter((o) => o.status === "OUT_FOR_DELIVERY")
       .sort((a, b) => (trip?.trip_stops.find((x) => x.order_id === a.id)?.seq ?? 0) - (trip?.trip_stops.find((x) => x.order_id === b.id)?.seq ?? 0))[0] ??
     orders.find((o) => o.status === "RIDER_ASSIGNED");
+  // Accepted orders still at the shops, one pickup per shop: Home shows the first.
+  const pickups = collectGroups(orders);
+  const pick = pickups[0];
+  const pickLater = pickups.slice(1).reduce((n, g) => n + g.orders.length, 0);
 
   const Stat = ({ icon, label, value, color, bg }: { icon: IconName; label: TKey; value: string | number; color: string; bg: string }) => (
     <View style={{ flex: 1, padding: 14, borderRadius: 18, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, gap: 8 }}>
@@ -97,22 +102,24 @@ export default function RiderHome() {
             </Pressable>
           ) : null}
         </View>
-        {next && next.status === "RIDER_ASSIGNED" ? (
+        {next && next.status === "RIDER_ASSIGNED" && pick ? (
           // Accepted but not collected yet: the next move is the shop, not the customer.
-          <View style={{ borderRadius: 22, borderWidth: 2, borderColor: c.primary, backgroundColor: c.surface, padding: 16, gap: 12 }}>
+          <View style={{ borderRadius: 22, borderWidth: 2, borderColor: KIND[pick.kind].color, backgroundColor: c.surface, padding: 16, gap: 12 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <View style={{ width: 40, height: 40, borderRadius: 13, backgroundColor: c.tint, alignItems: "center", justifyContent: "center" }}>
-                <Icon name="shop" color={c.primary} size={22} />
+              <View style={{ width: 40, height: 40, borderRadius: 13, backgroundColor: KIND[pick.kind].bg, alignItems: "center", justifyContent: "center" }}>
+                <Icon name="shop" color={KIND[pick.kind].color} size={22} />
               </View>
               <View style={{ flex: 1 }}>
-                <Txt bold size={16} numberOfLines={1}>{next.dealers?.shop_name ?? t("atShop")}</Txt>
+                <Txt bold size={16} numberOfLines={1}>{pick.shop?.shop_name ?? t("atShop")}</Txt>
                 <Txt size={13} muted numberOfLines={1}>
-                  {orders.filter((o) => o.status === "RIDER_ASSIGNED").map((o) => o.display_id).join(", ")} · ₹{orders.filter((o) => o.status === "RIDER_ASSIGNED").reduce((s2, o) => s2 + amountDue(o), 0)}
+                  {pick.orders.map((o) => o.display_id).join(", ")} · ₹{pick.orders.reduce((s2, o) => s2 + amountDue(o), 0)}
                 </Txt>
               </View>
+              <KindTag kind={pick.kind} />
             </View>
+            {pickLater > 0 ? <Txt size={12} muted>{t("otherShopLater").replace("{n}", String(pickLater))}</Txt> : null}
             <View style={{ flexDirection: "row", gap: 10 }}>
-              <Btn label={t("navigate")} icon="navigate" kind="soft" onPress={() => navigateTo({ lat: next.dealers?.lat, lng: next.dealers?.lng })} style={{ flex: 1 }} />
+              <Btn label={t("navigate")} icon="navigate" kind="soft" onPress={() => navigateTo({ lat: pick.shop?.lat, lng: pick.shop?.lng })} style={{ flex: 1 }} />
               <Btn label={t("atShop")} icon="box" onPress={() => router.push("/rider/tasks")} style={{ flex: 1 }} />
             </View>
           </View>
@@ -146,6 +153,7 @@ export default function RiderHome() {
                       {o.distance_km != null ? ` · ${o.distance_km} km ${t("toShop")}` : ""} · {o.payment_mode === "prepaid_upi" ? t("paidOnline") : `${t("collect")} ₹${amountDue(o)}`}
                     </Txt>
                   </View>
+                  <KindTag kind={kindOf(o)} small />
                 </View>
                 <View style={{ flexDirection: "row", gap: 10 }}>
                   <Btn label={t("undo")} icon="history" kind="soft" loading={unskip.isPending && unskip.variables === o.id} onPress={() => unskip.mutate(o.id)} style={{ flex: 1 }} />
