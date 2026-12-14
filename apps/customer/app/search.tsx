@@ -20,6 +20,10 @@ import { categoryImage, groceryThumb, productImage } from "@/lib/images";
 import { queryState } from "@/lib/network";
 import { buildGroceryIndex, searchGrocery, type BrandGroup, type Phrase } from "@/lib/grocerySearch";
 import { buildTargets, searchProducts } from "@/lib/search";
+import { bakeryTargets } from "@/lib/bakerySearch";
+import { BakeryCard, PictureTile } from "@/components/BakeryBits";
+import { groupProducts, useBakeryCatalog, useBakeryCategories, useBakeryTags } from "@/hooks/useBakery";
+import { useBakeryBasket } from "@/hooks/useBakeryBasket";
 import { toQuery } from "@/lib/voice";
 import { type Vertical, useCart } from "@/store/cart";
 import { useRecentSearches } from "@/store/recent";
@@ -69,7 +73,88 @@ const MAX_RESULTS = 60;
 export default function SearchScreen() {
   // Fixed for this visit: adding a product must not swap the page to the other section.
   const [vertical] = useState(() => useVertical.getState().vertical);
-  return <Accent value={vertical}>{vertical === "grocery" ? <GrocerySearch /> : <MeatSearch />}</Accent>;
+  return <Accent value={vertical}>{vertical === "grocery" ? <GrocerySearch /> : vertical === "bakery" ? <BakerySearch /> : <MeatSearch />}</Accent>;
+}
+
+/**
+ * Bakery search: by name, by flavour and by occasion. "birthday cake" brings
+ * the cakes ticked for Birthday first (the tile itself is offered too), then
+ * near matches under "Did you mean". Before anything is typed: the categories
+ * and the occasions to browse.
+ */
+function BakerySearch() {
+  const [query, setQuery] = useState("");
+  const t = useT();
+  const localName = useLocalName();
+  const router = useRouter();
+  const { width } = useWindowDimensions();
+  const cardWidth = Math.floor((width - 40 - GAP) / 2);
+  const pincode = useHomePincode();
+  const catalog = useBakeryCatalog(pincode);
+  const cats = useBakeryCategories();
+  const tags = useBakeryTags();
+  const basket = useBakeryBasket();
+  const qs = queryState(catalog);
+
+  const products = useMemo(() => groupProducts(catalog.data ?? []), [catalog.data]);
+  const targets = useMemo(() => bakeryTargets(products, cats.data ?? [], tags.data ?? []), [products, cats.data, tags.data]);
+  const { strong, close } = useMemo(() => searchProducts(targets, query, false), [targets, query]);
+  // Tiles and categories that have something here.
+  const live = useMemo(() => {
+    const catIds = new Set(products.map((p) => p.lead.category_id));
+    const tagIds = new Set(products.flatMap((p) => p.sizes.flatMap((s) => s.tag_ids ?? [])));
+    return { cats: (cats.data ?? []).filter((x) => catIds.has(x.id)), tags: (tags.data ?? []).filter((x) => tagIds.has(x.id)) };
+  }, [products, cats.data, tags.data]);
+  // The occasions the words name ("birthday", or a word the admin gave the tile).
+  const named = useMemo(() => {
+    const q = query.toLowerCase().split(/[\s,]+/).filter((w) => w.length >= 3);
+    if (!q.length) return [];
+    return live.tags.filter((x) => x.kind !== "taste" && [x.name, x.name_ta ?? "", ...(x.search_words ?? "").split(",")].some((w) => { const k = w.trim().toLowerCase(); return !!k && q.some((qw) => k === qw || k.startsWith(qw) || qw.startsWith(k)); }));
+  }, [live.tags, query]);
+  const card = (p: (typeof products)[number]) => <BakeryCard key={p.key} product={p} width={cardWidth} basket={basket} />;
+
+  return (
+    <Frame vertical="bakery" query={query} setQuery={setQuery}>
+      {qs.loading ? <Pad><ListSkeleton rows={2} height={cardWidth * 1.3} /></Pad> : null}
+      {qs.failed ? <Pad><ErrorState onRetry={() => catalog.refetch()} /></Pad> : null}
+
+      {query.trim().length === 0 ? (
+        <>
+          {live.cats.length > 0 ? (
+            <View style={{ gap: 12 }}>
+              <Heading title={t("srBrowse")} />
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 20, gap: 12 }}>
+                {live.cats.map((x) => <PictureTile key={x.id} name={localName(x)} imagePath={x.image_path} width={84} onPress={() => router.push(`/bakery/category/${x.id}`)} />)}
+              </ScrollView>
+            </View>
+          ) : null}
+          {live.tags.some((x) => x.kind === "occasion") ? (
+            <View style={{ gap: 12 }}>
+              <Heading title={t("bk_byOccasion")} />
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 20, gap: 6 }}>
+                {live.tags.filter((x) => x.kind === "occasion").map((x) => <PictureTile key={x.id} round name={localName(x)} imagePath={x.image_path} width={70} cell={78} onPress={() => router.push(`/bakery/list?tag=${x.id}`)} />)}
+              </ScrollView>
+            </View>
+          ) : null}
+        </>
+      ) : (
+        <Results query={query} strong={strong.length} close={close.length} ready={!qs.loading && !qs.failed}>
+          {named.length > 0 ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 20, gap: 6 }}>
+              {named.map((x) => <PictureTile key={x.id} round name={localName(x)} imagePath={x.image_path} width={64} cell={72} onPress={() => router.push(`/bakery/list?tag=${x.id}`)} />)}
+            </ScrollView>
+          ) : null}
+          {strong.length > 0 ? <Grid>{strong.slice(0, MAX_RESULTS).map((r) => card(r.product))}</Grid> : null}
+          {close.length > 0 ? (
+            <View style={{ gap: 12 }}>
+              <Heading title={t("didYouMean")} />
+              <Grid>{close.map((r) => card(r.product))}</Grid>
+            </View>
+          ) : null}
+        </Results>
+      )}
+    </Frame>
+  );
 }
 
 function MeatSearch() {
@@ -538,7 +623,7 @@ function Frame({ vertical, query, setQuery, onSettle, children, after }: { verti
   const recent = useRecentSearches((s) => s.recent[vertical]) ?? [];
   const remember = useRecentSearches((s) => s.add);
   const forget = useRecentSearches((s) => s.clear);
-  const words = t(vertical === "grocery" ? "searchWordsGrocery" : "searchWords").split(",").map((w) => w.trim()).filter(Boolean);
+  const words = t(vertical === "grocery" ? "searchWordsGrocery" : vertical === "bakery" ? "bk_searchWords" : "searchWords").split(",").map((w) => w.trim()).filter(Boolean);
   const empty = query.trim().length === 0;
   const pick = (q: string) => {
     setQuery(q);
@@ -577,7 +662,7 @@ function Frame({ vertical, query, setQuery, onSettle, children, after }: { verti
             spellCheck={false}
             placeholderTextColor={c.muted}
             style={{ flex: 1, fontFamily: fonts.bodySemi, fontSize: 15, color: c.ink }}
-            accessibilityLabel={t(vertical === "grocery" ? "searchGrocery" : "searchPlaceholder")}
+            accessibilityLabel={t(vertical === "grocery" ? "searchGrocery" : vertical === "bakery" ? "bk_search" : "searchPlaceholder")}
           />
           {query ? (
             <Pressable onPress={() => setQuery("")} hitSlop={8} accessibilityRole="button" accessibilityLabel={t("close")}>

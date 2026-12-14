@@ -33,11 +33,12 @@ const same = (a: FeeRule | null, b: FeeRule | null) => JSON.stringify(a) === JSO
  */
 export function useBasketTerms(vertical: Vertical, pincode?: string): FeeRule | null {
   const live = useDeliveryTerms(vertical, pincode);
-  const kept = useCart((s) => (vertical === "grocery" ? s.feeRule : s.meatRule));
+  const kept = useCart((s) => (vertical === "grocery" ? s.feeRule : vertical === "bakery" ? s.bakeryRule : s.meatRule));
   useEffect(() => {
     if (live.data === undefined || same(live.data, kept)) return;
     const s = useCart.getState();
     if (vertical === "grocery") s.setFeeRule(live.data);
+    else if (vertical === "bakery") s.setBakeryRule(live.data);
     else s.setMeatRule(live.data);
   }, [live.data, vertical]);
   return live.data !== undefined ? live.data : kept;

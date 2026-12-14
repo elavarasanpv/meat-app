@@ -10,9 +10,10 @@ import { VoiceModule } from "./voice/voice.module";
 import { CatalogModule } from "./catalog/catalog.module";
 import { GroceryOffersModule } from "./grocery-offers/grocery-offers.module";
 import { AutoPushModule } from "./auto-push/auto-push.module";
+import { CakeModule } from "./cake/cake.module";
 
 @Module({
-  imports: [OrdersModule, RiderModule, DealerModule, AdminModule, SupportModule, OffersModule, VoiceModule, CatalogModule, GroceryOffersModule, AutoPushModule],
+  imports: [OrdersModule, RiderModule, DealerModule, AdminModule, SupportModule, OffersModule, VoiceModule, CatalogModule, GroceryOffersModule, AutoPushModule, CakeModule],
   controllers: [HealthController],
 })
 export class AppModule {}

@@ -27,8 +27,9 @@ export function useBill(pincode?: string, addressId?: string) {
   const totals = cartTotals(items, useBasketTerms(vertical, pincode));
   // Grocery: the shop offers on this basket (free items, the customer's own coupon, what the order earns).
   const chosen = useSelectedAddress();
-  const shopOffers = useGroceryQuote(addressId ?? chosen?.id, items, vertical === "grocery").data;
-  const gq = vertical === "grocery" && items.length > 0 ? shopOffers : undefined;
+  // Bakery shops make the same kinds of offer; its quote also carries the eggless charge and bulk prices.
+  const shopOffers = useGroceryQuote(addressId ?? chosen?.id, items, vertical !== "meat", vertical === "bakery" ? "bakery" : "grocery").data;
+  const gq = vertical !== "meat" && items.length > 0 ? shopOffers : undefined;
   const discount = vertical === "meat" ? quote.data?.discount ?? 0 : Math.min(gq?.coupon?.discount ?? 0, totals.itemTotal);
   // quickFee: set by the checkout when the customer picks quick delivery (null = a normal slot).
   return { ...totals, vertical, discount, quickFee: null as number | null, toPay: totals.itemTotal - discount + totals.delivery, quote: vertical === "meat" ? quote.data : undefined, quoting: vertical === "meat" && quote.isFetching, shopOffers: gq };
@@ -102,7 +103,7 @@ export function BillSummary({ bill, beforeBill }: { bill: ReturnType<typeof useB
         {bill.belowMin && (
           <AppText variant="caption" color={c.danger} style={{ lineHeight: 16 }}>{t("addMoreToOrder", { n: bill.minOrder - bill.itemTotal, min: bill.minOrder })}</AppText>
         )}
-        <AppText variant="caption" muted style={{ lineHeight: 16 }}>{t(bill.vertical === "grocery" ? "groceryNote" : "weightNote")}</AppText>
+        <AppText variant="caption" muted style={{ lineHeight: 16 }}>{t(bill.vertical === "grocery" ? "groceryNote" : bill.vertical === "bakery" ? "bk_billNote" : "weightNote")}</AppText>
       </View>
     </View>
   );

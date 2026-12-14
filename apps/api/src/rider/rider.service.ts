@@ -6,6 +6,7 @@ import {
   TRIP_BUFFER_MIN,
   haversineKm,
   sequenceStops,
+  slotSendAt,
   type RiderCashSubmitInput,
   type RiderDeliverInput,
   type RiderFailInput,
@@ -16,19 +17,26 @@ import { OrdersService } from "../orders/orders.service";
 import { SupabaseService } from "../supabase.service";
 import { SupportService } from "../support/support.service";
 import { withProductShapes, type MasterLite } from "../orders/item-shape";
+import { dueAtDoor } from "../orders/due";
+
+/** A bakery order shows under a rider's "coming up" from this long before riders are called for it. */
+const BAKERY_COMING_MIN = 60;
+const iso = (ms: number) => (ms > 0 ? new Date(ms).toISOString() : null);
 
 /** Orders a rider is still responsible for. */
 const RIDER_ACTIVE = ["RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY", "DELIVERY_FAILED"];
 
 const ORDER_SELECT =
-  "id, display_id, status, vertical_type, is_quick, batch_id, est_amount, final_amount, payment_mode, rider_fee, created_at, pickup_lat, pickup_lng, arrived_at, rider_rung_at, " +
+  "id, display_id, status, vertical_type, is_quick, batch_id, est_amount, final_amount, advance_paid, payment_mode, rider_fee, created_at, pickup_lat, pickup_lng, arrived_at, rider_rung_at, " +
   "dealers(shop_name, lat, lng), addresses(label, address_text, landmark, lat, lng, receiver_name), " +
   "delivery_slots(starts_at, ends_at), order_items(id, requested_kg, size, notes, unavailable, products(name, name_ta, unit), master_products(name, name_ta, unit))";
 
 /** Grocery lines carry master_products; present them as products for the app. */
 const normaliseItems = (o: unknown): Record<string, unknown> => {
-  const row = o as { order_items?: { products?: unknown; master_products?: MasterLite }[] } & Record<string, unknown>;
-  return { ...row, order_items: withProductShapes(row.order_items) };
+  const row = o as { order_items?: { products?: unknown; master_products?: MasterLite }[]; est_amount?: unknown; final_amount?: unknown; advance_paid?: unknown } & Record<string, unknown>;
+  // The rider app shows the order amount as what to collect: for a custom cake that is the amount minus the advance.
+  const due = Number(row.advance_paid ?? 0) > 0 ? { est_amount: dueAtDoor(row), final_amount: row.final_amount == null ? null : dueAtDoor(row) } : {};
+  return { ...row, ...due, order_items: withProductShapes(row.order_items) };
 };
 
 @Injectable()
@@ -152,7 +160,15 @@ export class RiderService {
     const batchIds = [...new Set(rows.map((o) => o.batch_id as string | null).filter(Boolean))] as string[];
     const { data: batches } = batchIds.length ? await db.from("delivery_batches").select("id").in("id", batchIds).eq("status", "open") : { data: [] as { id: string }[] };
     const held = new Set((batches ?? []).map((b) => b.id as string));
-    const waiting = rows.filter((o) => o.status !== "PACKED" || (o.batch_id && held.has(o.batch_id as string)));
+    const soon = Date.now() + BAKERY_COMING_MIN * 60_000;
+    const waiting = rows
+      .filter((o) => o.status !== "PACKED" || (o.batch_id && held.has(o.batch_id as string)))
+      // A bakery order is accepted days ahead: it counts as "coming" only close to its delivery time.
+      .filter((o) => {
+        if (o.vertical_type !== "bakery") return true;
+        const slot = (Array.isArray(o.delivery_slots) ? o.delivery_slots[0] : o.delivery_slots) as { starts_at: string } | null;
+        return !slot || slotSendAt(slot.starts_at).getTime() <= soon;
+      });
     if (!waiting.length) return [];
 
     const packedIds = waiting.filter((o) => o.status === "PACKED").map((o) => o.id as string);
@@ -161,7 +177,7 @@ export class RiderService {
     for (const h of hist ?? []) packedAt.set(h.order_id as string, Math.max(packedAt.get(h.order_id as string) ?? 0, new Date(h.created_at as string).getTime()));
 
     const { data: loc } = await db.from("rider_locations").select("lat, lng").eq("rider_id", rider.id).maybeSingle();
-    type Group = { key: string; shopName: string; vertical: string; slot: { startsAt: string; endsAt: string } | null; orders: number; packed: number; by: number; lastPacked: number };
+    type Group = { key: string; shopName: string; vertical: string; slot: { startsAt: string; endsAt: string } | null; orders: number; packed: number; by: number; lastPacked: number; callAt: number };
     const groups = new Map<string, Group>();
     for (const o of waiting) {
       const dealer = (Array.isArray(o.dealers) ? o.dealers[0] : o.dealers) as { shop_name: string; lat: number | null; lng: number | null } | null;
@@ -170,7 +186,7 @@ export class RiderService {
       const slot = (Array.isArray(o.delivery_slots) ? o.delivery_slots[0] : o.delivery_slots) as { starts_at: string; ends_at: string } | null;
       const inSlot = slot && !o.is_quick ? slot : null;
       const key = `${o.dealer_id}|${inSlot?.starts_at ?? "now"}`;
-      const g = groups.get(key) ?? { key, shopName: dealer?.shop_name ?? "", vertical: o.vertical_type as string, slot: inSlot ? { startsAt: inSlot.starts_at, endsAt: inSlot.ends_at } : null, orders: 0, packed: 0, by: 0, lastPacked: 0 };
+      const g = groups.get(key) ?? { key, shopName: dealer?.shop_name ?? "", vertical: o.vertical_type as string, slot: inSlot ? { startsAt: inSlot.starts_at, endsAt: inSlot.ends_at } : null, orders: 0, packed: 0, by: 0, lastPacked: 0, callAt: o.vertical_type === "bakery" && inSlot ? slotSendAt(inSlot.starts_at).getTime() : 0 };
       g.orders += 1;
       if (o.status === "PACKED") {
         g.packed += 1;
@@ -181,10 +197,11 @@ export class RiderService {
       groups.set(key, g);
     }
     return [...groups.values()]
-      .map(({ by, lastPacked, ...g }) => ({
+      .map(({ by, lastPacked, callAt, ...g }) => ({
         ...g,
         // Still packing: the time the shop must have it ready by. All packed: the short wait for one more order.
-        expectedAt: g.packed < g.orders ? (by ? new Date(by).toISOString() : null) : lastPacked ? new Date(lastPacked + TRIP_BUFFER_MIN * 60_000).toISOString() : null,
+        // A bakery's ready orders wait for their delivery time: riders are called 15 minutes before it.
+        expectedAt: iso(Math.max(callAt, g.packed < g.orders ? by : lastPacked ? lastPacked + TRIP_BUFFER_MIN * 60_000 : 0)),
       }))
       .sort((a, b) => (a.expectedAt ?? "9").localeCompare(b.expectedAt ?? "9"));
   }
@@ -432,7 +449,7 @@ export class RiderService {
 
     const { data: order } = await db
       .from("orders")
-      .select("id, status, rider_id, otp_hash, est_amount, final_amount, payment_mode")
+      .select("id, status, rider_id, otp_hash, est_amount, final_amount, advance_paid, payment_mode")
       .eq("id", input.orderId)
       .maybeSingle();
     if (!order || order.rider_id !== rider.id) throw new ForbiddenException("Not your order");
@@ -441,7 +458,8 @@ export class RiderService {
     const ok = order.otp_hash ? await bcrypt.compare(input.otp, order.otp_hash) : false;
     if (!ok) throw new BadRequestException("Wrong OTP");
 
-    const amount = Number(order.final_amount ?? order.est_amount);
+    // A custom cake's advance is already with the bakery: only the rest is collected.
+    const amount = dueAtDoor(order);
     const cash = input.payment === "cash" ? amount : 0;
 
     await this.orders.transition({

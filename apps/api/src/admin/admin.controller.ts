@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Query, UploadedFile, UseInterceptors } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
-import { adminHeadlineSchema, adminOfferSchema, ticketResolveSchema, ticketReplySchema, adminInviteSchema, adminProfileSchema, adminCancelSchema, adminCashVerifySchema, adminReassignShopSchema, adminRiderSchema, adminShopSchema, adminBroadcastSchema, adminSellPriceSchema, adminShopPriceSchema, adminMarginSchema, adminMarketPriceSchema, adminMeatStockSchema, adminMeatProductSchema, adminExpenseSchema, deliveryRuleSchema, deliveryFirstFreeSchema, deliveryTestSchema, quickDeliverySchema, riderBatchSchema, appChargeDefaultSchema, appChargeShopSchema } from "@thanjozmart/shared";
+import { adminHeadlineSchema, adminOfferSchema, ticketResolveSchema, ticketReplySchema, adminInviteSchema, adminProfileSchema, adminCancelSchema, adminCashVerifySchema, adminReassignShopSchema, adminRiderSchema, adminShopSchema, adminBroadcastSchema, adminSellPriceSchema, adminShopPriceSchema, adminMarginSchema, adminMarketPriceSchema, adminMeatStockSchema, adminMeatProductSchema, adminExpenseSchema, deliveryRuleSchema, deliveryFirstFreeSchema, deliveryTestSchema, quickDeliverySchema, riderBatchSchema, appChargeDefaultSchema, appChargeShopSchema, adminSlotSchema } from "@thanjozmart/shared";
 import { z, type ZodTypeAny } from "zod";
 import { AdminOpsService } from "./admin-ops.service";
 import { AdminAccountService } from "./admin-account.service";
@@ -306,10 +306,21 @@ export class AdminController {
   }
 
   // ── delivery time slots ──
+  /** GET /admin/slots — the windows meat and grocery share; ?vertical=bakery — bakery's own. */
   @Get("slots")
-  async slotList(@Headers("authorization") auth: string | undefined) {
+  async slotList(@Headers("authorization") auth: string | undefined, @Query("vertical") vertical?: string) {
     await this.guard(auth);
-    return this.slots.adminList();
+    return this.slots.adminList(vertical === "bakery" ? "bakery" : null);
+  }
+
+  /** POST /admin/slots/hourly { vertical: "bakery", fromHour, toHour } — one window for each hour; hours already covered are left alone. */
+  @Post("slots/hourly")
+  async slotHourly(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
+    const a = await this.guard(auth);
+    const v = parse(z.object({ vertical: z.literal("bakery"), fromHour: z.number().int().min(0).max(23), toHour: z.number().int().min(1).max(24) }), body);
+    const r = await this.slots.addHourly(v.vertical, v.fromHour, v.toHour);
+    await this.admin.log(a.id, "slot.hourly", undefined, v);
+    return r;
   }
 
   @Post("slots")
@@ -592,16 +603,7 @@ export class AdminController {
 }
 
 /** A daily delivery window in whole hours (Indian time), with optional order limits per category. */
-const slotSchema = z.object({
-  startHour: z.number().int().min(0).max(23),
-  endHour: z.number().int().min(1).max(24),
-  isActive: z.boolean(),
-  meatLimit: z.number().int().min(0).max(500).nullable(),
-  groceryLimit: z.number().int().min(0).max(500).nullable(),
-  // grocery: minutes before the slot when the shop is reminded, and when the rider leaves
-  remindMin: z.number().int().min(0).max(240).optional(),
-  releaseMin: z.number().int().min(0).max(240).optional(),
-});
+const slotSchema = adminSlotSchema;
 
 function parse<S extends ZodTypeAny>(schema: S, body: unknown): z.infer<S> {
   const r = schema.safeParse(body);

@@ -17,12 +17,12 @@ type State = {
 export const useRecentSearches = create<State>()(
   persist(
     (set) => ({
-      recent: { meat: [], grocery: [] },
+      recent: { meat: [], grocery: [], bakery: [] },
       add: (vertical, query) => {
         const q = query.trim().replace(/\s+/g, " ");
         if (q.length < 2) return;
         set((s) => ({
-          recent: { ...s.recent, [vertical]: [q, ...s.recent[vertical].filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, KEEP) },
+          recent: { ...s.recent, [vertical]: [q, ...(s.recent[vertical] ?? []).filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, KEEP) },
         }));
       },
       clear: (vertical) => set((s) => ({ recent: { ...s.recent, [vertical]: [] } })),

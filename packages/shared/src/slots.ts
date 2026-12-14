@@ -56,3 +56,39 @@ export function upcomingSlots(
   }
   return out;
 }
+
+/** A delivery window on a named day: bakery orders are taken many days ahead. */
+export type DatedSlot = Omit<DeliverySlot, "day"> & {
+  day: "today" | "tomorrow" | "later";
+  /** The Indian calendar day, YYYY-MM-DD. */
+  date: string;
+};
+
+/**
+ * Every window from today to `days` days ahead (Indian time) that has not
+ * ended. Which of them a basket may pick (preparation time, notice, selling
+ * hours, order limit) is decided by the server.
+ */
+export function slotsAhead(now: Date, windows: ReadonlyArray<readonly [number, number]>, days: number): DatedSlot[] {
+  const ist = new Date(now.getTime() + IST_OFFSET_MIN * 60_000);
+  const y = ist.getUTCFullYear();
+  const m = ist.getUTCMonth() + 1;
+  const d = ist.getUTCDate();
+  const sorted = [...windows].sort((a, b) => a[0] - b[0]);
+  const out: DatedSlot[] = [];
+  for (let off = 0; off <= days; off++) {
+    for (const [sh, eh] of sorted) {
+      const start = istDateAt(y, m, d + off, sh);
+      const end = istDateAt(y, m, d + off, eh);
+      if (end.getTime() <= now.getTime()) continue;
+      out.push({
+        startsAt: start.toISOString(),
+        endsAt: end.toISOString(),
+        day: off === 0 ? "today" : off === 1 ? "tomorrow" : "later",
+        date: new Date(start.getTime() + IST_OFFSET_MIN * 60_000).toISOString().slice(0, 10),
+        label: `${hourLabel(sh)} – ${hourLabel(eh)}`.replace(" AM –", " –").replace(" PM – ", " – "),
+      });
+    }
+  }
+  return out;
+}

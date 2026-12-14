@@ -109,6 +109,9 @@ export const IconShopOff = ({ size, className }: P) => (
 export const IconPackage = ({ size, className }: P) => (
   <svg {...base(size, className)}><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" /><path d="M4 7.5l8 4.5 8-4.5M12 12v9" /></svg>
 );
+export const IconCake = ({ size, className }: P) => (
+  <svg {...base(size, className)}><path d="M4 20h16v-7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2z" /><path d="M4 15.5c1.3 0 1.3 1 2.7 1s1.300-1 2.600-1 1.300 1 2.700 1 1.300-1 2.700-1 1.300 1 2.600 1 1.400-1 2.700-1" /><path d="M12 11V7.5" /><path d="M12 3.200c1 1.100 1.200 2 0 2.800-1.200-.8-1-1.700 0-2.800z" /></svg>
+);
 export const IconChat = ({ size, className }: P) => (
   <svg {...base(size, className)}><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.6L3 21l1.9-5.6A8.5 8.5 0 1 1 21 11.5z" /><path d="M8 10.5h8M8 14h5" /></svg>
 );

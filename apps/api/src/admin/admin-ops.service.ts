@@ -11,6 +11,7 @@ import { PushService } from "../push/push.service";
 import type { AdminUser } from "./admin.guard";
 import type { PriceChange } from "../dealer/price-watch.service";
 import { RIDER_MAX_ACTIVE_ORDERS, haversineKm, isHeldSlotOrder, slotSendAt } from "@thanjozmart/shared";
+import { dueAtDoor } from "../orders/due";
 
 /** A slot order (meat or grocery) kept back until just before its slot: when it goes to the shop (null when not held). */
 function heldUntil(o: { vertical_type: unknown; is_quick: unknown; status: unknown; delivery_slots: unknown }) {
@@ -340,6 +341,7 @@ export class AdminOpsService {
       return {
         id: o.id,
         displayId: o.display_id,
+        vertical: (o.vertical_type as string | null) ?? "meat",
         status: o.status,
         payment: o.payment_mode,
         amount: Number(o.final_amount ?? o.est_amount),
@@ -395,9 +397,33 @@ export class AdminOpsService {
     const appCharge = o.app_charge == null ? null : Number(o.app_charge);
     // A next-order coupon comes off the customer's bill, and off the shop's amount when the shop gave it.
     const shopCoupon = o.customer_coupon_id ? Number(o.discount_shop_share ?? o.discount_amount ?? 0) : 0;
+    // A custom cake (bakery): the advance went straight to the bakery's UPI, so the rider collects the rest.
+    // Asked separately, for bakery orders only, so every other order is read exactly as before.
+    let cake: { requestId: string; advance: number } | null = null;
+    if (o.vertical_type === "bakery") {
+      const { data: c } = await db.from("orders").select("cake_request_id, advance_paid").eq("id", id).maybeSingle();
+      if (c?.cake_request_id) cake = { requestId: c.cake_request_id as string, advance: Number(c.advance_paid ?? 0) };
+    }
+    // What the customer chose on each bakery line (flavour, egg or eggless, the words on the cake), for bakery orders only.
+    const lineNote = new Map<string, string>();
+    if (o.vertical_type === "bakery") {
+      const { data: lines } = await db.from("order_items").select("id, choices, egg_choice, cake_message, from_ready").eq("order_id", id);
+      for (const l of lines ?? []) {
+        const chosen = (Array.isArray(l.choices) ? l.choices : []) as { name?: string; choice?: string }[];
+        const note = [
+          ...chosen.filter((x) => x.choice).map((x) => `${x.name ?? ""}: ${x.choice}`),
+          l.egg_choice === "eggless" ? "Eggless" : l.egg_choice === "egg" ? "With egg" : null,
+          l.cake_message ? `On the cake: “${l.cake_message}”` : null,
+          l.from_ready ? "From the shelf" : null,
+        ].filter(Boolean).join(" · ");
+        if (note) lineNote.set(l.id as string, note);
+      }
+    }
     return {
       id: o.id,
+      cake,
       displayId: o.display_id,
+      vertical: (o.vertical_type as string | null) ?? "meat",
       status: o.status,
       payment: o.payment_mode,
       paymentStatus: o.payment_status,
@@ -439,6 +465,7 @@ export class AdminOpsService {
         price: Number(i.unit_price_per_kg),
         free: !!i.is_free,
         wasPrice: i.was_price == null ? null : Number(i.was_price),
+        ...(lineNote.has(i.id) ? { note: lineNote.get(i.id) } : {}),
       })),
       timeline: (history ?? []).map((h) => ({ status: h.to_status, note: h.note, at: h.created_at, by: (h.profiles as unknown as Name)?.full_name ?? null })),
       offers: (offers ?? []).map((a) => ({ shop: (a.dealers as unknown as { shop_name: string } | null)?.shop_name ?? "", offeredAt: a.offered_at, respondedAt: a.responded_at, outcome: a.outcome, reason: a.reason })),
@@ -459,15 +486,17 @@ export class AdminOpsService {
     if (!batchId) return null;
     const db = this.db;
     const [{ data: b }, { data: rows }] = await Promise.all([
-      db.from("delivery_batches").select("id, status, slot_start, slot_end, rung_at, rings, delivery_partners(profiles(full_name))").eq("id", batchId).maybeSingle(),
+      db.from("delivery_batches").select("id, dealer_id, status, slot_start, slot_end, rung_at, rings, delivery_partners(profiles(full_name))").eq("id", batchId).maybeSingle(),
       db.from("orders").select("id, display_id, status, rider_id").eq("batch_id", batchId).neq("status", "CANCELLED").order("created_at"),
     ]);
     const orders = rows ?? [];
     if (!b || !orders.length) return null;
     return {
       status: b.status as string,
+      // A bakery's trip: ready orders wait for the delivery time, and riders are called just before it.
+      bakery: (await this.batch.isBakery(b.dealer_id as string)),
       slot: slotLabel(b.slot_start as string, b.slot_end as string),
-      callAt: (await this.batch.releaseAt({ starts_at: b.slot_start as string, ends_at: b.slot_end as string })).toISOString(),
+      callAt: (await this.batch.callAt(b.dealer_id as string, { starts_at: b.slot_start as string, ends_at: b.slot_end as string })).toISOString(),
       rungAt: b.rung_at as string | null,
       rings: Number(b.rings ?? 0),
       rider: orders.some((x) => x.rider_id) ? (b.delivery_partners as unknown as { profiles: Name } | null)?.profiles?.full_name ?? null : null,
@@ -491,7 +520,7 @@ export class AdminOpsService {
   /** Move an unaccepted order to another shop: a chosen one, or the next best. */
   async reassignShop(admin: AdminUser, id: string, dealerId?: string) {
     const db = this.db;
-    const { data: o } = await db.from("orders").select("status, dealer_id").eq("id", id).maybeSingle();
+    const { data: o } = await db.from("orders").select("status, dealer_id, vertical_type").eq("id", id).maybeSingle();
     if (!o) throw new NotFoundException("Order not found");
     if (!["PLACED", "DEALER_ASSIGNED"].includes(o.status)) throw new BadRequestException("The shop has already accepted this order");
     const now = new Date().toISOString();
@@ -507,6 +536,11 @@ export class AdminOpsService {
       await db.from("orders").update({ dealer_id: dealerId }).eq("id", id);
       if (o.status === "PLACED") await this.orders.transition({ orderId: id, to: "DEALER_ASSIGNED", actorId: admin.id, note: "assigned by admin" });
       result = { assigned: true, dealerId };
+    } else if (o.vertical_type === "bakery") {
+      // A bakery order has only its own bakery: "automatic" asks that bakery once more.
+      if (!o.dealer_id) throw new BadRequestException("Choose a bakery for this order");
+      result = await this.assignment.offerTo(id, o.dealer_id as string);
+      if (!result.assigned) throw new BadRequestException("The bakery could not be asked again. Choose another bakery or cancel the order.");
     } else {
       result = await this.assignment.offer(id);
     }
@@ -634,9 +668,9 @@ export class AdminOpsService {
       await db.from("rider_offers").upsert({ order_id: id, rider_id: riderId, outcome: "won", created_at: new Date().toISOString() }, { onConflict: "order_id,rider_id" });
       await this.audit.log(admin.id, "order.assign_rider", id, { rider: riderId, ...(trip ? { trip: b?.id } : {}) });
     }
-    const { data: given } = await db.from("orders").select("payment_mode, est_amount, final_amount").in("id", ids);
+    const { data: given } = await db.from("orders").select("payment_mode, est_amount, final_amount, advance_paid").in("id", ids);
     const shop = (o.dealers as unknown as { shop_name: string } | null)?.shop_name ?? "the shop";
-    const amount = Math.round((given ?? []).filter((x) => x.payment_mode !== "prepaid_upi").reduce((sum, x) => sum + Number(x.final_amount ?? x.est_amount), 0));
+    const amount = Math.round((given ?? []).filter((x) => x.payment_mode !== "prepaid_upi").reduce((sum, x) => sum + dueAtDoor(x), 0));
     const money = amount ? { en: `collect ₹${amount}${trip ? " in all" : ""}`, ta: `${trip ? "மொத்தம் " : ""}₹${amount} வசூலிக்கவும்` } : { en: "paid online", ta: "ஆன்லைனில் செலுத்தப்பட்டது" };
     void this.push.toProfiles(
       [r.profile_id as string],

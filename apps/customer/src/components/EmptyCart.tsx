@@ -16,7 +16,10 @@ const GROCERY = require("@thanjozmart/assets/images/doodle-grocery.webp");
  */
 export function EmptyCart({ onBrowse }: { onBrowse: () => void }) {
   const { c } = useTheme();
-  const grocery = useContext(AccentContext) === "grocery";
+  const section = useContext(AccentContext);
+  const bakery = section === "bakery";
+  // Bakery borrows the plain basket picture and has its own words.
+  const grocery = section === "grocery" || bakery;
   const t = useT();
   const insets = useSafeAreaInsets();
   return (
@@ -29,7 +32,7 @@ export function EmptyCart({ onBrowse }: { onBrowse: () => void }) {
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 14, padding: 24 }}>
         {grocery ? <Image source={GROCERY} accessible={false} resizeMode="contain" style={{ width: 280, height: 190 }} /> : <EmptyBasket size={250} />}
         <AppText variant="title" numberOfLines={1}>{t("cartEmpty")}</AppText>
-        <AppText muted style={{ textAlign: "center", maxWidth: 280, marginTop: -6 }}>{t(grocery ? "cartEmptySubGrocery" : "cartEmptySub")}</AppText>
+        <AppText muted style={{ textAlign: "center", maxWidth: 280, marginTop: -6 }}>{t(bakery ? "bk_cartEmptySub" : grocery ? "cartEmptySubGrocery" : "cartEmptySub")}</AppText>
         <View style={{ width: 220, marginTop: 4 }}>
           <Button label={t("browseProducts")} size="sm" onPress={onBrowse} />
         </View>

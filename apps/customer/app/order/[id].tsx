@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, View, useWindowDimensions } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { ARRIVING_KM, CUSTOMER_CANCELLABLE, ORDER_STATUSES, isHeldSlotOrder, etaMinutesRange, haversineKm, roadKmLeft, supportClosesAt, type OrderStatus } from "@thanjozmart/shared";
+import { ARRIVING_KM, ORDER_STATUSES, customerCanCancel, isHeldSlotOrder, etaMinutesRange, haversineKm, roadKmLeft, supportClosesAt, type OrderStatus } from "@thanjozmart/shared";
 import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
+import { CakeArt } from "@/components/CakeBits";
 import { Icon } from "@/components/Icon";
 import { StatusBadge } from "@/components/StatusBadge";
 import { ErrorState, Skeleton } from "@/components/States";
@@ -70,9 +71,14 @@ export default function OrderDetailScreen() {
   const cancel = useCancelOrder();
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
-  const canCancel = !!o && CUSTOMER_CANCELLABLE.includes(o.status);
+  // Until the shop accepts; a large or bulk bakery order until the shop starts preparing it.
+  const canCancel = !!o && customerCanCancel(o.status, o.cancel_until);
+  const bakeryOrder = o?.vertical_type === "bakery";
+  // A custom cake: the advance is already with the bakery, so only the rest is paid at the door.
+  const advance = Number(o?.advance_paid ?? 0);
+  const due = o ? Math.max(0, Number(o.final_amount ?? o.est_amount) - advance) : 0;
   // Adding to a placed order (add_order_items) is meat-only; a grocery basket is one shop's listing.
-  const canAddMore = canCancel && o?.vertical_type !== "grocery";
+  const canAddMore = canCancel && o?.vertical_type !== "grocery" && !bakeryOrder;
   const groceryOrder = o?.vertical_type === "grocery";
   const accent = c.primary;
   const accentText = c.price;
@@ -122,7 +128,7 @@ export default function OrderDetailScreen() {
   const back = () => (router.canGoBack() ? router.back() : router.replace("/(tabs)/orders"));
 
   return (
-    <Accent value={o?.vertical_type === "grocery" ? "grocery" : "meat"}>
+    <Accent value={o?.vertical_type === "grocery" ? "grocery" : bakeryOrder ? "bakery" : "meat"}>
     <View style={{ flex: 1, backgroundColor: c.ground }}>
       <ScrollView
         contentContainerStyle={{ paddingBottom: 32 + insets.bottom }}
@@ -151,7 +157,7 @@ export default function OrderDetailScreen() {
             </View>
 
             {arrived ? (
-              <ArrivedPanel amount={Number(o.final_amount ?? o.est_amount)} paymentMode={o.payment_mode} otp={otp.data ?? null} riderPhone={riderContact.data?.phone ?? undefined} />
+              <ArrivedPanel amount={due} paymentMode={o.payment_mode} otp={otp.data ?? null} riderPhone={riderContact.data?.phone ?? undefined} />
             ) : (
             <View style={{ marginTop: -36, marginHorizontal: 16, padding: 18, borderRadius: 24, backgroundColor: c.surface, elevation: 8, shadowColor: "#000", shadowOpacity: 0.12, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, gap: 12 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -194,7 +200,7 @@ export default function OrderDetailScreen() {
                   <Icon name="receipt" color={accent} size={20} />
                   <View style={{ flex: 1 }}>
                     <AppText variant="bodyBold" numberOfLines={1} style={{ fontSize: 14 }}>
-                      {t(o.payment_mode === "cod" ? "keepCashReady" : "payUpiAtDoor", { amount: Math.round(Number(o.final_amount ?? o.est_amount)) })}
+                      {t(o.payment_mode === "cod" ? "keepCashReady" : "payUpiAtDoor", { amount: Math.round(due) })}
                     </AppText>
                     <AppText variant="caption" muted numberOfLines={1}>{t(o.payment_mode === "cod" ? "payCod" : "payUpi")}</AppText>
                   </View>
@@ -249,9 +255,10 @@ export default function OrderDetailScreen() {
           ) : null}
 
           {showTimeline && o ? (
-            o.vertical_type === "grocery" ? (
+            o.vertical_type === "grocery" || bakeryOrder ? (
               isCancelled ? null : (
                 <GroceryTracker
+                  bakery={bakeryOrder}
                   status={o.status}
                   held={isHeldSlotOrder({ vertical: o.vertical_type, quick: o.is_quick, status: o.status, slotStart: o.delivery_slots?.starts_at })}
                   window={o.delivery_slots ? `${dayLabel(o.delivery_slots.starts_at, { today: t("today"), tomorrow: t("tomorrow") })} · ${slotWindow(o.delivery_slots.starts_at, o.delivery_slots.ends_at)}` : null}
@@ -267,7 +274,7 @@ export default function OrderDetailScreen() {
           ) : null}
 
           {/* Ordered for a later day: price may change; when it went up, keep or cancel free */}
-          {o && o.vertical_type !== "grocery" && !isCancelled && (o.price_state || o.price_change) ? (
+          {o && o.vertical_type !== "grocery" && !bakeryOrder && !isCancelled && (o.price_state || o.price_change) ? (
             <PriceChangeCard orderId={o.id} state={o.price_state ?? null} change={o.price_change ?? null} />
           ) : null}
 
@@ -363,6 +370,13 @@ export default function OrderDetailScreen() {
                         {unit === "kg" ? "" : pack || t("perPiece").replace("/", "")}
                         {it.size ? ` · ${t(it.size === "small" ? "sizeSmall" : it.size === "medium" ? "sizeMedium" : "sizeLarge")}` : ""}
                       </AppText>
+                      {/* Bakery: what was picked, and the words for the cake */}
+                      {it.choices?.length || it.egg_choice ? (
+                        <AppText variant="caption" muted>
+                          {[...(it.choices ?? []).map((ch) => localName({ name: ch.choice, name_ta: ch.choice_ta }) + (ch.extra ? ` (+₹${ch.extra})` : "")), it.egg_choice ? t(it.egg_choice === "eggless" ? "bk_eggless" : "bk_withEgg") : null].filter(Boolean).join(" · ")}
+                        </AppText>
+                      ) : null}
+                      {it.cake_message ? <AppText variant="caption" color={c.price}>{t("bk_messageOnCake")}: “{it.cake_message}”</AppText> : null}
                     </View>
                     <AppText variant="bodyBold" numberOfLines={1} color={it.is_free ? c.successText : undefined} style={{ fontSize: 13 }}>{it.is_free ? t("free") : `₹ ${Math.round(Number(it.unit_price_per_kg) * qty)}`}</AppText>
                   </View>
@@ -380,12 +394,31 @@ export default function OrderDetailScreen() {
                   <AppText variant="bodyBold" color={c.successText} style={{ fontSize: 13 }}>− ₹ {Number(o.discount_amount)}</AppText>
                 </View>
               ) : null}
+              {advance > 0 ? (
+                <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+                  <AppText variant="caption" color={c.successText}>{t("ck_advancePaid")}</AppText>
+                  <AppText variant="bodyBold" color={c.successText} style={{ fontSize: 13 }}>− ₹ {advance}</AppText>
+                </View>
+              ) : null}
               <View style={{ height: 1, backgroundColor: c.border }} />
               <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
                 <AppText variant="bodyBold" style={{ flex: 1 }}>{t("toPay")} · {t(o.payment_mode === "cod" ? "payCod" : "payUpi")}</AppText>
-                <AppText variant="price" color={c.price} style={{ fontSize: 20, lineHeight: 25 }}>₹ {Number(o.final_amount ?? o.est_amount)}</AppText>
+                <AppText variant="price" color={c.price} style={{ fontSize: 20, lineHeight: 25 }}>₹ {due}</AppText>
               </View>
             </View>
+          ) : null}
+
+          {o?.cake_request_id ? (
+            <Pressable onPress={() => router.push(`/bakery/custom/${o.cake_request_id}`)} accessibilityRole="button" style={{ ...card, flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: c.tintSoft, borderColor: c.tint }}>
+              <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: c.surface, alignItems: "center", justifyContent: "center" }}>
+                <CakeArt size={32} />
+              </View>
+              <View style={{ flex: 1, gap: 2 }}>
+                <AppText variant="subtitle" numberOfLines={1}>{t("ck_customBadge")}</AppText>
+                <AppText variant="caption" muted numberOfLines={2}>{t("ck_seeDesign")}</AppText>
+              </View>
+              <Icon name="chevronRight" color={c.muted} size={16} />
+            </Pressable>
           ) : null}
 
           {canAddMore ? (
@@ -412,10 +445,20 @@ export default function OrderDetailScreen() {
             <AppText variant="caption" muted style={{ textAlign: "center", lineHeight: 17, paddingHorizontal: 12 }}>{t("helpClosed")}</AppText>
           )}
 
+          {/* A large or bulk bakery order the shop has started on: say why there is no cancel button */}
+          {o && bakeryOrder && o.cancel_until === "prepare" && !canCancel && ["PACKING", "PACKED", "RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY"].includes(o.status) ? (
+            <AppText variant="caption" muted style={{ textAlign: "center", lineHeight: 17, paddingHorizontal: 12 }}>{t("bk_noCancelNow")}</AppText>
+          ) : null}
+
+          {/* A custom cake is made for this customer alone: cancelling goes through support */}
+          {o?.cake_request_id && !["DELIVERED", "CANCELLED", "REFUNDED", "RETURNED"].includes(o.status) ? (
+            <AppText variant="caption" muted style={{ textAlign: "center", lineHeight: 17, paddingHorizontal: 12 }}>{t("ck_cancelCustom")}</AppText>
+          ) : null}
+
           {canCancel ? (
             <View style={{ gap: 6, alignItems: "center" }}>
               <Button label={t("cancelOrder")} variant="outline" danger onPress={() => { setCancelError(null); setCancelOpen(true); }} style={{ alignSelf: "stretch" }} />
-              <AppText variant="caption" muted numberOfLines={1}>{t("cancelUntil")}</AppText>
+              <AppText variant="caption" muted numberOfLines={2} style={{ textAlign: "center" }}>{t(o?.cancel_until === "prepare" ? "bk_cancelUntilPrepare" : "cancelUntil")}</AppText>
             </View>
           ) : null}
         </View>

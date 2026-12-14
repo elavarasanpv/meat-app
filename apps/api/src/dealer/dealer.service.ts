@@ -7,7 +7,7 @@ import { withProductShapes } from "../orders/item-shape";
 import { PushService } from "../push/push.service";
 import { OffersService } from "../offers/offers.service";
 import { OrdersService } from "../orders/orders.service";
-import { AssignmentService, istDay } from "./assignment.service";
+import { AssignmentService, BAKERY_PREP_DEFAULT_MIN, BAKERY_READY_LEAD_MIN, istDay } from "./assignment.service";
 import { RiderRingService } from "./rider-ring.service";
 import { BatchService } from "./batch.service";
 
@@ -102,12 +102,38 @@ export class DealerService {
     // Grocery offers not yet accepted show what the app charge will be under today's rule
     // (orders accepted before the charge existed have none).
     const groceryRule = (orders ?? []).some((o) => o.vertical_type === "grocery" && o.status === "DEALER_ASSIGNED") ? await this.appChargeRule(dealerId, "grocery") : null;
+    const bakeryRule = (orders ?? []).some((o) => o.vertical_type === "bakery" && o.status === "DEALER_ASSIGNED") ? await this.appChargeRule(dealerId, "bakery") : null;
+
+    // Bakery: which orders are custom cakes (made from a customer's design, advance already paid to the shop).
+    // Asked separately and only for a bakery, so every other shop's list is read exactly as before.
+    const cakeOf = new Map<string, { requestId: string; advance: number }>();
+    const bakeryIds = (orders ?? []).filter((o) => o.vertical_type === "bakery").map((o) => o.id as string);
+    // What the customer chose on each bakery line (flavour, shape, egg or eggless, the words on
+    // the cake), whether it comes from the shelf, and what is inside a combo.
+    type BakeryLine = { choices: unknown; egg_choice: string | null; cake_message: string | null; from_ready: boolean; combo_parts: unknown };
+    const bakeryLine = new Map<string, BakeryLine>();
+    const prepOf = new Map<string, number | null>();
+    if (bakeryIds.length) {
+      const [{ data: cakes }, { data: lines }, { data: preps }] = await Promise.all([
+        db.from("orders").select("id, cake_request_id, advance_paid").in("id", bakeryIds).not("cake_request_id", "is", null),
+        db.from("order_items").select("id, choices, egg_choice, cake_message, from_ready, combo_parts").in("order_id", bakeryIds),
+        db.from("orders").select("id, prep_minutes").in("id", bakeryIds),
+      ]);
+      for (const x of cakes ?? []) cakeOf.set(x.id as string, { requestId: x.cake_request_id as string, advance: Number(x.advance_paid ?? 0) });
+      for (const l of lines ?? []) bakeryLine.set(l.id as string, { choices: l.choices, egg_choice: l.egg_choice as string | null, cake_message: l.cake_message as string | null, from_ready: !!l.from_ready, combo_parts: l.combo_parts });
+      for (const x of preps ?? []) prepOf.set(x.id as string, x.prep_minutes == null ? null : Number(x.prep_minutes));
+    }
 
     // Slot orders in hand: when the "time to pack" reminders begin (the slot's "Remind shop" setting).
     const remindFrom = new Map<string, string>();
     for (const o of orders ?? []) {
       const slot = (Array.isArray(o.delivery_slots) ? o.delivery_slots[0] : o.delivery_slots) as { starts_at: string; ends_at: string } | null;
       if (!slot || o.is_quick || !o.ready_by || (o.status !== "ACCEPTED" && o.status !== "PACKING")) continue;
+      // Bakery: reminded shortly before riders are called for the delivery time.
+      if (o.vertical_type === "bakery") {
+        remindFrom.set(o.id, new Date(slotSendAt(slot.starts_at).getTime() - 30 * 60_000).toISOString());
+        continue;
+      }
       const rules = await this.assignment.slotRules(slot.starts_at);
       const from = Math.min(new Date(slot.ends_at).getTime() - rules.remindMin * 60_000, new Date(o.ready_by).getTime());
       remindFrom.set(o.id, new Date(from).toISOString());
@@ -119,6 +145,7 @@ export class DealerService {
         // grocery lines snapshot the shop price; meat reads the current dealer_products price
         shop_price_per_kg: it.shop_unit_price != null ? Number(it.shop_unit_price) : shopPrice.get(it.product_id as string) ?? Number(it.unit_price_per_kg),
         photo_path: photoOf.get(it.id as string) ?? null,
+        ...(bakeryLine.has(it.id as string) ? bakeryLineShape(bakeryLine.get(it.id as string)!) : {}),
       }));
       let appCharge = o.app_charge == null ? null : Number(o.app_charge);
       let basis = o.app_charge_basis as string | null;
@@ -126,6 +153,11 @@ export class DealerService {
         const t = lineTotals(items);
         appCharge = appChargeFor(groceryRule, t.items, t.shop);
         basis = appChargeBasis(groceryRule) || null;
+      }
+      if (appCharge == null && o.vertical_type === "bakery" && o.status === "DEALER_ASSIGNED" && bakeryRule) {
+        const t = lineTotals(items);
+        appCharge = appChargeFor(bakeryRule, t.items, t.shop);
+        basis = appChargeBasis(bakeryRule) || null;
       }
       return {
         ...o,
@@ -136,6 +168,9 @@ export class DealerService {
         rider: rider_id ? riderOf.get(rider_id) ?? null : null,
         accept_deadline: deadlines.get(o.id) ?? null,
         pack_remind_at: remindFrom.get(o.id) ?? null,
+        cake_request_id: cakeOf.get(o.id)?.requestId ?? null,
+        advance_paid: cakeOf.get(o.id)?.advance ?? 0,
+        ...(o.vertical_type === "bakery" ? { prep_minutes: prepOf.get(o.id) ?? null } : {}),
         order_items: items,
       };
     });
@@ -262,6 +297,7 @@ export class DealerService {
 
     const { data: o } = await db.from("orders").select("vertical_type, est_amount, is_quick, delivery_slots(starts_at, ends_at)").eq("id", input.orderId).single();
     const slot = (Array.isArray(o?.delivery_slots) ? o?.delivery_slots[0] : o?.delivery_slots) as { starts_at: string; ends_at: string } | null | undefined;
+    if (o?.vertical_type === "bakery") return this.acceptBakery(profileId, dealer.id, input.orderId, assignment.id, Number(o.est_amount), slot ?? null);
     // A slot order is packed for its slot, so no minutes are asked. Meat and
     // grocery are both due when the rider leaves ("Send rider" minutes before
     // the slot ends).
@@ -320,6 +356,45 @@ export class DealerService {
     return { orderId: input.orderId, readyBy, scheduled };
   }
 
+  /**
+   * A bakery accepts with one tap: the order is made for its delivery time.
+   * It must be ready half an hour before that time starts (riders are called
+   * 15 minutes before it), the bakery is reminded when to start, the app
+   * charge is fixed from today's rule, and the order joins the bakery's trip
+   * for that time so one rider takes everything that goes then.
+   */
+  private async acceptBakery(profileId: string, dealerId: string, orderId: string, assignmentId: string, estAmount: number, slot: { starts_at: string; ends_at: string } | null) {
+    const db = this.supabase.admin;
+    const now = Date.now();
+    const { data: more } = await db.from("orders").select("prep_minutes").eq("id", orderId).maybeSingle();
+    const prepMin = Number(more?.prep_minutes ?? 0) || BAKERY_PREP_DEFAULT_MIN;
+    // Accepted late: it still needs its time to be made.
+    const readyAt = slot ? Math.max(new Date(slot.starts_at).getTime() - BAKERY_READY_LEAD_MIN * 60_000, now + prepMin * 60_000) : now + prepMin * 60_000;
+    const readyBy = new Date(readyAt).toISOString();
+    await this.orders.transition({ orderId, to: "ACCEPTED", actorId: profileId, note: slot ? "bakery: accepted for the delivery time" : `bakery: ready in ${prepMin} min` });
+    const { data: lines } = await db.from("order_items").select("requested_kg, actual_kg, unavailable, unit_price_per_kg, shop_unit_price").eq("order_id", orderId);
+    const rule = await this.appChargeRule(dealerId, "bakery");
+    const t = lineTotals((lines ?? []).map((l) => ({ ...l, shop_price_per_kg: l.shop_unit_price ?? l.unit_price_per_kg })));
+    // "Time to prepare" comes when the work must begin; no reminder when that is already now.
+    const startAt = readyAt - prepMin * 60_000;
+    const scheduled = startAt - now > 10 * 60_000;
+    const { error } = await db
+      .from("orders")
+      .update({
+        ready_by: readyBy,
+        dealer_id: dealerId,
+        final_amount: estAmount,
+        app_charge: appChargeFor(rule, t.items, t.shop),
+        app_charge_basis: appChargeBasis(rule) || null,
+        prep_remind_at: scheduled ? new Date(startAt).toISOString() : null,
+      })
+      .eq("id", orderId);
+    if (error) console.warn("[dealer] bakery accept not saved in full", error.message);
+    if (slot) await this.batch.attach(orderId, dealerId, slot);
+    await db.from("order_assignments").update({ outcome: "accepted", responded_at: new Date().toISOString() }).eq("id", assignmentId);
+    return { orderId, readyBy, scheduled };
+  }
+
   /** Turn the order down; it is immediately offered to the next shop. */
   async reject(profileId: string, input: DealerRejectInput) {
     const dealer = await this.resolveDealer(profileId);
@@ -330,7 +405,27 @@ export class DealerService {
       .update({ outcome: "rejected", reason, responded_at: new Date().toISOString() })
       .eq("id", assignment.id);
     const next = await this.assignment.offer(input.orderId);
+    // A bakery order has no other shop to go to: the admin is told and decides (another bakery, or cancel).
+    if (dealer.store_type === "bakery" && !next.assigned) void this.tellAdminsBakeryRejected(input.orderId, dealer.id, reason);
     return { orderId: input.orderId, passedOn: next.assigned };
+  }
+
+  private async tellAdminsBakeryRejected(orderId: string, dealerId: string, reason: string) {
+    try {
+      const db = this.supabase.admin;
+      const [{ data: o }, { data: shop }] = await Promise.all([
+        db.from("orders").select("display_id").eq("id", orderId).maybeSingle(),
+        db.from("dealers").select("shop_name").eq("id", dealerId).maybeSingle(),
+      ]);
+      await this.push.toRoles(["admin"], {
+        title: `Bakery order ${o?.display_id ?? ""} was rejected`,
+        body: `${shop?.shop_name ?? "The bakery"} cannot do it (${reason}). Give it to another bakery or cancel it.`,
+        data: { kind: "order", orderId },
+        channelId: "orders",
+      });
+    } catch (e) {
+      console.warn("[dealer] bakery reject alert", (e as Error).message);
+    }
   }
 
   /**
@@ -433,7 +528,20 @@ export class DealerService {
   async packed(profileId: string, orderId: string) {
     const dealer = await this.resolveDealer(profileId);
     const db = this.supabase.admin;
-    const order = await this.ownedOrder(orderId, dealer.id, ["PACKING"]);
+    // A bakery may say "ready" without first saying "preparing"; everyone else packs from PACKING only.
+    const order = await this.ownedOrder(orderId, dealer.id, ["ACCEPTED", "PACKING"]);
+    if (order.status === "ACCEPTED" && order.vertical_type !== "bakery") throw new ConflictException(`Order is ${order.status}`);
+
+    // Bakery: nothing to weigh. The bill is the estimate. The order waits at the shop for its
+    // promised time: it is in the shop's trip for that delivery time (BatchService), so riders
+    // are called just before the time, once, for every order of the shop that goes then.
+    if (order.vertical_type === "bakery") {
+      const finalAmount = Number(order.est_amount);
+      await db.from("orders").update({ final_amount: finalAmount }).eq("id", orderId);
+      const result = await this.orders.transition({ orderId, to: "PACKED", actorId: profileId, note: "bakery: ready" });
+      await this.batch.onPacked(orderId);
+      return { ...result, finalAmount };
+    }
 
     // Grocery: no scale photos. The bill is the estimate as it stands now
     // (an item marked unavailable while packing has already come off it).
@@ -523,7 +631,7 @@ export class DealerService {
    * Orders this shop has for these days: accepted ones not packed yet, offers
    * it has not answered and slot orders kept for it. A quick order counts for today.
    */
-  private async ordersInHand(dealerId: string, vertical: "meat" | "grocery", days: Set<string>) {
+  private async ordersInHand(dealerId: string, vertical: "meat" | "grocery" | "bakery", days: Set<string>) {
     const db = this.supabase.admin;
     const cols = "id, display_id, status, dealer_id, is_quick, created_at, delivery_slots(starts_at, ends_at)";
     const [{ data: mine }, { data: offered }] = await Promise.all([
@@ -580,7 +688,8 @@ export class DealerService {
       sent += 1;
       // Out of the slot trip, so the rider does not wait for it.
       await db.from("orders").update({ batch_id: null }).eq("id", orderId).not("batch_id", "is", null);
-      if (dealer.store_type === "grocery") continue;
+      // Grocery and bakery stay put: the shop was picked for its items and prices.
+      if (dealer.store_type !== "meat") continue;
       if (offered) {
         await db.from("order_assignments").update({ outcome: "rejected", reason: `closing: ${input.reason}`, responded_at: now }).eq("id", offer!.id);
         await this.assignment.offer(orderId).catch((e) => console.error("[dealer] cant-do offer", e));
@@ -701,4 +810,17 @@ function lineTotals(items: Record<string, unknown>[]) {
     shop += Math.round(Number(it.shop_price_per_kg) * qty);
   }
   return { items: total, shop };
+}
+
+/** A bakery line as the shop app reads it: what was chosen, whether it is on the shelf, what a combo holds. */
+function bakeryLineShape(l: { choices: unknown; egg_choice: string | null; cake_message: string | null; from_ready: boolean; combo_parts: unknown }) {
+  const choices = (Array.isArray(l.choices) ? l.choices : []) as { name?: string; name_ta?: string | null; choice?: string; choice_ta?: string | null }[];
+  const parts = (Array.isArray(l.combo_parts) ? l.combo_parts : []) as { name?: string; name_ta?: string | null; pack_size?: string | null; qty?: number }[];
+  return {
+    choices: choices.filter((c) => c.choice).map((c) => ({ name: String(c.name ?? ""), name_ta: c.name_ta ?? null, choice: String(c.choice), choice_ta: c.choice_ta ?? null })),
+    egg_choice: l.egg_choice,
+    cake_message: l.cake_message,
+    from_ready: l.from_ready,
+    combo_parts: parts.map((p) => ({ name: String(p.name ?? ""), name_ta: p.name_ta ?? null, pack_size: p.pack_size ?? null, qty: Number(p.qty ?? 1) })),
+  };
 }

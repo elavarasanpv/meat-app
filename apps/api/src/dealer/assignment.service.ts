@@ -1,5 +1,5 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
-import { SCHEDULED_AFTER_MIN, SHOP_REGION_KM, haversineKm, isHeldSlotOrder, shopServes } from "@thanjozmart/shared";
+import { SCHEDULED_AFTER_MIN, SHOP_REGION_KM, haversineKm, isHeldSlotOrder, shopServes, slotSendAt } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { PushService } from "../push/push.service";
 import { OrdersService } from "../orders/orders.service";
@@ -25,6 +25,18 @@ const RERING_EVERY_MIN = 5;
 const RERING_FOR_MIN = 30;
 /** …and again from this long before the delivery slot (the morning ring for a night order). */
 const SLOT_RING_MIN = 120;
+/**
+ * A bakery order is often for days ahead, so its shop is not rung all night:
+ * after the first half hour it is rung this often, and only in the day time.
+ */
+const BAKERY_RERING_MIN = 30;
+const BAKERY_RING_HOURS = { from: 7, until: 22 };
+/** A bakery is reminded to have a delivery time's orders ready from this long before riders are called. */
+const BAKERY_READY_REMIND_MIN = 30;
+/** No preparation time on the order (shelf items): the "time to prepare" reminder comes this long before it must be ready. */
+export const BAKERY_PREP_DEFAULT_MIN = 30;
+/** A bakery order is ready this long before its delivery time starts (riders are called 15 minutes before). */
+export const BAKERY_READY_LEAD_MIN = 30;
 
 const IST_MS = 5.5 * 3600_000;
 type Slot = { starts_at: string; ends_at: string };
@@ -56,6 +68,12 @@ const worksOn = (workDays: number[] | null | undefined, day: string) => !workDay
  * leaves ("Send rider" minutes before the slot ends). From "Remind shop"
  * minutes before the slot ends the shop is rung until everything for the slot
  * is packed.
+ *
+ * Bakery: the basket was priced at one bakery, so the order goes to that
+ * bakery at once (a cake needs its preparation time) and to nobody else. An
+ * unanswered offer stays and the bakery is rung again; a rejected one waits
+ * for the admin. Once accepted, the bakery is reminded when to start, and
+ * again shortly before riders are called (15 minutes before the delivery time).
  */
 @Injectable()
 export class AssignmentService implements OnModuleInit, OnModuleDestroy {
@@ -173,7 +191,7 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
    * address takes orders. Empty when no shop serves it at all. With a meat
    * basket (`productIds`): the days on which no single shop can do all of it.
    */
-  async closedDays(addressId: string, vertical: "meat" | "grocery" = "meat", productIds?: string[]): Promise<Set<string>> {
+  async closedDays(addressId: string, vertical: "meat" | "grocery" | "bakery" = "meat", productIds?: string[]): Promise<Set<string>> {
     const db = this.supabase.admin;
     const { data: a } = await db.from("addresses").select("pincode, lat, lng").eq("id", addressId).maybeSingle();
     if (!a) return new Set();
@@ -183,7 +201,11 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
       // No function yet (migration 0068 not run): the plain shop days below.
       if (!cart.error) return closed(cart.data);
     }
-    const { data, error } = await db.rpc(vertical === "grocery" ? "grocery_open_days" : "meat_open_days", { p_pincode: a.pincode, p_lat: a.lat, p_lng: a.lng });
+    // Bakery is ordered up to 30 days ahead.
+    const { data, error } =
+      vertical === "bakery"
+        ? await db.rpc("section_open_days", { p_vertical: "bakery", p_pincode: a.pincode, p_lat: a.lat, p_lng: a.lng, p_days: 31 })
+        : await db.rpc(vertical === "grocery" ? "grocery_open_days" : "meat_open_days", { p_pincode: a.pincode, p_lat: a.lat, p_lng: a.lng });
     // No function yet (migration not run): nothing is closed.
     if (error) return new Set();
     return closed(data);
@@ -192,7 +214,10 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
   /** The slot's two buffers, set by the admin. Both count back from the slot END. */
   async slotRules(slotStart: string): Promise<{ remindMin: number; releaseMin: number }> {
     const hour = new Date(new Date(slotStart).getTime() + IST_MS).getUTCHours();
-    const { data: w } = await this.supabase.admin.from("slot_windows").select("remind_min, release_min").eq("start_hour", hour).order("is_active", { ascending: false }).limit(1).maybeSingle();
+    // Only the windows meat and grocery share: a bakery window starting at the same hour is not theirs.
+    // select("*"): vertical_type is new (migration 0071) and is simply missing before it is run.
+    const { data: ws } = await this.supabase.admin.from("slot_windows").select("*").eq("start_hour", hour).order("is_active", { ascending: false });
+    const w = (ws ?? []).find((x) => !x.vertical_type);
     return { remindMin: Number(w?.remind_min ?? 45), releaseMin: Number(w?.release_min ?? 30) };
   }
 
@@ -221,6 +246,9 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
       }
       return this.offerTo(orderId, order.dealer_id);
     }
+    // Bakery: the basket was priced at this one bakery. Its offer stays until it answers;
+    // when it said no (or the offer is gone) the order waits for the admin.
+    if (order.vertical_type === "bakery") return { assigned: false };
     const addr = order.addresses as unknown as Addr | null;
     if (!addr) return { assigned: false };
 
@@ -322,9 +350,11 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
           await this.offer(a.order_id);
           continue;
         }
+        const bakery = o.vertical_type === "bakery";
         // Meat: the offer stays. Show the order to every other shop that can
         // serve it (also one that opened or restocked since), once per sweep.
-        if (!shared.has(a.order_id)) {
+        // Bakery: the offer stays with its one bakery.
+        if (!bakery && !shared.has(a.order_id)) {
           shared.add(a.order_id);
           await this.offer(a.order_id, { all: true });
         }
@@ -334,8 +364,15 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
         const slot = one(o.delivery_slots);
         const fresh = t - new Date(a.offered_at).getTime() <= RERING_FOR_MIN * 60_000;
         const nearSlot = !!slot && t >= new Date(slot.starts_at).getTime() - SLOT_RING_MIN * 60_000 && t <= new Date(slot.ends_at).getTime();
-        if (!fresh && !nearSlot) continue;
-        const before = new Date(t - RERING_EVERY_MIN * 60_000).toISOString();
+        // A bakery order can be for days ahead: after the first half hour it is rung
+        // every half hour, in the day time, until the bakery answers or the time has passed.
+        const hour = new Date(t + IST_MS).getUTCHours();
+        const dayTime = hour >= BAKERY_RING_HOURS.from && hour < BAKERY_RING_HOURS.until;
+        const steady = bakery && !fresh && !nearSlot && dayTime && (!slot || t <= new Date(slot.ends_at).getTime());
+        if (!fresh && !nearSlot && !steady) continue;
+        // No rings at night for a bakery: the first one went out when the order was placed.
+        if (bakery && !dayTime) continue;
+        const before = new Date(t - (steady ? BAKERY_RERING_MIN : RERING_EVERY_MIN) * 60_000).toISOString();
         // Claim the ring first, so two sweeps never ring twice. No column yet (migration 0043 not run): no re-rings.
         const { data: claimed, error } = await db
           .from("order_assignments")
@@ -362,12 +399,21 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
         .eq("status", "PLACED")
         // Waiting for the customer to accept a new price: not sent to a shop until they do.
         .or("price_state.is.null,price_state.neq.asked")
-        .in("vertical_type", ["meat", "grocery"])
+        .in("vertical_type", ["meat", "grocery", "bakery"])
         .gte("created_at", new Date(t - WAITING_FOR_H * 3600_000).toISOString())
         .order("created_at")
         .limit(100);
       for (const o of waiting ?? []) {
         const slot = one(o.delivery_slots as Slot | Slot[] | null);
+        // A bakery order goes to its bakery the moment it is placed. Still here: that
+        // offer failed (a restart, a network slip), so it is made now.
+        if (o.vertical_type === "bakery") {
+          if (o.dealer_id && (!slot || t <= new Date(slot.ends_at).getTime())) {
+            const r = await this.offerTo(o.id, o.dealer_id).catch(() => ({ assigned: false }));
+            if (r.assigned) console.log(`[assign] bakery order ${o.id} sent to its shop`);
+          }
+          continue;
+        }
         if (o.vertical_type === "grocery" && (o.is_quick || !slot)) continue;
         if (isHeldSlotOrder({ vertical: o.vertical_type, quick: o.is_quick, status: "PLACED", slotStart: slot?.starts_at }, t)) {
           if (!o.dealer_id && o.vertical_type === "meat") await this.reserve(o.id);
@@ -382,7 +428,7 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
       // For-later orders the shop accepted earlier: ring it when it is time to prepare.
       const { data: due } = await db
         .from("orders")
-        .select("id, display_id, delivery_slots(starts_at, ends_at), dealers(profile_id)")
+        .select("id, display_id, vertical_type, ready_by, delivery_slots(starts_at, ends_at), dealers(profile_id)")
         .eq("status", "ACCEPTED")
         .lte("prep_remind_at", now)
         .or("price_state.is.null,price_state.neq.asked")
@@ -392,7 +438,7 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
         if (!mine?.length) continue;
         const profileId = one(o.dealers as { profile_id: string } | { profile_id: string }[] | null)?.profile_id;
         const slot = one(o.delivery_slots as { starts_at: string; ends_at: string } | { starts_at: string; ends_at: string }[] | null);
-        if (profileId) void this.remindShop(o.id, o.display_id, profileId, slot ?? null);
+        if (profileId) void this.remindShop(o.id, o.display_id, profileId, slot ?? null, o.vertical_type === "bakery" ? { readyBy: (o.ready_by as string | null) ?? null } : undefined);
       }
 
       await this.packRings().catch((e) => console.error("[assign] pack rings", e));
@@ -413,17 +459,18 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
   private async packRings() {
     const { data } = await this.supabase.admin
       .from("orders")
-      .select("id, dealer_id, pack_rung_at, delivery_slots!inner(starts_at, ends_at), dealers(profile_id)")
-      .in("vertical_type", ["meat", "grocery"])
+      .select("id, dealer_id, vertical_type, pack_rung_at, delivery_slots!inner(starts_at, ends_at), dealers(profile_id)")
+      .in("vertical_type", ["meat", "grocery", "bakery"])
       .eq("is_quick", false)
       .in("status", ["ACCEPTED", "PACKING"])
-      .limit(300);
-    const groups = new Map<string, { slot: Slot; profileId: string | null; ids: string[]; rung: number }>();
+      .order("created_at")
+      .limit(500);
+    const groups = new Map<string, { slot: Slot; bakery: boolean; profileId: string | null; ids: string[]; rung: number }>();
     for (const o of data ?? []) {
       const slot = one(o.delivery_slots as unknown as Slot | Slot[] | null);
       if (!slot || !o.dealer_id) continue;
       const key = `${o.dealer_id}|${slot.starts_at}`;
-      const g = groups.get(key) ?? { slot, profileId: one(o.dealers as unknown as { profile_id: string } | { profile_id: string }[] | null)?.profile_id ?? null, ids: [], rung: 0 };
+      const g = groups.get(key) ?? { slot, bakery: o.vertical_type === "bakery", profileId: one(o.dealers as unknown as { profile_id: string } | { profile_id: string }[] | null)?.profile_id ?? null, ids: [], rung: 0 };
       g.ids.push(o.id);
       if (o.pack_rung_at) g.rung = Math.max(g.rung, new Date(o.pack_rung_at).getTime());
       groups.set(key, g);
@@ -432,11 +479,19 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
     const min = 60_000;
     const rules = new Map<string, { remindMin: number; releaseMin: number }>();
     for (const g of groups.values()) {
-      if (!rules.has(g.slot.starts_at)) rules.set(g.slot.starts_at, await this.slotRules(g.slot.starts_at));
-      const r = rules.get(g.slot.starts_at)!;
       const end = new Date(g.slot.ends_at).getTime();
-      const packBy = end - r.releaseMin * min;
-      const first = Math.min(end - r.remindMin * min, packBy);
+      let packBy: number;
+      let first: number;
+      if (g.bakery) {
+        // A bakery's orders are ready when riders are called for the delivery time (15 minutes before it starts).
+        packBy = slotSendAt(g.slot.starts_at).getTime();
+        first = packBy - BAKERY_READY_REMIND_MIN * min;
+      } else {
+        if (!rules.has(g.slot.starts_at)) rules.set(g.slot.starts_at, await this.slotRules(g.slot.starts_at));
+        const r = rules.get(g.slot.starts_at)!;
+        packBy = end - r.releaseMin * min;
+        first = Math.min(end - r.remindMin * min, packBy);
+      }
       // Not time yet, or the deadline has passed (late orders are the admin's to chase).
       if (now < first || now >= packBy + min) continue;
       const ticks = [first, packBy - 10 * min];
@@ -456,16 +511,30 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
       if (!claimed?.length) continue;
-      if (g.profileId) void this.ringPack(g.ids, g.profileId, g.slot, packBy);
+      if (g.profileId) void this.ringPack(g.ids, g.profileId, g.slot, packBy, g.bakery);
     }
   }
 
-  private async ringPack(orderIds: string[], profileId: string, slot: Slot, packBy: number) {
+  private async ringPack(orderIds: string[], profileId: string, slot: Slot, packBy: number, bakery = false) {
     try {
       const n = orderIds.length;
       const left = Math.max(0, Math.round((packBy - Date.now()) / 60_000));
       const by = clockIst(new Date(packBy).toISOString());
       const window = `${clockIst(slot.starts_at)} – ${clockIst(slot.ends_at)}`;
+      if (bakery) {
+        await this.push.toProfiles([profileId], {
+          title: `Get ${n} order${n === 1 ? "" : "s"} ready by ${by}`,
+          body: left > 0 ? `${left} min left · delivery time ${window} · the rider is called at ${by}` : `Time is up · delivery time ${window} · mark it ready, the rider is being called`,
+          ta: {
+            title: `${n} ஆர்டர் · ${by}-க்குள் தயார் செய்யுங்கள்`,
+            body: left > 0 ? `${left} நிமிடம் உள்ளது · டெலிவரி நேரம் ${window} · ${by}-க்கு ரைடர் அழைக்கப்படுவார்` : `நேரம் முடிந்தது · டெலிவரி நேரம் ${window} · தயார் என்று குறிக்கவும், ரைடர் அழைக்கப்படுகிறார்`,
+          },
+          data: { kind: "pack_reminder", orderId: orderIds[0] },
+          channelId: "orders",
+        });
+        console.log(`[assign] bakery ready reminder: ${n} order(s), ${left} min left`);
+        return;
+      }
       await this.push.toProfiles([profileId], {
         title: `Pack ${n} order${n === 1 ? "" : "s"} by ${by}`,
         body: left > 0 ? `${left} min left · slot ${window} · the rider is coming` : `Time is up · slot ${window} · the rider is coming`,
@@ -567,7 +636,8 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
       const id = o?.display_id ?? "";
       const slot = one(o?.delivery_slots as Slot | Slot[] | null | undefined);
       // A meat order for a later slot says so, so the shop does not start cutting at night.
-      const later = o?.vertical_type === "meat" && !!slot && new Date(slot.starts_at).getTime() - Date.now() > SCHEDULED_AFTER_MIN * 60_000;
+      const bakery = o?.vertical_type === "bakery";
+      const later = (o?.vertical_type === "meat" || bakery) && !!slot && new Date(slot.starts_at).getTime() - Date.now() > SCHEDULED_AFTER_MIN * 60_000;
       const when = slot ? slotWords(slot) : null;
       const items = { en: `${n} item${n === 1 ? "" : "s"}`, ta: `${n} பொருள்${n === 1 ? "" : "கள்"}` };
       let en: { title: string; body: string };
@@ -582,8 +652,8 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
         en = { title: `Quick order ${id}`, body: `${items.en} · accept and pack it right away` };
         ta = { title: `விரைவு ஆர்டர் ${id}`, body: `${items.ta} · உடனே ஏற்று பேக் செய்யுங்கள்` };
       } else if (later && when) {
-        en = { title: `New order ${id} for ${when.en}`, body: `${items.en} · accept now, prepare later` };
-        ta = { title: `புதிய ஆர்டர் ${id} · ${when.ta}`, body: `${items.ta} · இப்போது ஏற்கவும், பிறகு தயார் செய்யவும்` };
+        en = { title: `New order ${id} for ${when.en}`, body: `${items.en} · ${bakery ? "accept now, make it for that time" : "accept now, prepare later"}` };
+        ta = { title: `புதிய ஆர்டர் ${id} · ${when.ta}`, body: `${items.ta} · ${bakery ? "இப்போது ஏற்கவும், அந்த நேரத்துக்குத் தயார் செய்யவும்" : "இப்போது ஏற்கவும், பிறகு தயார் செய்யவும்"}` };
       } else {
         en = { title: `New order ${id}`.trim(), body: `${items.en} · please accept now` };
         ta = { title: `புதிய ஆர்டர் ${id}`.trim(), body: `${items.ta} · இப்போதே ஏற்றுக்கொள்ளுங்கள்` };
@@ -594,9 +664,21 @@ export class AssignmentService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async remindShop(orderId: string, displayId: string, profileId: string, slot: { starts_at: string; ends_at: string } | null) {
+  private async remindShop(orderId: string, displayId: string, profileId: string, slot: { starts_at: string; ends_at: string } | null, bakery?: { readyBy: string | null }) {
     try {
       const window = slot ? `${clockIst(slot.starts_at)} – ${clockIst(slot.ends_at)}` : "";
+      if (bakery) {
+        const by = bakery.readyBy ? clockIst(bakery.readyBy) : "";
+        await this.push.toProfiles([profileId], {
+          title: `Time to prepare ${displayId}`,
+          body: [window ? `Delivery time ${window}` : "", by ? `have it ready by ${by}` : "", "start now"].filter(Boolean).join(" · "),
+          ta: { title: `${displayId} தயார் செய்யும் நேரம்`, body: [window ? `டெலிவரி நேரம் ${window}` : "", by ? `${by}-க்குள் தயாராக இருக்க வேண்டும்` : "", "இப்போது தொடங்குங்கள்"].filter(Boolean).join(" · ") },
+          data: { kind: "prep_reminder", orderId },
+          channelId: "orders",
+        });
+        console.log(`[assign] bakery order ${orderId} prep reminder sent`);
+        return;
+      }
       await this.push.toProfiles([profileId], {
         title: `Time to prepare ${displayId}`,
         body: window ? `Delivery slot ${window}. Start cutting now.` : "Start cutting now.",

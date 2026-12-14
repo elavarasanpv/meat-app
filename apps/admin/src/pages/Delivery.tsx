@@ -5,7 +5,7 @@ import { PageHeader } from "../shell/Shell";
 import { IconPlus } from "../ui/icons";
 import { Btn, Chip, Empty, ErrorBox, Field, Modal, Segments, ago, inputCls, inr } from "../ui/kit";
 import { ask } from "../ui/confirm";
-import { TRIP_BUFFER_MIN } from "@thanjozmart/shared";
+import { SLOT_SEND_LEAD_MIN, TRIP_BUFFER_MIN } from "@thanjozmart/shared";
 
 /**
  * Delivery & minimum order. One default rule per vertical (all pincodes),
@@ -44,7 +44,7 @@ export function DeliveryPage() {
   const v = list.find((x) => x.type === tab) ?? list[0];
   return (
     <div className="pb-6">
-      <PageHeader title="Delivery & charges" sub="What customers pay for delivery, the smallest order they can place, and what grocery shops give the app per order. Orders already placed keep their fee." />
+      <PageHeader title="Delivery & charges" sub="What customers pay for delivery, the smallest order they can place, and what grocery and bakery shops give the app per order. Orders already placed keep their fee." />
       <div className="space-y-4 px-4 pt-4 md:px-6">
         <ErrorBox error={q.error} />
         {list.length > 1 && <div className="flex"><Segments value={v?.type ?? tab} onChange={setTab} items={list.map((x) => ({ id: x.type, label: x.label }))} /></div>}
@@ -117,11 +117,12 @@ function VerticalPanel({ v }: { v: VerticalTerms }) {
           )}
         </section>
 
-        <QuickCard v={v} onSaved={refresh} />
+        {/* Bakery has no quick delivery: every order is for a delivery time. */}
+        {v.type !== "bakery" && <QuickCard v={v} onSaved={refresh} />}
 
-        {(v.type === "grocery" || v.type === "meat") && <SlotTripCard v={v} onSaved={refresh} />}
+        {(v.type === "grocery" || v.type === "meat" || v.type === "bakery") && <SlotTripCard v={v} onSaved={refresh} />}
 
-        {v.type === "grocery" && <AppChargeCard v={v} onSaved={refresh} />}
+        {(v.type === "grocery" || v.type === "bakery") && <AppChargeCard v={v} onSaved={refresh} />}
 
         <section className="card">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -315,12 +316,20 @@ function SlotTripCard({ v, onSaved }: { v: VerticalTerms; onSaved: () => void })
   return (
     <section className="card">
       <div className="mb-3">
-        <div className="card-title">Slot trips · one rider per shop and slot</div>
+        <div className="card-title">{v.type === "bakery" ? "Delivery trips · one rider per bakery and delivery time" : "Slot trips · one rider per shop and slot"}</div>
+        {v.type === "bakery" ? (
+          <div className="card-sub">
+            A bakery's orders for the same delivery time go with one rider. An order marked ready early waits at the bakery: riders are called {SLOT_SEND_LEAD_MIN} minutes
+            before the delivery time starts, for every order that is ready then. One still being made holds the others back for 10 minutes at most, then follows on its
+            own. More orders than this number are split into a second trip.
+          </div>
+        ) : (
         <div className="card-sub">
           A shop's {v.type === "meat" ? "meat" : "grocery"} orders for the same delivery time go with one rider. Once all of them are packed, the rider is called if no
           more orders come in for {TRIP_BUFFER_MIN} minutes, or at once when the trip is full. An order taking far longer than the shop usually takes is left to go on
           its own. More orders than this number are split into a second trip. The reminder and leaving times are set for each slot on the Delivery slots page.
         </div>
+        )}
       </div>
       <div className="flex flex-wrap items-end gap-3">
         <div className="w-48">

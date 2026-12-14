@@ -28,7 +28,7 @@ const STEP_ART: Partial<Record<OrderStatus, ImageSourcePropType>> = {
   OUT_FOR_DELIVERY: require("@thanjozmart/assets/images/status-ontheway.webp"),
 };
 /** Grocery reads "Packing" as soon as the shop accepts, so it shows the packing picture then too. */
-function artFor(status: OrderStatus, vertical: "meat" | "grocery"): ImageSourcePropType {
+function artFor(status: OrderStatus, vertical: "meat" | "grocery" | "bakery"): ImageSourcePropType {
   if (vertical === "grocery" && status === "ACCEPTED") return STEP_ART.PACKING!;
   return STEP_ART[status] ?? STEP_ART.PLACED!;
 }

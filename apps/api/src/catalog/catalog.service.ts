@@ -4,8 +4,10 @@ import type {
   CustomProductInput,
   MasterProductInput,
   OwnProductPatchInput,
+  ProductOptionsInput,
 } from "@thanjozmart/shared";
-import { SHOP_REGION_KM, shopServes } from "@thanjozmart/shared";
+import type { CategoryPresetsInput, ChoiceGroupInput, ProductSize } from "@thanjozmart/shared";
+import { CUSTOM_CAKE_PRODUCT_ID, SHOP_REGION_KM, shopServes, tidySizes } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { mapRows, normaliseUnit, parseCsv } from "./csv";
 
@@ -21,10 +23,10 @@ import { mapRows, normaliseUnit, parseCsv } from "./csv";
  * (RLS bypassed) — callers must have resolved the dealer/admin first.
  */
 
-type Vertical = "meat" | "grocery";
+type Vertical = "meat" | "grocery" | "bakery";
 type Actor = { id: string };
 
-type Master = {
+export type Master = {
   id: string;
   vertical_type: Vertical;
   category_id: string | null;
@@ -47,9 +49,60 @@ type Master = {
   is_active: boolean;
   created_at: string;
   updated_at: string;
+  // bakery (0071)
+  variant_group: string | null;
+  weight_kg: number | null;
+  options: DbOptions | null;
+  food_type: "veg" | "nonveg" | null;
+  is_combo: boolean;
+  more_images: string[] | null;
 };
 
-type Listing = {
+/** One choice group as stored: "Flavour" with its choices. */
+export type DbChoice = { name: string; name_ta: string | null; extra_minutes?: number; extra_price?: number };
+export type DbGroup = { name: string; name_ta: string | null; choices: DbChoice[] };
+/** A product's choices as stored on master_products.options. */
+export type DbOptions = { groups?: DbGroup[]; egg?: "egg" | "eggless" | "both" | null; message_max?: number | null };
+/** What a category offers its products, as stored on catalog_categories.presets. */
+export type DbPresets = { sizes?: ProductSize[]; groups?: DbGroup[] };
+
+export function toDbGroups(groups: ChoiceGroupInput[] | null | undefined): DbGroup[] {
+  // What a choice adds (time to make, rupees per unit) is stored only when it adds something.
+  return (groups ?? []).map((g) => ({
+    name: g.name,
+    name_ta: g.nameTa || null,
+    choices: g.choices.map((c) => ({
+      name: c.name,
+      name_ta: c.nameTa || null,
+      ...(c.extraMinutes ? { extra_minutes: c.extraMinutes } : {}),
+      ...(c.extraPrice ? { extra_price: c.extraPrice } : {}),
+    })),
+  }));
+}
+
+/** The category form's sizes and groups → the stored shape; nothing set → null. */
+export function toDbPresets(p: CategoryPresetsInput | null | undefined): DbPresets | null {
+  if (!p) return null;
+  const out: DbPresets = {};
+  const sizes = tidySizes(p.sizes ?? []);
+  const groups = toDbGroups(p.groups);
+  if (sizes.length) out.sizes = sizes;
+  if (groups.length) out.groups = groups;
+  return Object.keys(out).length ? out : null;
+}
+
+/** The form's choices → the stored shape; nothing chosen at all → null. */
+export function toDbOptions(o: ProductOptionsInput | null | undefined): DbOptions | null {
+  if (!o) return null;
+  const groups = toDbGroups(o.groups);
+  const out: DbOptions = {};
+  if (groups.length) out.groups = groups;
+  if (o.egg) out.egg = o.egg;
+  if (o.messageMax) out.message_max = o.messageMax;
+  return Object.keys(out).length ? out : null;
+}
+
+export type Listing = {
   dealer_id: string;
   master_product_id: string;
   shop_price: number;
@@ -61,14 +114,32 @@ type Listing = {
   stock_qty: number | null;
   is_active: boolean;
   updated_at: string;
+  // bakery (0071)
+  eggless_extra: number | null;
+  bulk_shop_price: number | null;
+  bulk_selling_price: number | null;
+  // ready on the shelf (0075): counts only on ready_day
+  ready_qty: number | null;
+  ready_day: string | null;
 };
+type BakeryListingInput = { egglessExtra?: number | null; bulkShopPrice?: number | null; bulkSellingPrice?: number | null; readyQty?: number | null };
 
-const MASTER_COLS =
-  "id, vertical_type, category_id, barcode, name, name_ta, brand, pack_size, unit, min_qty, qty_step, mrp, image_path, card_bg, description, description_ta, scope, status, owner_dealer_id, reviewed_by, reviewed_at, review_note, is_active, created_at, updated_at";
-const LISTING_COLS =
-  "dealer_id, master_product_id, shop_price, selling_price, mrp, price_mode, selling_set_by, out_of_stock_until, stock_qty, is_active, updated_at";
+/** Today's date in India: the day a ready count is for. */
+const istToday = () => new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+/** A listing as it reads today: a ready count set on an earlier day is no longer there. */
+export function readyToday<T extends { ready_qty: number | null; ready_day: string | null }>(l: T): T {
+  return l.ready_day === istToday() && l.ready_qty ? l : { ...l, ready_qty: null, ready_day: null };
+}
+
+export const MASTER_COLS =
+  "id, vertical_type, category_id, barcode, name, name_ta, brand, pack_size, unit, min_qty, qty_step, mrp, image_path, card_bg, description, description_ta, scope, status, owner_dealer_id, reviewed_by, reviewed_at, review_note, is_active, created_at, updated_at, variant_group, weight_kg, options, food_type, is_combo, more_images";
+export const LISTING_COLS =
+  "dealer_id, master_product_id, shop_price, selling_price, mrp, price_mode, selling_set_by, out_of_stock_until, stock_qty, is_active, updated_at, eggless_extra, bulk_shop_price, bulk_selling_price, ready_qty, ready_day";
 
 const money = (n: number) => Math.round(n * 100) / 100;
+
+/** Columns that every weight of one cake has in common. */
+const GROUP_SHARED = ["category_id", "name", "name_ta", "brand", "image_path", "more_images", "card_bg", "description", "description_ta", "is_active", "food_type", "options", "owner_dealer_id", "scope"];
 
 /** A brand as stored: no spaces around it, single spaces inside; null when empty. */
 function cleanBrand(brand: string | null | undefined): string | null {
@@ -135,7 +206,7 @@ export class CatalogService {
   async categories(vertical: Vertical) {
     const { data, error } = await this.db
       .from("catalog_categories")
-      .select("id, vertical_type, parent_id, name, name_ta, image_path, sort, is_active")
+      .select("id, vertical_type, parent_id, name, name_ta, image_path, sort, is_active, presets, suggest_addons")
       .eq("vertical_type", vertical)
       .order("sort")
       .order("name");
@@ -154,6 +225,8 @@ export class CatalogService {
         image_path: input.imagePath ?? null,
         sort: input.sort ?? 0,
         is_active: input.isActive ?? true,
+        ...(input.presets !== undefined ? { presets: toDbPresets(input.presets) } : {}),
+        ...(input.suggestAddons !== undefined ? { suggest_addons: input.suggestAddons } : {}),
       })
       .select()
       .single();
@@ -169,6 +242,8 @@ export class CatalogService {
     if (input.imagePath !== undefined) patch.image_path = input.imagePath;
     if (input.sort !== undefined) patch.sort = input.sort;
     if (input.isActive !== undefined) patch.is_active = input.isActive;
+    if (input.presets !== undefined) patch.presets = toDbPresets(input.presets);
+    if (input.suggestAddons !== undefined) patch.suggest_addons = input.suggestAddons;
     const { data, error } = await this.db.from("catalog_categories").update(patch).eq("id", id).select().maybeSingle();
     if (error) throw error;
     if (!data) throw new NotFoundException("Category not found");
@@ -176,19 +251,22 @@ export class CatalogService {
   }
 
   // ───────────────────────────── master products ───────────────────────
-  async listMaster(opts: { vertical?: Vertical; status?: string; q?: string; categoryId?: string; limit?: number; offset?: number }) {
+  async listMaster(opts: { vertical?: Vertical; status?: string; q?: string; categoryId?: string; limit?: number; offset?: number; kind?: "product" | "combo" }) {
     const limit = Math.min(opts.limit ?? 50, 200);
-    let q = this.db.from("master_products").select(MASTER_COLS, { count: "exact" }).eq("is_active", true);
+    // "Custom cake" is only the name of a custom order's line: it is not a product anyone lists or edits.
+    let q = this.db.from("master_products").select(MASTER_COLS, { count: "exact" }).eq("is_active", true).neq("id", CUSTOM_CAKE_PRODUCT_ID);
     if (opts.vertical) q = q.eq("vertical_type", opts.vertical);
+    if (opts.kind) q = q.eq("is_combo", opts.kind === "combo");
     if (opts.status) q = q.eq("status", opts.status);
     if (opts.categoryId) q = q.eq("category_id", opts.categoryId);
     if (opts.q) {
       const term = opts.q.trim();
       q = /^\d{8,14}$/.test(term) ? q.eq("barcode", term) : q.ilike("name", `%${term}%`);
     }
-    const { data, error, count } = await q.order("created_at", { ascending: false }).range(opts.offset ?? 0, (opts.offset ?? 0) + limit - 1);
+    // The sizes of one product stay next to each other.
+    const { data, error, count } = await q.order("created_at", { ascending: false }).order("name").order("weight_kg", { nullsFirst: true }).range(opts.offset ?? 0, (opts.offset ?? 0) + limit - 1);
     if (error) throw error;
-    const items = (data ?? []) as Master[];
+    const items = (data ?? []) as unknown as Master[];
 
     // how many shops already list each (bounded by the page)
     const ids = items.map((m) => m.id);
@@ -203,9 +281,41 @@ export class CatalogService {
       const { data: ds } = await this.db.from("dealers").select("id, shop_name").in("id", ownerIds);
       for (const d of ds ?? []) owners[d.id] = d.shop_name;
     }
+    // Occasions on each product, and what each combo holds (with whether every part is in stock at its shop).
+    const tags: Record<string, string[]> = {};
+    const parts: Record<string, { master_product_id: string; qty: number; name: string; pack_size: string | null; in_stock: boolean; price: number | null }[]> = {};
+    const comboListing: Record<string, { shop_price: number; selling_price: number; eggless_extra: number | null; out_of_stock_until: string | null; is_active: boolean }> = {};
+    if (ids.length && items.some((m) => m.vertical_type === "bakery")) {
+      const { data: tg } = await this.db.from("master_product_tags").select("master_product_id, tag_id").in("master_product_id", ids);
+      for (const t of tg ?? []) (tags[t.master_product_id] ??= []).push(t.tag_id);
+      const combos = items.filter((m) => m.is_combo);
+      if (combos.length) {
+        const { data: ci } = await this.db.from("combo_items").select("combo_id, part_id, qty, master_products!combo_items_part_id_fkey(name, pack_size)").in("combo_id", combos.map((m) => m.id));
+        const partIds = [...new Set((ci ?? []).map((c) => c.part_id as string))];
+        const { data: sp } = await this.db.from("store_products").select("dealer_id, master_product_id, shop_price, selling_price, eggless_extra, out_of_stock_until, is_active").in("master_product_id", [...partIds, ...combos.map((m) => m.id)]);
+        const now = Date.now();
+        const stocked = new Set((sp ?? []).filter((l) => l.is_active && !(l.out_of_stock_until && (l.out_of_stock_until === "infinity" || Date.parse(l.out_of_stock_until as string) > now))).map((l) => `${l.dealer_id}:${l.master_product_id}`));
+        const priceAt = new Map((sp ?? []).map((l) => [`${l.dealer_id}:${l.master_product_id}`, Number(l.selling_price)]));
+        for (const c of ci ?? []) {
+          const combo = combos.find((m) => m.id === c.combo_id);
+          const part = c.master_products as unknown as { name: string; pack_size: string | null } | null;
+          (parts[c.combo_id as string] ??= []).push({ master_product_id: c.part_id as string, qty: Number(c.qty), name: part?.name ?? "", pack_size: part?.pack_size ?? null, in_stock: stocked.has(`${combo?.owner_dealer_id}:${c.part_id}`), price: priceAt.get(`${combo?.owner_dealer_id}:${c.part_id}`) ?? null });
+        }
+        for (const m of combos) {
+          const l = (sp ?? []).find((x) => x.master_product_id === m.id && x.dealer_id === m.owner_dealer_id);
+          if (l) comboListing[m.id] = { shop_price: Number(l.shop_price), selling_price: Number(l.selling_price), eggless_extra: l.eggless_extra == null ? null : Number(l.eggless_extra), out_of_stock_until: l.out_of_stock_until as string | null, is_active: !!l.is_active };
+        }
+      }
+    }
     return {
       total: count ?? items.length,
-      items: items.map((m) => ({ ...m, listed_by: listedBy[m.id] ?? 0, owner_shop: m.owner_dealer_id ? owners[m.owner_dealer_id] ?? null : null })),
+      items: items.map((m) => ({
+        ...m,
+        listed_by: listedBy[m.id] ?? 0,
+        owner_shop: m.owner_dealer_id ? owners[m.owner_dealer_id] ?? null : null,
+        tag_ids: tags[m.id] ?? [],
+        ...(m.is_combo ? { parts: parts[m.id] ?? [], listing: comboListing[m.id] ?? null } : {}),
+      })),
     };
   }
 
@@ -247,10 +357,17 @@ export class CatalogService {
 
   async createMaster(input: MasterProductInput, actor: Actor) {
     if (input.barcode) await this.assertBarcodeFree(input.barcode);
+    const vertical = input.verticalType ?? "grocery";
+    // A shop's own item (every bakery item is one): only that shop can sell it.
+    if (input.ownerDealerId) {
+      const { data: shop } = await this.db.from("dealers").select("store_type").eq("id", input.ownerDealerId).maybeSingle();
+      if (!shop) throw new NotFoundException("Shop not found");
+      if (shop.store_type !== vertical) throw new BadRequestException("That shop does not sell this kind of product");
+    }
     const { data, error } = await this.db
       .from("master_products")
       .insert({
-        vertical_type: input.verticalType ?? "grocery",
+        vertical_type: vertical,
         category_id: input.categoryId ?? null,
         barcode: input.barcode ?? null,
         name: input.name,
@@ -265,22 +382,34 @@ export class CatalogService {
         card_bg: input.cardBg ?? "green",
         description: input.description ?? null,
         description_ta: input.descriptionTa ?? null,
-        scope: "shared",
+        scope: input.ownerDealerId ? "store" : "shared",
+        owner_dealer_id: input.ownerDealerId ?? null,
         status: "approved", // admin-created items are approved by definition
         reviewed_by: actor.id,
         reviewed_at: new Date().toISOString(),
+        // Left out unless given, so a grocery product is saved exactly as before.
+        ...(input.foodType !== undefined ? { food_type: input.foodType } : {}),
+        ...(input.options !== undefined ? { options: toDbOptions(input.options) } : {}),
       })
       .select(MASTER_COLS)
       .single();
     if (error) throw error;
-    return data as Master;
+    return data as unknown as Master;
+  }
+
+  async getMaster(id: string) {
+    const { data } = await this.db.from("master_products").select(MASTER_COLS).eq("id", id).maybeSingle();
+    if (!data) throw new NotFoundException("Product not found");
+    return data as unknown as Master;
   }
 
   /** Point a master product at a freshly stored photo (or none); the previous files are removed. */
   async setMasterImage(id: string, stored: { path: string } | null, images: { remove(p: string | null | undefined): Promise<void> }) {
-    const { data: row } = await this.db.from("master_products").select("image_path").eq("id", id).maybeSingle();
+    // select("*"): variant_group is new (0071); every weight of one cake shows the same photo.
+    const { data: row } = await this.db.from("master_products").select("*").eq("id", id).maybeSingle();
     if (!row) throw new NotFoundException("Product not found");
-    const { error } = await this.db.from("master_products").update({ image_path: stored?.path ?? null }).eq("id", id);
+    const upd = this.db.from("master_products").update({ image_path: stored?.path ?? null });
+    const { error } = await (row.variant_group ? upd.eq("variant_group", row.variant_group) : upd.eq("id", id));
     if (error) throw new BadRequestException(error.message);
     if (row.image_path && row.image_path !== stored?.path) await images.remove(row.image_path as string);
     return { id, image_path: stored?.path ?? null };
@@ -315,9 +444,26 @@ export class CatalogService {
     if (input.imagePath !== undefined) patch.image_path = input.imagePath;
     if (input.cardBg !== undefined) patch.card_bg = input.cardBg;
     if (input.isActive !== undefined) patch.is_active = input.isActive;
-    const { data, error } = await this.db.from("master_products").update(patch).eq("id", id).select(MASTER_COLS).maybeSingle();
+    if (input.foodType !== undefined) patch.food_type = input.foodType;
+    if (input.options !== undefined) patch.options = toDbOptions(input.options);
+    if (input.ownerDealerId !== undefined) {
+      patch.owner_dealer_id = input.ownerDealerId;
+      patch.scope = input.ownerDealerId ? "store" : "shared";
+    }
+    // Sizes and occasions alone change no column of this row.
+    if (!Object.keys(patch).length) return this.getMaster(id);
+    const { data: raw, error } = await this.db.from("master_products").update(patch).eq("id", id).select(MASTER_COLS).maybeSingle();
     if (error) throw error;
-    if (!data) throw new NotFoundException("Product not found");
+    if (!raw) throw new NotFoundException("Product not found");
+    const data = raw as unknown as Master;
+    // Every size of one product shares its name, category, photo, choices and so on; only the size differs.
+    if (data.variant_group) {
+      const shared = Object.fromEntries(Object.entries(patch).filter(([k]) => GROUP_SHARED.includes(k)));
+      if (Object.keys(shared).length) {
+        const { error: e2 } = await this.db.from("master_products").update(shared).eq("variant_group", data.variant_group).neq("id", id);
+        if (e2) throw new BadRequestException(e2.message);
+      }
+    }
     // MRP changed: listings above the new MRP would now violate the cap —
     // clamp selling (and shop if needed) so nothing is left unsellable.
     if (input.mrp != null) await this.clampListingsToMrp(id, input.mrp);
@@ -326,6 +472,9 @@ export class CatalogService {
 
   /** approve → shared; keep_own → approved, store-only; reject → hidden. */
   async reviewMaster(id: string, action: "approve" | "keep_own" | "reject", note: string | undefined, actor: Actor) {
+    // A combo is always its shop's own: approving it never makes it a shared product.
+    const { data: cur } = await this.db.from("master_products").select("*").eq("id", id).maybeSingle();
+    if (cur?.is_combo && action === "approve") action = "keep_own";
     const patch = {
       status: action === "reject" ? "rejected" : "approved",
       scope: action === "approve" ? "shared" : action === "keep_own" ? "store" : undefined,
@@ -345,6 +494,13 @@ export class CatalogService {
   }
 
   async bulkReview(ids: string[], action: "approve" | "reject", actor: Actor) {
+    // Combos are approved one by one (they stay their shop's own); grocery has none.
+    if (action === "approve") {
+      const { data: combos } = await this.db.from("master_products").select("id").in("id", ids).eq("is_combo", true);
+      const skip = new Set((combos ?? []).map((c) => c.id as string));
+      ids = ids.filter((i) => !skip.has(i));
+      if (!ids.length) return { updated: 0 };
+    }
     const { error, count } = await this.db
       .from("master_products")
       .update(
@@ -434,7 +590,7 @@ export class CatalogService {
   // ───────────────────────────── search (shop side) ────────────────────
   /** What a shop may list: shared+approved of its vertical, plus its own items. */
   async searchForDealer(dealerId: string, vertical: Vertical, q: string | undefined, barcode: string | undefined) {
-    let query = this.db.from("master_products").select(MASTER_COLS).eq("vertical_type", vertical).eq("is_active", true).neq("status", "rejected");
+    let query = this.db.from("master_products").select(MASTER_COLS).eq("vertical_type", vertical).eq("is_active", true).neq("status", "rejected").neq("id", CUSTOM_CAKE_PRODUCT_ID);
     if (barcode) query = query.eq("barcode", barcode);
     else if (q && q.trim()) query = query.ilike("name", `%${q.trim()}%`);
     else return [];
@@ -458,7 +614,8 @@ export class CatalogService {
       .order("updated_at", { ascending: false });
     if (error) throw error;
     return (data ?? []).map((row) => {
-      const { master_products, ...listing } = row as unknown as Listing & { master_products: Master };
+      const { master_products, ...raw } = row as unknown as Listing & { master_products: Master };
+      const listing = readyToday(raw);
       return { ...listing, product: master_products, platform_margin: money(listing.selling_price - listing.shop_price) };
     });
   }
@@ -475,7 +632,32 @@ export class CatalogService {
     return { shop, selling, mode };
   }
 
-  async listProduct(dealerId: string, input: { masterProductId: string; shopPrice: number; sellingPrice?: number; priceMode?: "same" | "custom" }, actor: Actor) {
+  /** Bakery listing values, checked: the bulk price is below the usual one, never below what the shop gets. */
+  private bakeryListing(input: BakeryListingInput, prices: { shop: number; selling: number }, current?: Listing): Record<string, unknown> {
+    const patch: Record<string, unknown> = {};
+    if (input.egglessExtra !== undefined) patch.eggless_extra = input.egglessExtra;
+    // Ready on the shelf: the count is for today only.
+    if (input.readyQty !== undefined) {
+      patch.ready_qty = input.readyQty || null;
+      patch.ready_day = input.readyQty ? istToday() : null;
+    }
+    const bulkShop = input.bulkShopPrice !== undefined ? input.bulkShopPrice : (current?.bulk_shop_price ?? null);
+    if (input.bulkShopPrice !== undefined || input.bulkSellingPrice !== undefined || (current?.bulk_shop_price != null && current.selling_price !== prices.selling)) {
+      if (bulkShop == null) {
+        patch.bulk_shop_price = null;
+        patch.bulk_selling_price = null;
+      } else {
+        const bulkSelling = money(input.bulkSellingPrice ?? (input.bulkShopPrice !== undefined ? bulkShop : (current?.bulk_selling_price ?? bulkShop)));
+        if (bulkSelling < bulkShop) throw new BadRequestException("The bulk customer price can't be below the bulk shop price");
+        if (bulkSelling > prices.selling) throw new BadRequestException(`The bulk price can't be above the usual price ₹${prices.selling}`);
+        patch.bulk_shop_price = money(bulkShop);
+        patch.bulk_selling_price = bulkSelling;
+      }
+    }
+    return patch;
+  }
+
+  async listProduct(dealerId: string, input: { masterProductId: string; shopPrice: number; sellingPrice?: number; priceMode?: "same" | "custom" } & BakeryListingInput, actor: Actor) {
     const { data: m } = await this.db.from("master_products").select("id, mrp, status, scope, owner_dealer_id, is_active").eq("id", input.masterProductId).maybeSingle();
     if (!m || !m.is_active || m.status === "rejected") throw new NotFoundException("Product not found");
     if (m.scope === "store" && m.owner_dealer_id !== dealerId) throw new NotFoundException("Product not found");
@@ -484,7 +666,7 @@ export class CatalogService {
     const p = this.resolvePrices({ shop: input.shopPrice, selling: input.sellingPrice, mode: input.priceMode, mrp: m.mrp });
     const { data, error } = await this.db
       .from("store_products")
-      .insert({ dealer_id: dealerId, master_product_id: m.id, shop_price: p.shop, selling_price: p.selling, mrp: m.mrp, price_mode: p.mode })
+      .insert({ dealer_id: dealerId, master_product_id: m.id, shop_price: p.shop, selling_price: p.selling, mrp: m.mrp, price_mode: p.mode, ...this.bakeryListing(input, p) })
       .select(LISTING_COLS)
       .single();
     if (error) throw error;
@@ -496,7 +678,7 @@ export class CatalogService {
   async patchListing(
     dealerId: string,
     masterId: string,
-    input: { shopPrice?: number; sellingPrice?: number; priceMode?: "same" | "custom"; outOfStockUntil?: string | null; stockQty?: number | null; isActive?: boolean },
+    input: { shopPrice?: number; sellingPrice?: number; priceMode?: "same" | "custom"; outOfStockUntil?: string | null; stockQty?: number | null; isActive?: boolean } & BakeryListingInput,
     actor: Actor,
     asAdmin = false,
   ) {
@@ -523,14 +705,17 @@ export class CatalogService {
         await this.logPrice(dealerId, masterId, "sell", current.selling_price, p.selling, actor);
       }
       patch.price_mode = p.mode;
+      Object.assign(patch, this.bakeryListing(input, p, current));
+    } else if (input.egglessExtra !== undefined || input.bulkShopPrice !== undefined || input.bulkSellingPrice !== undefined || input.readyQty !== undefined) {
+      Object.assign(patch, this.bakeryListing(input, { shop: current.shop_price, selling: current.selling_price }, current));
     }
     if (input.outOfStockUntil !== undefined) patch.out_of_stock_until = input.outOfStockUntil;
     if (input.stockQty !== undefined) patch.stock_qty = input.stockQty;
     if (input.isActive !== undefined) patch.is_active = input.isActive;
-    if (Object.keys(patch).length === 0) return current;
+    if (Object.keys(patch).length === 0) return readyToday(current);
     const { data, error } = await this.db.from("store_products").update(patch).eq("dealer_id", dealerId).eq("master_product_id", masterId).select(LISTING_COLS).single();
     if (error) throw error;
-    return data;
+    return readyToday(data as unknown as Listing);
   }
 
   /** Admin sets the customer price (locks it) or hands it back (null). */

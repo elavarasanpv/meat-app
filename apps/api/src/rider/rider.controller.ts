@@ -6,6 +6,7 @@ import { cashLine, riderFirstName } from "../orders/orders.service";
 import { PushService } from "../push/push.service";
 import { SupabaseService } from "../supabase.service";
 import { requireUser } from "../auth";
+import { dueAtDoor } from "../orders/due";
 
 /** Statuses during which a rider's position is useful (and shared with the customer). */
 const ACTIVE = ["RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY"];
@@ -222,7 +223,7 @@ export class RiderController {
       if (!rider) return;
       const { data: orders } = await db
         .from("orders")
-        .select("id, customer_id, display_id, payment_mode, est_amount, final_amount, addresses(lat, lng)")
+        .select("id, customer_id, display_id, payment_mode, est_amount, final_amount, advance_paid, addresses(lat, lng)")
         .eq("rider_id", rider.id)
         .eq("status", "OUT_FOR_DELIVERY")
         .is("arrived_at", null);
@@ -232,7 +233,7 @@ export class RiderController {
         if (this.nearingSent.has(o.id) || home?.lat == null || home?.lng == null) continue;
         if (haversineKm({ lat, lng }, { lat: home.lat, lng: home.lng }) > NEARING_KM) continue;
         this.nearingSent.add(o.id);
-        const cash = cashLine(o.payment_mode, Number(o.final_amount ?? o.est_amount));
+        const cash = cashLine(o.payment_mode, dueAtDoor(o));
         void this.push.toProfiles([o.customer_id], {
           title: "Order arriving soon",
           body: `${o.display_id} · ${name.en} is about to reach your location.${cash.en}`,
@@ -272,13 +273,13 @@ export class RiderController {
     // Tell the customer (with the happy parcel jingle) even if their app is closed.
     void db
       .from("orders")
-      .select("customer_id, display_id, payment_mode, est_amount, final_amount, delivery_partners:rider_id(profiles(full_name))")
+      .select("customer_id, display_id, payment_mode, est_amount, final_amount, advance_paid, delivery_partners:rider_id(profiles(full_name))")
       .eq("id", order.id)
       .single()
       .then(({ data }) => {
         if (!data) return null;
         const name = riderFirstName((data.delivery_partners as unknown as { profiles: { full_name: string | null } | null } | null)?.profiles?.full_name);
-        const cash = cashLine(data.payment_mode, Number(data.final_amount ?? data.est_amount));
+        const cash = cashLine(data.payment_mode, dueAtDoor(data));
         return this.push.toProfiles([data.customer_id], {
           title: "Your Thanjoz Mart order is here!",
           body: `${name.en} is at your door. Keep your delivery code ready.${cash.en}`,

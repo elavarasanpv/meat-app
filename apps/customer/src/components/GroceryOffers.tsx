@@ -32,10 +32,10 @@ const GAP = 10;
  * sideways, with dots. A product offer opens that product; nothing here
  * says which shop made it.
  */
-export function OfferStrip({ pincode }: { pincode?: string }) {
+export function OfferStrip({ pincode, vertical = "grocery" }: { pincode?: string; /** Whose offers: grocery's (default) or bakery's. */ vertical?: "grocery" | "bakery" }) {
   const { c } = useTheme();
   const { width: screen } = useWindowDimensions();
-  const offers = useGroceryOffers(pincode).data ?? [];
+  const offers = useGroceryOffers(pincode, vertical).data ?? [];
   const [at, setAt] = useState(0);
   if (offers.length === 0) return null;
   const many = offers.length > 1;
@@ -46,7 +46,7 @@ export function OfferStrip({ pincode }: { pincode?: string }) {
     <View style={{ gap: 8 }}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} decelerationRate="fast" snapToInterval={cardW + GAP} snapToAlignment="start" onScroll={onScroll} scrollEventThrottle={32} contentContainerStyle={{ paddingHorizontal: 20, gap: GAP }}>
         {offers.map((o) => (
-          <OfferCard key={o.id} offer={o} width={cardW} />
+          <OfferCard key={o.id} offer={o} width={cardW} vertical={vertical} />
         ))}
       </ScrollView>
       {many && (
@@ -72,7 +72,7 @@ export function useOfferWords() {
   });
 }
 
-function OfferCard({ offer: o, width }: { offer: GroceryOffer; width: number }) {
+function OfferCard({ offer: o, width, vertical }: { offer: GroceryOffer; width: number; vertical: "grocery" | "bakery" }) {
   const t = useT();
   const localName = useLocalName();
   const router = useRouter();
@@ -96,7 +96,7 @@ function OfferCard({ offer: o, width }: { offer: GroceryOffer; width: number }) 
   return (
     <Pressable
       disabled={!opens}
-      onPress={() => router.push(many ? `/grocery/offer/${o.id}` : `/grocery/item/${o.master_product_id}`)}
+      onPress={() => router.push(vertical === "bakery" ? (many ? `/bakery/list?offer=${o.id}` : `/bakery/item/${o.master_product_id}`) : many ? `/grocery/offer/${o.id}` : `/grocery/item/${o.master_product_id}`)}
       accessibilityRole={opens ? "button" : "text"}
       accessibilityLabel={`${headline}. ${sub}`}
       style={({ pressed }) => ({ width, borderRadius: 20, overflow: "hidden", opacity: pressed ? 0.92 : 1, shadowColor: look.colors[0], shadowOpacity: 0.25, shadowRadius: 10, shadowOffset: { width: 0, height: 5 }, elevation: 3 })}

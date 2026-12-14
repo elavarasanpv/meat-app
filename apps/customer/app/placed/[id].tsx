@@ -12,7 +12,7 @@ import { useOrder } from "@/hooks/useOrders";
 import { useT } from "@/i18n";
 import { dayLabel, slotWindow } from "@/lib/format";
 import { playPlaced } from "@/lib/sounds";
-import { Accent, useTheme, withAccent } from "@/theme";
+import { Accent, BAKERY_HEADER, useTheme, withAccent } from "@/theme";
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 const AnimatedPath = Animated.createAnimatedComponent(Path);
@@ -45,7 +45,8 @@ export default function OrderPlaced() {
   const insets = useSafeAreaInsets();
   const p = useLocalSearchParams<{ id: string; displayId?: string; amount?: string; vertical?: string }>();
   const o = useOrder(p.id).data;
-  const vertical: "meat" | "grocery" = (o?.vertical_type ?? p.vertical) === "grocery" ? "grocery" : "meat";
+  const section = o?.vertical_type ?? p.vertical;
+  const vertical: "meat" | "grocery" | "bakery" = section === "grocery" ? "grocery" : section === "bakery" ? "bakery" : "meat";
   const c = withAccent(theme.c, vertical, theme.dark);
 
   const ring = useRef(new Animated.Value(0)).current;
@@ -101,7 +102,7 @@ export default function OrderPlaced() {
       <View style={{ flex: 1, backgroundColor: c.ground }}>
         <ScrollView contentContainerStyle={{ flexGrow: 1, paddingBottom: 16 }} showsVerticalScrollIndicator={false}>
           <LinearGradient
-            colors={[...(vertical === "grocery" ? theme.tone.groceryHeader : theme.tone.header)]}
+            colors={[...(vertical === "grocery" ? theme.tone.groceryHeader : vertical === "bakery" ? BAKERY_HEADER[theme.dark ? "dark" : "light"] : theme.tone.header)]}
             start={{ x: 0, y: 0 }}
             end={{ x: 0.8, y: 1 }}
             style={{ paddingTop: insets.top + 44, paddingBottom: 34, paddingHorizontal: 24, alignItems: "center", borderBottomLeftRadius: 40, borderBottomRightRadius: 40, overflow: "hidden" }}

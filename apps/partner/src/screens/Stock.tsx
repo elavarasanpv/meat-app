@@ -2,10 +2,11 @@ import { useState } from "react";
 import { Image, Pressable, ScrollView, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Icon } from "@/components/Icon";
-import { useSetMarketPrice, useSetStock, useStock, type StockRow } from "@/hooks/useDealer";
+import { useBakeryCombos, useBakeryReady, useSetMarketPrice, useSetReady, useSetStock, useStock, type ShopCombo, type StockRow } from "@/hooks/useDealer";
 import { usePullRefresh } from "@/hooks/usePullRefresh";
 import { useLang, useT, type TKey } from "@/i18n";
 import { categoryImage, productImage, subcategoryImage } from "@/lib/images";
+import { parseSize, sizeOrder } from "@thanjozmart/shared";
 import { Btn, Txt, useC } from "@/ui";
 
 /** 12 h keeps "out today" true through the evening, back on by morning. */
@@ -118,6 +119,86 @@ function MarketPrice({ row }: { row: StockRow }) {
   );
 }
 
+/** One size of a bakery product on its card: the size and price, its stock state, and how many are ready today. */
+function SizeLine({ row, first, ready, onReady, onChange }: { row: StockRow; first: boolean; ready?: number; onReady?: (n: number) => void; onChange: (s: State) => void }) {
+  const c = useC();
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const state = stateOf(row.out_of_stock_until);
+  const tone = state === "in" ? c.success : state === "today" ? c.warning : c.danger;
+  const count = ready ?? 0;
+  const step = { width: 38, height: 40, alignItems: "center" as const, justifyContent: "center" as const };
+  return (
+    <View style={{ paddingVertical: 10, gap: 8, borderTopWidth: first ? 0 : 1, borderTopColor: c.border, opacity: row.hidden ? 0.7 : 1 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Txt bold size={16} numberOfLines={1}>{row.size ? `${row.size}  ` : ""}<Txt bold size={16} color={c.primary}>₹{row.prices?.selling}</Txt></Txt>
+          {row.prices && row.prices.shop !== row.prices.selling ? <Txt size={11} muted numberOfLines={1}>{t("pYou")} ₹{row.prices.shop}</Txt> : null}
+          {row.hidden ? <Txt bold size={11} color={c.danger} numberOfLines={1}>{t("pHidden")}</Txt> : null}
+        </View>
+        {/* The stock state; a tap opens the three choices under the line. */}
+        <Pressable onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={{ flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 6, height: 40, paddingHorizontal: 10, borderRadius: 20, borderWidth: 1.5, borderColor: state === "in" ? c.border : tone, backgroundColor: c.surface }}>
+          <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: tone }} />
+          <Txt bold size={12.5} color={tone} numberOfLines={1} style={{ flexShrink: 1 }}>{t(state === "in" ? "inStock" : state === "today" ? "outToday" : "stockOff")}</Txt>
+          <Txt size={10} color={c.muted}>{open ? "▲" : "▼"}</Txt>
+        </Pressable>
+        {onReady && state === "in" ? (
+          <View style={{ flexDirection: "row", alignItems: "center", borderRadius: 14, backgroundColor: count > 0 ? c.successBg : c.surface2 }}>
+            <Pressable onPress={() => onReady(Math.max(0, count - 1))} disabled={count <= 0} hitSlop={4} accessibilityRole="button" accessibilityLabel="Less" style={[step, { opacity: count <= 0 ? 0.3 : 1 }]}>
+              <Txt bold size={21} color={c.ink}>−</Txt>
+            </Pressable>
+            <View style={{ minWidth: 34, alignItems: "center" }}>
+              <Txt bold size={16} color={count > 0 ? c.success : c.ink} style={{ lineHeight: 19 }}>{count}</Txt>
+              <Txt size={9.5} color={count > 0 ? c.success : c.muted} numberOfLines={1} style={{ lineHeight: 12 }}>{t("bpReady")}</Txt>
+            </View>
+            <Pressable onPress={() => onReady(Math.min(999, count + 1))} hitSlop={4} accessibilityRole="button" accessibilityLabel="More" style={step}>
+              <Txt bold size={21} color={c.primary}>+</Txt>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+      {open ? <StockSwitch value={state} onChange={(s) => { onChange(s); setOpen(false); }} /> : null}
+    </View>
+  );
+}
+
+/**
+ * A bakery product on the stock list: its photo and name once, then every
+ * size it is sold in on a line of its own (price, in stock or out, ready
+ * today). A tap on the top opens the product to change it.
+ */
+function BakeryProduct({ rows, readyOf, onChange, onReady, onOpen }: { rows: StockRow[]; readyOf: Map<string, number>; onChange: (row: StockRow, s: State) => void; onReady: (row: StockRow, n: number) => void; onOpen: () => void }) {
+  const c = useC();
+  const t = useT();
+  const lang = useLang((s) => s.lang);
+  const lead = rows[0];
+  const name = lang === "ta" && lead.name_ta ? lead.name_ta : lead.name;
+  const img = productImage(lead.name, lead.image_path);
+  const sized = rows.some((r) => r.size) && rows.length > 1;
+  const inStock = rows.filter((r) => stateOf(r.out_of_stock_until) === "in").length;
+  const readyNow = rows.reduce((n, r) => n + (stateOf(r.out_of_stock_until) === "in" ? (readyOf.get(r.product_id) ?? 0) : 0), 0);
+  const toOrder = rows.some((r) => readyOf.has(r.product_id));
+  const sub = [sized ? t("bpSizes").replace("{v}", String(rows.length)) : null, inStock < rows.length ? t("bpInStockOf").replace("{v}", `${inStock}/${rows.length}`) : null].filter(Boolean).join(" · ");
+  return (
+    <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 2 }}>
+      <Pressable onPress={onOpen} accessibilityRole="button" accessibilityLabel={name} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingBottom: 6 }}>
+        <View style={{ width: 52, height: 52, borderRadius: 14, backgroundColor: c.tintSoft, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
+          {img ? <Image source={img} resizeMode="cover" style={{ width: 52, height: 52 }} /> : null}
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Txt bold size={16} numberOfLines={2}>{name}</Txt>
+          {sub ? <Txt size={12} muted numberOfLines={1}>{sub}</Txt> : null}
+          {toOrder ? <Txt bold size={12} color={readyNow > 0 ? c.success : c.muted} numberOfLines={1}>{readyNow > 0 ? t("bpReadyCount").replace("{v}", String(readyNow)) : t("bpReadyOff")}</Txt> : null}
+        </View>
+        <Icon name="chevronRight" color={c.muted} size={20} />
+      </Pressable>
+      {rows.map((r) => (
+        <SizeLine key={r.product_id} row={r} first={false} ready={readyOf.get(r.product_id)} onReady={readyOf.has(r.product_id) ? (n) => onReady(r, n) : undefined} onChange={(st) => onChange(r, st)} />
+      ))}
+    </View>
+  );
+}
+
 function Row({ row, onChange, onOpen }: { row: StockRow; onChange?: (s: State) => void; onOpen?: () => void }) {
   const c = useC();
   const t = useT();
@@ -151,8 +232,60 @@ function Row({ row, onChange, onOpen }: { row: StockRow; onChange?: (s: State) =
   );
 }
 
+/**
+ * A combo on the stock list: its picture (its own, or the items in it), what it
+ * holds, its one price beside what the items cost one by one, and whether
+ * customers can see it now. A tap opens it for changing.
+ */
+function ComboCard({ combo, onOpen }: { combo: ShopCombo; onOpen: () => void }) {
+  const c = useC();
+  const t = useT();
+  const lang = useLang((s) => s.lang);
+  const local = (g: { name: string; name_ta: string | null }) => (lang === "ta" && g.name_ta ? g.name_ta : g.name);
+  const pics = combo.photos.length ? [productImage(combo.name, combo.photos[0])] : combo.parts.slice(0, 4).map((p) => productImage(p.name, p.image_path));
+  const shown = pics.filter(Boolean);
+  const state = combo.taken_off
+    ? { text: t("cbTakenOff"), fg: c.danger, bg: c.tint }
+    : !combo.is_active
+      ? { text: t("cbOff"), fg: c.muted, bg: c.surface2 }
+      : combo.missing.length
+        ? { text: t("cbHiddenFor").replace("{v}", combo.missing.map((m) => `${local(m)}${m.pack_size ? ` ${m.pack_size}` : ""}`).join(", ")), fg: c.warning, bg: c.warningBg }
+        : combo.visible
+          ? { text: t("cbShowing"), fg: c.success, bg: c.successBg }
+          : { text: t("cbOut"), fg: c.warning, bg: c.warningBg };
+  return (
+    <Pressable onPress={onOpen} accessibilityRole="button" accessibilityLabel={combo.name} style={{ padding: 12, gap: 10, borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border }}>
+      <View style={{ flexDirection: "row", gap: 12 }}>
+        <View style={{ width: 76, height: 76, borderRadius: 16, backgroundColor: c.surface2, overflow: "hidden", flexDirection: "row", flexWrap: "wrap" }}>
+          {shown.map((src, i) => (
+            <Image key={i} source={src!} resizeMode="cover" style={{ width: shown.length === 1 ? 76 : 38, height: shown.length <= 2 ? 76 : 38 }} />
+          ))}
+        </View>
+        <View style={{ flex: 1, gap: 3 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Txt bold size={16} style={{ flex: 1 }} numberOfLines={2}>{local(combo)}</Txt>
+            <Icon name="chevronRight" color={c.muted} size={20} />
+          </View>
+          {combo.parts.slice(0, 4).map((p) => (
+            <Txt key={p.id} size={13} color={p.in_stock ? c.muted : c.danger} numberOfLines={1}>{p.qty} × {local(p)}{p.pack_size ? ` · ${p.pack_size}` : ""}</Txt>
+          ))}
+          {combo.parts.length > 4 ? <Txt size={13} muted>+{combo.parts.length - 4}</Txt> : null}
+        </View>
+      </View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <Txt bold size={17} color={c.primary}>₹{combo.price}</Txt>
+        {combo.apart != null && combo.apart > combo.price ? <Txt size={14} muted style={{ textDecorationLine: "line-through" }}>₹{combo.apart}</Txt> : null}
+        <View style={{ flex: 1 }} />
+        <View style={{ maxWidth: "70%", paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10, backgroundColor: state.bg }}>
+          <Txt bold size={12.5} color={state.fg} numberOfLines={2}>{state.text}</Txt>
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
 /** Products grouped by category, then sub-category (Chicken → Broiler / Country), each with its picture and stock switch. */
-export function StockScreen({ dealerId, canEdit }: { dealerId: string; canEdit?: boolean }) {
+export function StockScreen({ dealerId, canEdit, bakery }: { dealerId: string; canEdit?: boolean; bakery?: boolean }) {
   const c = useC();
   const router = useRouter();
   const t = useT();
@@ -163,11 +296,17 @@ export function StockScreen({ dealerId, canEdit }: { dealerId: string; canEdit?:
   // Search by product name, brand or pack size in either language; a word that
   // matches no product (say "snacks") shows that whole group instead.
   const q = query.trim().toLowerCase();
-  const all = stock.data ?? [];
+  // Bakery: combos have their own section at the top, not a row among the products.
+  const combos = useBakeryCombos(!!bakery && !!canEdit);
+  const all = (stock.data ?? []).filter((r) => !(bakery && r.combo));
   const has = (...vals: (string | null | undefined)[]) => vals.some((v) => v?.toLowerCase().includes(q));
   const byProduct = all.filter((r) => has(r.name, r.name_ta, r.detail));
   const shown = !q ? all : byProduct.length ? byProduct : all.filter((r) => has(r.category.name, r.category.name_ta, r.subcategory?.name, r.subcategory?.name_ta));
   const set = useSetStock();
+  // Bakery: the made-to-order items carry a "ready today" count.
+  const readyRows = useBakeryReady(!!bakery);
+  const setReady = useSetReady();
+  const readyOf = new Map((readyRows.data ?? []).filter((r) => r.made_to_order).map((r) => [r.master_product_id, r.ready_qty]));
   const local = (g: { name: string; name_ta: string | null }) => (lang === "ta" && g.name_ta ? g.name_ta : g.name);
 
   // category → sub-category (or "" for none) → rows, in catalogue order
@@ -187,16 +326,35 @@ export function StockScreen({ dealerId, canEdit }: { dealerId: string; canEdit?:
       outOfStockUntil: s === "in" ? null : s === "today" ? new Date(Date.now() + OUT_TODAY_MS).toISOString() : FOREVER,
     });
 
-  const Card = ({ rows }: { rows: StockRow[] }) => (
-    <View style={{ borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, overflow: "hidden" }}>
-      {rows.map((row, i) => (
-        <View key={row.product_id}>
-          {i > 0 ? <View style={{ height: 1, backgroundColor: c.border, marginHorizontal: 12 }} /> : null}
-          <Row row={row} onChange={canEdit ? (s) => change(row, s) : undefined} onOpen={canEdit && row.prices ? () => router.push(`/product/${row.product_id}`) : undefined} />
-        </View>
-      ))}
-    </View>
-  );
+  // Bakery: the sizes of one product sit together on its card, smallest first.
+  const sizeRank = (r: StockRow) => {
+    const sz = parseSize(r.size);
+    return sz ? sizeOrder(sz) : 0;
+  };
+  const products = (rows: StockRow[]) => {
+    const byGroup = new Map<string, StockRow[]>();
+    for (const r of rows) byGroup.set(r.group ?? r.product_id, [...(byGroup.get(r.group ?? r.product_id) ?? []), r]);
+    return [...byGroup.values()].map((list) => list.sort((a, b) => sizeRank(a) - sizeRank(b)));
+  };
+  const Card = ({ rows }: { rows: StockRow[] }) =>
+    bakery && canEdit ? (
+      <View style={{ gap: 10 }}>
+        {products(rows).map((list) => (
+          <View key={list[0].group ?? list[0].product_id} style={{ borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, overflow: "hidden" }}>
+            <BakeryProduct rows={list} readyOf={readyOf} onChange={change} onReady={(row, n) => setReady.mutate({ productId: row.product_id, readyQty: n })} onOpen={() => router.push(`/product/${list[0].product_id}`)} />
+          </View>
+        ))}
+      </View>
+    ) : (
+      <View style={{ borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, overflow: "hidden" }}>
+        {rows.map((row, i) => (
+          <View key={row.product_id}>
+            {i > 0 ? <View style={{ height: 1, backgroundColor: c.border, marginHorizontal: 12 }} /> : null}
+            <Row row={row} onChange={canEdit ? (s) => change(row, s) : undefined} onOpen={canEdit && row.prices ? () => router.push(`/product/${row.product_id}`) : undefined} />
+          </View>
+        ))}
+      </View>
+    );
 
   return (
     <View style={{ flex: 1 }}>
@@ -224,6 +382,25 @@ export function StockScreen({ dealerId, canEdit }: { dealerId: string; canEdit?:
         </View>
       ) : null}
     <ScrollView contentContainerStyle={{ padding: 16, gap: 22, paddingBottom: 40 }} refreshControl={refresh} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      {bakery && canEdit && !q ? (
+        <View style={{ gap: 10 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Txt bold size={20}>{t("cbTitle")}</Txt>
+              <Txt size={13} muted>{t("cbSub")}</Txt>
+            </View>
+            <Pressable onPress={() => router.push("/combo/new")} accessibilityRole="button" style={{ minHeight: 42, paddingHorizontal: 14, borderRadius: 21, borderWidth: 1.5, borderColor: c.primary, borderStyle: "dashed", alignItems: "center", justifyContent: "center" }}>
+              <Txt bold size={14} color={c.primary}>+ {t("cbBuild")}</Txt>
+            </Pressable>
+          </View>
+          {(combos.data?.combos ?? []).map((x) => <ComboCard key={x.id} combo={x} onOpen={() => router.push(`/combo/${x.id}`)} />)}
+          {combos.data && !combos.data.combos.length ? (
+            <View style={{ padding: 14, borderRadius: 16, backgroundColor: c.tintSoft, borderWidth: 1, borderColor: c.tint }}>
+              <Txt size={14} muted>{t("cbEmpty")}</Txt>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
       {q && !shown.length ? <Txt muted style={{ textAlign: "center", marginTop: 32 }}>{t("stockNoMatch")}</Txt> : null}
       {[...groups.entries()].map(([key, g]) => {
         const img = categoryImage(key) ?? subcategoryImage(key, g.image_path);

@@ -3,6 +3,7 @@ import { View } from "react-native";
 import { Stack, usePathname, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { BrandSplash } from "@/components/BrandSplash";
+import { CakePayAlert } from "@/components/CakePayAlert";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Manrope_500Medium, Manrope_700Bold, useFonts } from "@expo-google-fonts/manrope";
@@ -172,5 +173,11 @@ function DealerGate() {
     );
   }
   if (!me.data) return <View style={{ flex: 1, backgroundColor: c.ground }} />;
-  return <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.ground } }} />;
+  return (
+    <View style={{ flex: 1 }}>
+      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.ground } }} />
+      {/* A bakery: a customer's advance payment waiting to be checked shows over every screen */}
+      <CakePayAlert />
+    </View>
+  );
 }

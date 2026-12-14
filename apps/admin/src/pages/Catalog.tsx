@@ -12,19 +12,20 @@ import { Select } from "../ui/pickers";
 import { ask } from "../ui/confirm";
 
 /**
- * Catalog (grocery vertical, G1). Four tabs:
+ * Grocery products. Four tabs:
  *   Categories · Master (approved) · Pending (approval queue) · Imports
- * plus the vertical switch. Everything here is admin-only and invisible to
- * shoppers until the grocery vertical is switched on.
+ * plus the section's main switch and its area switches (SectionSwitch, which
+ * the Bakery products page uses too). Everything here is admin-only and invisible to
+ * shoppers until the section is switched on.
  */
 
-const VERTICAL = "grocery";
+const VERTICAL = "grocery" as const;
 const BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:3001").replace(/\/$/, "");
 
 type Vertical = { type: string; label: string; label_ta: string | null; sort: number; is_active: boolean };
 /** One delivery pincode: is grocery open there, and how many live grocery shops deliver to it. */
-type Area = { pincode: string; area: string | null; zone: string | null; groceryOn: boolean; shops: number };
-const AREAS_KEY = ["catalog", "grocery-areas"];
+type Area = { pincode: string; area: string | null; zone: string | null; on: boolean; shops: number };
+const AREAS_KEY = ["catalog", "areas"];
 type Category = { id: string; vertical_type: string; parent_id: string | null; name: string; name_ta: string | null; image_path: string | null; sort: number; is_active: boolean };
 
 /** Groups in sort order, each followed by its sub-categories, for a category dropdown. */
@@ -80,35 +81,39 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
+type Section = "grocery" | "bakery";
+
 /**
- * Grocery opens area by area. The switch above is the main one; under it each
- * delivery pincode has its own. A customer sees grocery only when both are on
- * for the pincode of their delivery address.
+ * A section opens area by area. The switch above is the main one; under it
+ * each delivery pincode has its own. A customer sees the section only when
+ * both are on for the pincode of their delivery address. Grocery areas start
+ * switched on, bakery areas start switched off.
  */
-function GroceryAreas({ live }: { live: boolean }) {
+function SectionAreas({ section, live }: { section: Section; live: boolean }) {
   const qc = useQueryClient();
-  const areas = useQuery({ queryKey: AREAS_KEY, queryFn: () => api<Area[]>("/admin/catalog/verticals/grocery/areas") });
+  const key = [...AREAS_KEY, section];
+  const areas = useQuery({ queryKey: key, queryFn: () => api<Area[]>(`/admin/catalog/verticals/${section}/areas`) });
   const set = useMutation({
-    mutationFn: (a: { pincode: string; isActive: boolean }) => api(`/admin/catalog/verticals/grocery/areas/${a.pincode}`, { method: "PATCH", body: { isActive: a.isActive } }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: AREAS_KEY }),
+    mutationFn: (a: { pincode: string; isActive: boolean }) => api(`/admin/catalog/verticals/${section}/areas/${a.pincode}`, { method: "PATCH", body: { isActive: a.isActive } }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: key }),
   });
   const list = areas.data ?? [];
-  const open = list.filter((a) => a.groceryOn).length;
+  const open = list.filter((a) => a.on).length;
   const name = (a: Area) => (a.area ? `${a.area} (${a.pincode})` : a.pincode);
   const flip = async (a: Area) => {
-    if (a.groceryOn && live && !(await ask({ title: `Switch grocery off in ${name(a)}?`, body: "Customers with a delivery address there stop seeing grocery straight away. Orders already placed carry on.", yes: "Switch off", danger: true }))) return;
-    set.mutate({ pincode: a.pincode, isActive: !a.groceryOn });
+    if (a.on && live && !(await ask({ title: `Switch ${section} off in ${name(a)}?`, body: `Customers with a delivery address there stop seeing ${section} straight away. Orders already placed carry on.`, yes: "Switch off", danger: true }))) return;
+    set.mutate({ pincode: a.pincode, isActive: !a.on });
   };
 
   return (
     <section className="card mb-4">
       <div className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
         <div className="min-w-0">
-          <div className="card-title">Where grocery is open</div>
+          <div className="card-title">Where {section} is open</div>
           <div className="card-sub">
             {live
-              ? "Customers see grocery only when their delivery address is in an area switched on here."
-              : "Grocery is switched off everywhere. These take effect once it is switched on above."}
+              ? `Customers see ${section} only when their delivery address is in an area switched on here.`
+              : `${section === "grocery" ? "Grocery" : "Bakery"} is switched off everywhere. These take effect once it is switched on above.`}
           </div>
         </div>
         {list.length > 0 && (
@@ -129,12 +134,12 @@ function GroceryAreas({ live }: { live: boolean }) {
                   {a.area ?? a.pincode} {a.area && <span className="font-bold tabular-nums text-muted">{a.pincode}</span>}
                 </div>
                 <div className={a.shops === 0 ? "text-[11.5px] text-bad" : "text-[11.5px] text-muted"}>
-                  {a.shops === 0 ? "No grocery shop delivers here yet" : `${a.shops} grocery ${a.shops === 1 ? "shop delivers" : "shops deliver"} here`}
+                  {a.shops === 0 ? `No ${section} shop delivers here yet` : `${a.shops} ${section} ${a.shops === 1 ? "shop delivers" : "shops deliver"} here`}
                 </div>
               </div>
-              <Chip tone={a.groceryOn ? (live ? "ok" : "mute") : "mute"}>{a.groceryOn ? "On" : "Off"}</Chip>
-              <Btn kind={a.groceryOn ? "ghost" : "primary"} busy={set.isPending && set.variables?.pincode === a.pincode} onClick={() => void flip(a)}>
-                {a.groceryOn ? "Switch off" : "Switch on"}
+              <Chip tone={a.on ? (live ? "ok" : "mute") : "mute"}>{a.on ? "On" : "Off"}</Chip>
+              <Btn kind={a.on ? "ghost" : "primary"} busy={set.isPending && set.variables?.pincode === a.pincode} onClick={() => void flip(a)}>
+                {a.on ? "Switch off" : "Switch on"}
               </Btn>
             </li>
           ))}
@@ -144,47 +149,89 @@ function GroceryAreas({ live }: { live: boolean }) {
   );
 }
 
-/** Multipart upload with the admin's token (the JSON `api` helper can't carry a file). */
+/**
+ * A section's main switch with its area switches under it. Used by this page
+ * for grocery and by the Bakery products page for bakery.
+ */
+export function SectionSwitch({ section }: { section: Section }) {
+  const Name = section === "grocery" ? "Grocery" : "Bakery";
+  const qc = useQueryClient();
+  const verticals = useQuery({ queryKey: ["catalog", "verticals"], queryFn: () => api<Vertical[]>("/admin/catalog/verticals") });
+  const current = verticals.data?.find((v) => v.type === section);
+  const toggle = useMutation({
+    mutationFn: (isActive: boolean) => api(`/admin/catalog/verticals/${section}`, { method: "PATCH", body: { isActive } }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["catalog", "verticals"] }),
+  });
+  const [confirmLive, setConfirmLive] = useState(false);
+  return (
+    <>
+      <ErrorBox error={verticals.error ?? toggle.error} />
+      {verticals.data && !current && (
+        <div className="mb-4 rounded-2xl border border-warn/40 bg-warn/5 p-4 text-[12.5px]">
+          <b>{Name} is not set up in the database yet.</b> Run the bakery migrations (0071, 0072, 0073) in the SQL editor, then reload this page.
+        </div>
+      )}
+      {current && (
+        <div className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${current.is_active ? "border-ok/40 bg-ok/5" : "border-line bg-surface"}`}>
+          <div>
+            <div className="text-[13px] font-extrabold">
+              {Name} is {current.is_active ? <span className="text-ok">live</span> : <span className="text-muted">switched off</span>}
+            </div>
+            <div className="text-[11.5px] text-muted">
+              {current.is_active
+                ? `Customers in the areas switched on below can see ${section} products and order them.`
+                : section === "bakery"
+                  ? "Nothing here is visible to customers. Set up categories, products and shops now; keep this off until the customer and shop apps can take bakery orders."
+                  : "Nothing here is visible to customers. Shops can still be onboarded."}
+            </div>
+          </div>
+          {current.is_active ? (
+            <Btn kind="ghost" busy={toggle.isPending} onClick={() => toggle.mutate(false)}>
+              Switch off
+            </Btn>
+          ) : (
+            <Btn kind="primary" busy={toggle.isPending} onClick={() => setConfirmLive(true)}>
+              Switch {section} on
+            </Btn>
+          )}
+        </div>
+      )}
+      {current && <SectionAreas section={section} live={current.is_active} />}
+      {confirmLive && (
+        <Modal
+          pad
+          title={`Switch ${section} on for customers?`}
+          sub={
+            section === "bakery"
+              ? "Bakery orders can then be placed in the areas switched on. The customer app and the shop app cannot handle bakery orders yet, so keep this off until they are updated."
+              : "Every active grocery shop and approved product becomes visible in the customer app immediately, in the areas switched on."
+          }
+          onClose={() => setConfirmLive(false)}
+        >
+          <div className="flex justify-end gap-2">
+            <Btn kind="ghost" onClick={() => setConfirmLive(false)}>
+              Not yet
+            </Btn>
+            <Btn kind="primary" busy={toggle.isPending} onClick={() => toggle.mutate(true, { onSuccess: () => setConfirmLive(false) })}>
+              Switch on
+            </Btn>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
 
 export function CatalogPage() {
   const [params, setParams] = useSearchParams();
   const tab = (TABS.find((t) => t.id === params.get("tab"))?.id ?? "pending") as Tab;
   const go = (t: Tab) => setParams({ tab: t }, { replace: true });
-  const qc = useQueryClient();
-  const verticals = useQuery({ queryKey: ["catalog", "verticals"], queryFn: () => api<Vertical[]>("/admin/catalog/verticals") });
-  const grocery = verticals.data?.find((v) => v.type === VERTICAL);
-  const toggle = useMutation({
-    mutationFn: (isActive: boolean) => api(`/admin/catalog/verticals/${VERTICAL}`, { method: "PATCH", body: { isActive } }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["catalog", "verticals"] }),
-  });
-  const [confirmLive, setConfirmLive] = useState(false);
 
   return (
     <div className="pb-6">
       <PageHeader title="Grocery products" sub="Grocery products, the approval queue and shop imports." />
       <div className="px-4 pt-4 md:px-6">
-        {grocery && (
-          <div className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${grocery.is_active ? "border-ok/40 bg-ok/5" : "border-line bg-surface"}`}>
-            <div>
-              <div className="text-[13px] font-extrabold">
-                Grocery is {grocery.is_active ? <span className="text-ok">live</span> : <span className="text-muted">switched off</span>}
-              </div>
-              <div className="text-[11.5px] text-muted">
-                {grocery.is_active ? "Customers in the areas switched on below can see grocery products and order them." : "Nothing here is visible to customers. Shops can still be onboarded."}
-              </div>
-            </div>
-            {grocery.is_active ? (
-              <Btn kind="ghost" busy={toggle.isPending} onClick={() => toggle.mutate(false)}>
-                Switch off
-              </Btn>
-            ) : (
-              <Btn kind="primary" busy={toggle.isPending} onClick={() => setConfirmLive(true)}>
-                Switch grocery on
-              </Btn>
-            )}
-          </div>
-        )}
-        {grocery && <GroceryAreas live={grocery.is_active} />}
+        <SectionSwitch section={VERTICAL} />
         <Segments value={tab} onChange={go} items={TABS.map((t) => ({ id: t.id, label: t.label }))} />
       </div>
       <div className="px-4 pt-4 md:px-6">
@@ -193,22 +240,6 @@ export function CatalogPage() {
         {tab === "pending" && <MasterTab status="pending" />}
         {tab === "imports" && <ImportsTab />}
       </div>
-      {confirmLive && (
-        <Modal pad title="Switch grocery on for customers?" sub="Every active grocery shop and approved product becomes visible in the customer app immediately, in the areas switched on." onClose={() => setConfirmLive(false)}>
-          <div className="flex justify-end gap-2">
-            <Btn kind="ghost" onClick={() => setConfirmLive(false)}>
-              Not yet
-            </Btn>
-            <Btn
-              kind="primary"
-              busy={toggle.isPending}
-              onClick={() => toggle.mutate(true, { onSuccess: () => setConfirmLive(false) })}
-            >
-              Switch on
-            </Btn>
-          </div>
-        </Modal>
-      )}
     </div>
   );
 }

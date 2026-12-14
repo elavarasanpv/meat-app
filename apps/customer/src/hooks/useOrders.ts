@@ -28,7 +28,7 @@ export type OrderSummary = {
   id: string;
   display_id: string;
   status: OrderStatus;
-  vertical_type: "meat" | "grocery";
+  vertical_type: "meat" | "grocery" | "bakery";
   dealer_id: string | null;
   est_amount: number;
   final_amount: number | null;
@@ -77,6 +77,12 @@ export type OrderDetail = Omit<OrderSummary, "order_items"> & {
   discount_amount?: number | null;
   arrived_at: string | null;
   cancel_reason: string | null;
+  /** Bakery: 'prepare' = a large or bulk order, free to cancel until the shop starts preparing it. */
+  cancel_until?: string | null;
+  /** Custom cake: already paid to the bakery by UPI. The rest is paid at the door. */
+  advance_paid?: number | null;
+  /** Custom cake: the request this order came from. */
+  cake_request_id?: string | null;
   pickup_lat: number | null;
   pickup_lng: number | null;
   addresses: { label: string; address_text: string; landmark: string | null; lat: number | null; lng: number | null } | null;
@@ -89,6 +95,11 @@ export type OrderDetail = Omit<OrderSummary, "order_items"> & {
     notes: string | null;
     /** Added by a shop offer at no charge. */
     is_free?: boolean;
+    /** Bakery: what the customer picked in each choice group, egg or eggless, and the words for the cake. */
+    /** extra: rupees the choice added to each one; extra_minutes: time it added. Both left out when none. */
+    choices?: { name: string; name_ta?: string | null; choice: string; choice_ta?: string | null; extra?: number; extra_minutes?: number }[] | null;
+    egg_choice?: "egg" | "eggless" | null;
+    cake_message?: string | null;
     products: { name: string; name_ta: string | null; unit: "kg" | "piece" } | null;
   }[];
   order_status_history: { to_status: OrderStatus; created_at: string }[];
@@ -293,7 +304,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * The id stays on the phone until the server gives a clear answer, so tapping
  * again later, or after reopening the app, is still the same checkout.
  */
-async function submitOrder(path: "/orders" | "/orders/grocery", body: object): Promise<PlaceOrderResult> {
+async function submitOrder(path: "/orders" | "/orders/grocery" | "/orders/bakery", body: object): Promise<PlaceOrderResult> {
   const { pending, setPending } = useCheckout.getState();
   const sig = path + JSON.stringify(body);
   let id: string;
@@ -349,6 +360,28 @@ export function usePlaceGroceryOrder() {
       submitOrder("/orders/grocery", body),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["delivery"] });
+      return qc.invalidateQueries({ queryKey: ["orders"] });
+    },
+  });
+}
+
+export type BakeryOrderBody = {
+  addressId: string;
+  slot: { startsAt: string; endsAt: string };
+  paymentMode: "cod" | "upi_on_delivery";
+  items: { masterProductId: string; qty: number; notes?: string; choices?: Record<string, string>; eggChoice?: "egg" | "eggless"; cakeMessage?: string }[];
+  /** A large or bulk order: the customer agreed it cannot be cancelled once the shop starts preparing it. */
+  agreeNoCancel?: boolean;
+};
+
+/** Bakery basket → POST /orders/bakery. Always for a delivery time; the server checks the basket can be ready for it. */
+export function usePlaceBakeryOrder() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: BakeryOrderBody) => submitOrder("/orders/bakery", body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["delivery"] });
+      void qc.invalidateQueries({ queryKey: ["slots", "bakery"] });
       return qc.invalidateQueries({ queryKey: ["orders"] });
     },
   });
@@ -417,7 +450,7 @@ export function useOrders() {
 const LIVE: string[] = ["PLACED", "DEALER_ASSIGNED", "ACCEPTED", "PACKING", "PACKED", "RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY"];
 
 /** An order still on its way, as the bar on Home shows it. */
-export type LiveOrder = { id: string; display_id: string; status: OrderStatus; vertical_type: "meat" | "grocery"; created_at: string; items: { name: string; name_ta: string | null }[] };
+export type LiveOrder = { id: string; display_id: string; status: OrderStatus; vertical_type: "meat" | "grocery" | "bakery"; created_at: string; items: { name: string; name_ta: string | null }[] };
 type LiveRow = Omit<LiveOrder, "items"> & { order_items: { id: string; products: LiveOrder["items"][number] | null; master_products: LiveOrder["items"][number] | null }[] };
 /** A list saved by an earlier visit and older than this is not shown while the fresh one loads: the order may be delivered by now. */
 const LIVE_TRUST_MS = 2 * 60_000;
@@ -479,10 +512,10 @@ export function useOrder(id: string | undefined) {
     queryFn: async () => {
       // PostgREST rejects whitespace in select and duplicate embeds, so build it compact.
       const select = [
-        "id,display_id,status,vertical_type,is_quick,dealer_id,est_amount,final_amount,delivery_fee,discount_amount,payment_mode,created_at,rider_id,arrived_at,cancel_reason,pickup_lat,pickup_lng,price_state,price_change",
+        "id,display_id,status,vertical_type,is_quick,dealer_id,est_amount,final_amount,delivery_fee,discount_amount,payment_mode,created_at,rider_id,arrived_at,cancel_reason,cancel_until,pickup_lat,pickup_lng,price_state,price_change,advance_paid,cake_request_id",
         "delivery_slots(starts_at,ends_at)",
         "addresses(label,address_text,landmark,lat,lng)",
-        "order_items(id,requested_kg,actual_kg,unit_price_per_kg,size,notes,is_free,products(name,name_ta,unit),master_products(name,name_ta,unit,pack_size))",
+        "order_items(id,requested_kg,actual_kg,unit_price_per_kg,size,notes,is_free,choices,egg_choice,cake_message,products(name,name_ta,unit),master_products(name,name_ta,unit,pack_size))",
         "order_status_history(to_status,created_at)",
       ].join(",");
       const { data, error } = await supabase.from("orders").select(select).eq("id", id!).single();

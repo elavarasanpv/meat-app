@@ -8,24 +8,34 @@ import { ConfirmSheet } from "@/components/ConfirmSheet";
 import { PriceNoteSheet } from "@/components/PriceNoteSheet";
 import { Icon } from "@/components/Icon";
 import { ErrorState, Skeleton } from "@/components/States";
-import { useAddresses, useDeleteAddress, usePlaceGroceryOrder, usePlaceOrder, useQuick, useChosenSlot, useSelectedAddress, type Slot } from "@/hooks/useOrders";
+import { useAddresses, useDeleteAddress, usePlaceBakeryOrder, usePlaceGroceryOrder, usePlaceOrder, useQuick, useChosenSlot, useSelectedAddress, type Slot } from "@/hooks/useOrders";
+import { useBakeryChosenSlot } from "@/hooks/useBakery";
+import { BakerySlotCard, NoCancelAgree } from "@/components/BakerySlotCard";
+import { ApiError } from "@/lib/api";
 import { useChosenAddress } from "@/store/address";
 import { useT } from "@/i18n";
 import { ShopClosedNote } from "@/components/ShopClosedNote";
 import { orderErrorMessage, queryState } from "@/lib/network";
 import { cartVertical, useCart } from "@/store/cart";
 import { BillSummary, useBill } from "@/components/BillSummary";
-import { radius, useTheme } from "@/theme";
+import { Accent, radius, useTheme, withAccent } from "@/theme";
 
 type Payment = "cod" | "upi_on_delivery";
 
 export default function CheckoutScreen() {
-  const { c } = useTheme();
+  const theme = useTheme();
   const insets = useSafeAreaInsets();
   const t = useT();
   const router = useRouter();
   const items = useCart((s) => s.items);
   const clearCart = useCart((s) => s.clear);
+  // A bakery basket: its own delivery times (what the basket can be ready for), no quick delivery, and the cancel rule of a large or bulk order.
+  const bakery = cartVertical(items) === "bakery";
+  const c = bakery ? withAccent(theme.c, "bakery", theme.dark) : theme.c;
+  const placeBakery = usePlaceBakeryOrder();
+  const bk = useBakeryChosenSlot(bakery);
+  const needAgree = bakery && !!bk.timing && (bk.timing.large || bk.timing.bulk);
+  const [agreed, setAgreed] = useState(false);
 
   const addresses = useAddresses();
   const removeAddress = useDeleteAddress();
@@ -40,7 +50,8 @@ export default function CheckoutScreen() {
   const addressId = chosen?.id ?? null;
   const setAddressId = useChosenAddress((s) => s.set);
   // Quick delivery: now instead of a slot, for an extra charge. Only when the admin has it on.
-  const quickTerms = useQuick(vertical === "grocery" ? "grocery" : "meat");
+  const quickOn = useQuick(vertical === "grocery" ? "grocery" : "meat");
+  const quickTerms = bakery ? null : quickOn;
   const [wantQuick, setWantQuick] = useState(false);
   const quick = wantQuick ? quickTerms : null;
   const [payment, setPayment] = useState<Payment>("cod");
@@ -66,10 +77,33 @@ export default function CheckoutScreen() {
   const coupon = useCart((s) => s.coupon);
 
   // A meat order for tomorrow is placed at today's price: say so before it goes in.
-  const meatForLater = vertical !== "grocery" && !quick && !!slot && slot.day !== "today";
-  const canPlace = items.length > 0 && !!addressId && (!!slot || !!quick) && !bill.belowMin && !place.isPending && !placeGrocery.isPending;
+  const meatForLater = vertical === "meat" && !quick && !!slot && slot.day !== "today";
+  const canPlace = bakery
+    ? items.length > 0 && !!addressId && !!bk.slot && !bk.timing?.blocked && (!needAgree || agreed) && !bill.belowMin && !placeBakery.isPending
+    : items.length > 0 && !!addressId && (!!slot || !!quick) && !bill.belowMin && !place.isPending && !placeGrocery.isPending;
+
+  async function placeBakeryOrder() {
+    if (!addressId || !bk.slot) return;
+    setError(null);
+    try {
+      const result = await placeBakery.mutateAsync({
+        addressId,
+        slot: { startsAt: bk.slot.startsAt, endsAt: bk.slot.endsAt },
+        paymentMode: payment,
+        items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty, notes: i.notes, choices: i.choices, eggChoice: i.eggChoice, cakeMessage: i.cakeMessage })),
+        ...(needAgree ? { agreeNoCancel: true } : {}),
+      });
+      clearCart();
+      router.replace({ pathname: "/placed/[id]", params: { id: result.orderId, displayId: result.displayId, amount: String(result.estAmount), vertical: "bakery" } });
+    } catch (e) {
+      // The server says plainly why (a time too soon, something left to choose, the minimum order): show its words.
+      setError(e instanceof ApiError && e.status < 500 && e.message ? e.message : orderErrorMessage(e, t));
+      void bk.query.refetch();
+    }
+  }
 
   async function placeOrder() {
+    if (bakery) return placeBakeryOrder();
     if (!addressId || (!slot && !quick)) return;
     setError(null);
     const when = quick ? { quick: true } : { slot: { startsAt: slot!.startsAt, endsAt: slot!.endsAt } };
@@ -111,6 +145,8 @@ export default function CheckoutScreen() {
   const byDay = (day: Slot["day"]) => (slots.data ?? []).filter((s) => s.day === day);
 
   return (
+    // Bakery's own colours for everything inside; meat and grocery keep the default, as before.
+    <Accent value={bakery ? "bakery" : "meat"}>
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: c.ground }}>
       <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 20, paddingTop: 8, gap: 12 }}>
         <Pressable
@@ -201,8 +237,16 @@ export default function CheckoutScreen() {
           )}
         </View>
 
+        {/* Bakery: the days and times this basket can be ready for, then the cancel rule when it has one */}
+        {bakery ? (
+          <>
+            <BakerySlotCard slots={bk.slots} slot={bk.slot} timing={bk.timing} loading={bk.query.isLoading} onPick={bk.setSlot} />
+            <NoCancelAgree timing={bk.timing} agreed={agreed} onToggle={() => setAgreed((v) => !v)} />
+          </>
+        ) : null}
+
         {/* Slot */}
-        <View style={card}>
+        {bakery ? null : <View style={card}>
           <AppText variant="subtitle" numberOfLines={1} style={{ height: 24 }}>{t("deliverySlot")}</AppText>
           {quickTerms ? (
             <Pressable
@@ -255,7 +299,7 @@ export default function CheckoutScreen() {
               ) : null,
             )
           )}
-        </View>
+        </View>}
 
         {/* Payment */}
         <View style={card}>
@@ -281,9 +325,10 @@ export default function CheckoutScreen() {
 
       <View style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 12 + insets.bottom, backgroundColor: c.surface, borderTopWidth: 1, borderTopColor: c.border }}>
         {/* Next to the button, so a refused order is seen without scrolling. */}
-        <ShopClosedNote vertical={vertical === "grocery" ? "grocery" : "meat"} productIds={vertical === "meat" ? items.map((i) => i.productId) : undefined} style={{ marginBottom: 10 }} />
+        {bakery ? null : <ShopClosedNote vertical={vertical === "grocery" ? "grocery" : "meat"} productIds={vertical === "meat" ? items.map((i) => i.productId) : undefined} style={{ marginBottom: 10 }} />}
+        {needAgree && !agreed ? <AppText variant="caption" muted style={{ marginBottom: 10 }}>{t("bk_agreeFirst")}</AppText> : null}
         {error ? <AppText variant="caption" color={c.danger} style={{ marginBottom: 10 }}>{error}</AppText> : null}
-        <Button label={`${t("placeOrder")} · ₹ ${toPay}`} onPress={meatForLater ? () => setPriceNote(true) : placeOrder} disabled={!canPlace} loading={place.isPending || placeGrocery.isPending} />
+        <Button label={`${t("placeOrder")} · ₹ ${toPay}`} onPress={meatForLater ? () => setPriceNote(true) : placeOrder} disabled={!canPlace} loading={place.isPending || placeGrocery.isPending || placeBakery.isPending} />
       </View>
 
       <ConfirmSheet
@@ -297,5 +342,6 @@ export default function CheckoutScreen() {
       />
       <PriceNoteSheet visible={priceNote} amount={toPay} onConfirm={() => { setPriceNote(false); void placeOrder(); }} onClose={() => setPriceNote(false)} />
     </SafeAreaView>
+    </Accent>
   );
 }

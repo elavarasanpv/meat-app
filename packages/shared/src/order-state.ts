@@ -44,6 +44,16 @@ export function canTransition(from: OrderStatus, to: OrderStatus): boolean {
 /** Statuses in which the customer may still cancel without admin help (until the shop accepts). */
 export const CUSTOMER_CANCELLABLE: OrderStatus[] = ["PLACED", "DEALER_ASSIGNED"];
 
+/**
+ * May the customer still cancel on their own? Until the shop accepts; a large
+ * or bulk bakery order (orders.cancel_until = 'prepare') until the shop taps
+ * "Start preparing" (the PACKING step).
+ */
+export function customerCanCancel(status: string, cancelUntil?: string | null): boolean {
+  if (CUSTOMER_CANCELLABLE.includes(status as OrderStatus)) return true;
+  return cancelUntil === "prepare" && status === "ACCEPTED";
+}
+
 /** Reasons offered in the app when cancelling; stored as-is on orders.cancel_reason. */
 export const CANCEL_REASONS = ["mistake", "change_items", "too_long", "other"] as const;
 export type CancelReason = (typeof CANCEL_REASONS)[number];

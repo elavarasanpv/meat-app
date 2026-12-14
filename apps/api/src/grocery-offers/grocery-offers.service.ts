@@ -42,7 +42,8 @@ type OfferRow = {
   dealers?: { shop_name: string } | null;
 };
 type Listing = { selling_price: number; shop_price: number; mrp: number | null; is_active: boolean; out_of_stock_until: string | null };
-type SplitRow = { master: string; dealer: string; selling: number; shop: number; qty: number; offer_id: string | null; was_price: number | null };
+/** egg_extra and choice_extra (bakery): already inside selling and shop, not inside was_price. */
+type SplitRow = { master: string; dealer: string; selling: number; shop: number; qty: number; offer_id: string | null; was_price: number | null; egg_extra?: number | null; choice_extra?: number | null };
 type Cover = { scope: "product" | "products" | "category"; face: string | null; productIds: string[] | null; categoryId: string | null };
 type Line = { masterProductId: string; qty: number; price: number };
 
@@ -208,7 +209,7 @@ export class GroceryOffersService implements OnModuleInit, OnModuleDestroy {
   async dealerOf(profileId: string) {
     const { data } = await this.db.from("dealers").select("id, store_type").eq("profile_id", profileId).eq("is_active", true).maybeSingle();
     if (!data) throw new ForbiddenException("Not a shop");
-    if (data.store_type !== "grocery") throw new ForbiddenException("Offers are for grocery shops");
+    if (data.store_type !== "grocery" && data.store_type !== "bakery") throw new ForbiddenException("Offers are for grocery and bakery shops");
     return data.id as string;
   }
 
@@ -391,8 +392,8 @@ export class GroceryOffersService implements OnModuleInit, OnModuleDestroy {
     const { data, error } = await this.db.from("shop_offers").select(COLS).order("created_at", { ascending: false }).limit(300);
     if (error) throw new BadRequestException(error.message);
     const rows = await this.shapeAll((data ?? []) as unknown as OfferRow[]);
-    const { data: shops } = await this.db.from("dealers").select("id, shop_name").eq("store_type", "grocery").eq("is_active", true).order("shop_name");
-    return { offers: rows, shops: (shops ?? []).map((s) => ({ id: s.id as string, name: s.shop_name as string })) };
+    const { data: shops } = await this.db.from("dealers").select("id, shop_name, store_type").in("store_type", ["grocery", "bakery"]).eq("is_active", true).order("shop_name");
+    return { offers: rows, shops: (shops ?? []).map((s) => ({ id: s.id as string, name: s.shop_name as string, storeType: s.store_type as string })) };
   }
 
   /** The admin's own offer for a shop: approved at once. */
@@ -598,19 +599,24 @@ export class GroceryOffersService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** The cart preview: what the offers would do to this basket at this address. */
-  async quote(customerId: string, addressId: string, items: { masterProductId: string; qty: number }[]) {
+  async quote(customerId: string, addressId: string, items: { masterProductId: string; qty: number; eggChoice?: "egg" | "eggless"; choices?: Record<string, string> }[], vertical: "grocery" | "bakery" = "grocery") {
     const empty = { free: [], giftHint: null, coupon: null, earns: null, earnHint: null, priced: [], priceSaved: 0, saved: 0 };
     if (!items.length) return empty;
     const { data: a } = await this.db.from("addresses").select("pincode, lat, lng").eq("id", addressId).eq("user_id", customerId).maybeSingle();
     if (!a) return empty;
-    const { data: split, error } = await this.db.rpc("grocery_split", {
-      p_pincode: a.pincode,
-      p_lat: a.lat,
-      p_lng: a.lng,
-      p_items: items.map((i) => ({ master_product_id: i.masterProductId, qty: i.qty })),
-    });
+    // Grocery asks the function it always did; bakery the section one (bulk price and eggless extra included).
+    const { data: split, error } =
+      vertical === "bakery"
+        ? await this.db.rpc("section_split", { p_vertical: "bakery", p_pincode: a.pincode, p_lat: a.lat, p_lng: a.lng, p_items: items.map((i) => ({ master_product_id: i.masterProductId, qty: i.qty, egg_choice: i.eggChoice ?? null, choices: i.choices ?? null })) })
+        : await this.db.rpc("grocery_split", {
+            p_pincode: a.pincode,
+            p_lat: a.lat,
+            p_lng: a.lng,
+            p_items: items.map((i) => ({ master_product_id: i.masterProductId, qty: i.qty })),
+          });
     if (error) throw new BadRequestException(error.message);
-    const rows = (split ?? []) as SplitRow[];
+    // The price before an offer, with the same extras (eggless, a chosen shape) the price after it carries.
+    const rows = ((split ?? []) as SplitRow[]).map((r) => (r.was_price == null ? r : { ...r, was_price: Number(r.was_price) + Number(r.egg_extra ?? 0) + Number(r.choice_extra ?? 0) }));
     const byDealer = new Map<string, Line[]>();
     for (const r of rows) {
       const list = byDealer.get(r.dealer) ?? [];

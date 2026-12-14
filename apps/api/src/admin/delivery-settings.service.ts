@@ -133,7 +133,7 @@ export class DeliverySettingsService {
   }
 
   /** How many slot orders of one shop and slot one rider carries, per category. */
-  async setBatchMax(max: number, vertical: "meat" | "grocery" = "grocery") {
+  async setBatchMax(max: number, vertical: "meat" | "grocery" | "bakery" = "grocery") {
     const { error } = await this.db.from("verticals").update({ batch_max: max }).eq("type", vertical);
     if (error) throw new BadRequestException(error.message);
     return { max };

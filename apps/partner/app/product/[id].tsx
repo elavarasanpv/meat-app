@@ -7,6 +7,7 @@ import { useCatalogCategories, useDealerMe, useMyListings, useProductActions, ty
 import { useLang, useT, type TKey } from "@/i18n";
 import { productImage } from "@/lib/images";
 import { PhotoError, pickProductPhoto, type PickedPhoto } from "@/lib/productPhoto";
+import { BakeryProductForm } from "@/screens/BakeryProduct";
 import { Btn, Chip, Txt, useC } from "@/ui";
 
 type Unit = "pack" | "piece" | "kg";
@@ -52,8 +53,16 @@ function Field({ label, hint, error, optional, ...input }: { label: string; hint
   );
 }
 
+/** A bakery has its own form: sizes, choices, making time and what is ready today. */
+export default function ProductScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const me = useDealerMe();
+  if (!me.data) return null;
+  return me.data.store_type === "bakery" ? <BakeryProductForm id={id} /> : <ProductForm />;
+}
+
 /** Add a product, or edit one the shop already sells. `id` is "new" or the product id. */
-export default function ProductForm() {
+function ProductForm() {
   const c = useC();
   const t = useT();
   const lang = useLang((s) => s.lang);

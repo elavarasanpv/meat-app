@@ -33,7 +33,7 @@ export type RiderOrder = {
   distance_km?: number | null;
   drop_km?: number | null;
   /** meat or grocery. */
-  vertical_type?: "meat" | "grocery";
+  vertical_type?: "meat" | "grocery" | "bakery";
   /** Quick delivery: the customer wants it now. */
   is_quick?: boolean;
   /** Offers only: one shop's orders for one slot, taken together with one accept. */
@@ -93,7 +93,7 @@ export function useOffers(online: boolean | undefined) {
 export type ComingGroup = {
   key: string;
   shopName: string;
-  vertical: "meat" | "grocery";
+  vertical: "meat" | "grocery" | "bakery";
   slot: { startsAt: string; endsAt: string } | null;
   orders: number;
   packed: number;

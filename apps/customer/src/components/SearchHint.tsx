@@ -17,7 +17,7 @@ export function SearchHint() {
   const t = useT();
   const lang = useLang((s) => s.lang);
   const vertical = useVertical((s) => s.vertical);
-  const words = t(vertical === "grocery" ? "searchWordsGrocery" : "searchWords").split(",").map((w) => w.trim()).filter(Boolean);
+  const words = t(vertical === "grocery" ? "searchWordsGrocery" : vertical === "bakery" ? "bk_searchWords" : "searchWords").split(",").map((w) => w.trim()).filter(Boolean);
   const [i, setI] = useState(0);
   const anim = useRef(new Animated.Value(0)).current; // -1 below, 0 shown, 1 above
 

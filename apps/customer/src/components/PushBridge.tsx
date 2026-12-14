@@ -20,6 +20,8 @@ export function PushBridge() {
       if (data.kind === "grocery_offer") return data.productId ? router.push(`/grocery/item/${String(data.productId)}`) : data.list && data.offerId ? router.push(`/grocery/offer/${String(data.offerId)}`) : router.push("/(tabs)");
       // "order again": the Orders list, where last week's order has its Order again button
       if (data.kind === "reorder") return router.push("/(tabs)/orders");
+      // a custom cake: its order once there is one, the request (the bakery's reply, the advance) until then
+      if (data.kind === "cake" && data.requestId && !data.orderId) return router.push(`/bakery/custom/${String(data.requestId)}`);
       if (data.orderId) router.push(`/order/${String(data.orderId)}`);
     };
     const sub = Notifications.addNotificationResponseReceivedListener((r) => open(r.notification.request.content.data));

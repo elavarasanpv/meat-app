@@ -51,9 +51,29 @@ export function photoPath(uri: string): string | null {
   return i < 0 ? null : decodeURIComponent(uri.slice(i + PUBLIC.length).split("?")[0]);
 }
 
-export function photoUrl(path: string): string {
-  if (CDN) return `${CDN}/${BUCKET}/${encodeURI(path)}`;
+/** The photo's own address in Supabase storage, where the CDN itself fetches it from. */
+function directUrl(path: string): string {
   return supabase.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
+}
+
+/**
+ * The CDN is only the fast road to the photos; Supabase still holds every one.
+ * When the CDN cannot give a photo that Supabase then gives (the CDN account
+ * lapsed, its certificate broke, it is down), the app stops asking the CDN for
+ * a while and loads straight from Supabase, so a CDN fault costs speed, never
+ * the pictures. After CDN_REST it tries the CDN again.
+ */
+const CDN_REST = 10 * 60_000;
+let cdnBadUntil = 0;
+const cdnOn = () => !!CDN && Date.now() >= cdnBadUntil;
+/** A photo that failed on the CDN has just loaded from Supabase. */
+export function cdnFailed() {
+  cdnBadUntil = Date.now() + CDN_REST;
+}
+
+export function photoUrl(path: string): string {
+  if (cdnOn()) return `${CDN}/${BUCKET}/${encodeURI(path)}`;
+  return directUrl(path);
 }
 
 /** The ThumbHash in a photo's name, as the standard base64 expo-image expects. */
@@ -62,6 +82,36 @@ export function photoHash(path: string): string | undefined {
   if (!m) return undefined;
   const b = m[1].replace(/-/g, "+").replace(/_/g, "/");
   return b + "=".repeat((4 - (b.length % 4)) % 4);
+}
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+/**
+ * Whether a stored photo is a cut-out (the product alone on a see-through
+ * background) or a full photo (the product on a table, a plain colour, a
+ * scene). Read from the ThumbHash in its name, which records whether the
+ * picture has see-through pixels and how much of it is solid: so the app knows
+ * before the photo has loaded, with no extra column. `undefined` for an older
+ * name that carries no hash.
+ */
+export function photoIsCutout(path: string): boolean | undefined {
+  const m = NEW_NAME.exec(path);
+  if (!m || m[1].length < 8) return undefined;
+  // The first six bytes of the hash, from its first eight characters.
+  const v = [...m[1].slice(0, 8)].map((ch) => B64.indexOf(ch));
+  if (v.some((n) => n < 0)) return undefined;
+  const third = ((v[2] & 3) << 6) | v[3];
+  const sixth = ((v[6] & 3) << 6) | v[7];
+  if (!(third & 0x80)) return false; // no see-through pixels at all
+  // A photo with only its corners rounded off is still a full photo: a cut-out is at least a tenth empty.
+  return (sixth & 15) / 15 < 0.9;
+}
+
+/** The same for a source from lib/images. */
+export function sourceIsCutout(source: ImageSourcePropType | undefined): boolean | undefined {
+  if (!source || typeof source === "number" || Array.isArray(source)) return undefined;
+  const uri = (source as { uri?: string }).uri;
+  const path = uri ? photoPath(uri) : null;
+  return path ? photoIsCutout(path) : undefined;
 }
 
 /**
@@ -79,13 +129,18 @@ export function sizedPath(path: string, widthDp: number, s: Speed = speed): stri
   return path;
 }
 
-/** What expo-image should load for a source from lib/images, plus its blurred preview. */
-export function resolvePhoto(source: ImageSourcePropType | undefined, widthDp: number, s: Speed = speed): { source: ImageSourcePropType | string | undefined; hash?: string } {
+/**
+ * What expo-image should load for a source from lib/images, plus its blurred
+ * preview. `direct` is the same file at Supabase itself, given only while the
+ * photo is being asked from the CDN: what to load if the CDN fails.
+ */
+export function resolvePhoto(source: ImageSourcePropType | undefined, widthDp: number, s: Speed = speed): { source: ImageSourcePropType | string | undefined; hash?: string; direct?: string } {
   if (!source || typeof source === "number" || Array.isArray(source)) return { source };
   const uri = (source as { uri?: string }).uri;
   const path = uri ? photoPath(uri) : null;
   if (!path) return { source };
-  return { source: photoUrl(sizedPath(path, widthDp, s)), hash: photoHash(path) };
+  const sized = sizedPath(path, widthDp, s);
+  return { source: photoUrl(sized), hash: photoHash(path), direct: cdnOn() ? directUrl(sized) : undefined };
 }
 
 /**

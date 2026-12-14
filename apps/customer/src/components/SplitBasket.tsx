@@ -6,6 +6,7 @@ import { AppText } from "./AppText";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
 import { Photo } from "./Photo";
+import { ProductPhoto } from "./ProductPhoto";
 import { useForTomorrow } from "@/hooks/useCatalog";
 import { istDay, useShopDays } from "@/hooks/useOrders";
 import { useLocalName, useT } from "@/i18n";
@@ -64,7 +65,7 @@ function Group({ label, icon, items, action, primary, onPress }: { label: string
             const img = cartImage(it);
             return (
               <View key={it.productId} style={{ width: 40, height: 40, borderRadius: 12, marginLeft: i ? -10 : 0, backgroundColor: c.tintSoft, borderWidth: 2, borderColor: c.surface, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
-                {img ? <Photo source={img} style={{ width: 34, height: 34 }} /> : <AppText variant="bodyBold" color={c.price}>{it.name.charAt(0)}</AppText>}
+                {img ? (it.vertical === "bakery" ? <ProductPhoto source={img} width={40} inset={0.08} /> : <Photo source={img} style={{ width: 34, height: 34 }} />) : <AppText variant="bodyBold" color={c.price}>{it.name.charAt(0)}</AppText>}
               </View>
             );
           })}

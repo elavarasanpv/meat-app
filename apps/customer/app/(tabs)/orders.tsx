@@ -42,6 +42,8 @@ function OrderCard({ o }: { o: OrderSummary }) {
     const sellable = items.filter((i) => i.products!.is_active);
     if (!sellable.length) return;
     const grocery = o.vertical_type === "grocery";
+    // A bakery item has things to choose again (size, flavour, the words on the cake): open its page.
+    if (o.vertical_type === "bakery") return router.push(`/bakery/item/${sellable[0].master_product_id}`);
     for (const i of sellable) {
       const p = i.products!;
       upsert({

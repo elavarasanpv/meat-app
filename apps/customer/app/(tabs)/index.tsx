@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CakeFab } from "@/components/CakeBits";
 import { useRouter } from "expo-router";
 import { Animated, Easing, Image, Pressable, StyleSheet, ScrollView, View, useWindowDimensions } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
@@ -20,18 +21,21 @@ import { ClosedSign } from "@/components/ClosedSign";
 import { PULL_ZONE, PullGap, usePullRefresh } from "@/components/PullRefresh";
 const INGREDIENTS = require("@thanjozmart/assets/images/doodle-ingredients.webp");
 const GROCERY_DOODLE = require("@thanjozmart/assets/images/doodle-grocery.webp");
+const BAKERY_DOODLE = require("@thanjozmart/assets/images/doodle-bakery.webp");
 import { offerTag, useOfferForProduct } from "@/hooks/useOffers";
 import { ErrorState, ProductGridSkeleton, Skeleton } from "@/components/States";
 import { byPopularity, useCategories, useProductStats, useProducts, useSubcategories, type Subcategory } from "@/hooks/useCatalog";
 import { useLiveOrders, useShopDays, useSelectedAddress, useSlots } from "@/hooks/useOrders";
 import { useGroceryArea, useGroceryClosed } from "@/hooks/useGrocery";
 import { GroceryHome } from "@/components/GroceryHome";
+import { BakeryHome } from "@/components/BakeryHome";
+import { useBakeryArea } from "@/hooks/useBakery";
 import { VerticalStrip } from "@/components/VerticalStrip";
 import { useVertical } from "@/store/vertical";
 import { useCart } from "@/store/cart";
 import { categoryImage, productImage, subcategoryImage } from "@/lib/images";
 import { useLocalName, useT, type TKey } from "@/i18n";
-import { Accent, radius, useTheme, withAccent } from "@/theme";
+import { Accent, BAKERY_HEADER, radius, useTheme, withAccent } from "@/theme";
 import { queryState } from "@/lib/network";
 import { prefetchPhotos } from "@/lib/photo";
 import { dayLabel } from "@/lib/format";
@@ -48,30 +52,36 @@ const SECTION_FADE_MS = 320;
 const HERO_TUCK = 34;
 
 /** Header backdrop: the meat wash with the grocery wash fading in over it, so a section switch never snaps. */
-function HeaderWash({ mix }: { mix: Animated.Value }) {
-  const { tone } = useTheme();
+function HeaderWash({ mix, mixB }: { mix: Animated.Value; /** Bakery's wash, over the other two. */ mixB: Animated.Value }) {
+  const { tone, dark } = useTheme();
   return (
     <>
       <LinearGradient pointerEvents="none" colors={[...tone.header]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
       <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: mix }]}>
         <LinearGradient colors={[...tone.groceryHeader]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
       </Animated.View>
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: mixB }]}>
+        <LinearGradient colors={[...BAKERY_HEADER[dark ? "dark" : "light"]]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+      </Animated.View>
     </>
   );
 }
 
-/** Soft white bubbles and the faint line drawing behind the header content: ingredients for meat, a basket for grocery. */
-function HeaderDecor({ mix }: { mix: Animated.Value }) {
+/** Soft white bubbles and the faint line drawing behind the header content: ingredients for meat, a basket for grocery, a cake and bread for bakery. */
+function HeaderDecor({ mix, mixB }: { mix: Animated.Value; /** Bakery's drawing fades in as the other two fade out. */ mixB: Animated.Value }) {
   const { glow } = useTheme();
   const doodle = { width: 250, height: 160, transform: [{ rotate: "-6deg" }] };
   return (
     <>
       <View pointerEvents="none" style={{ position: "absolute", right: -70, top: -40, width: 230, height: 230, borderRadius: 115, backgroundColor: glow(0.45) }} />
       <View pointerEvents="none" style={{ position: "absolute", left: -50, bottom: -90, width: 170, height: 170, borderRadius: 85, backgroundColor: glow(0.35) }} />
-      <View pointerEvents="none" style={{ position: "absolute", right: -24, top: 6 }}>
+      <Animated.View pointerEvents="none" style={{ position: "absolute", right: -24, top: 6, opacity: mixB.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) }}>
         <Animated.Image source={INGREDIENTS} resizeMode="contain" style={[doodle, { opacity: mix.interpolate({ inputRange: [0, 1], outputRange: [0.16, 0] }) }]} />
         <Animated.Image source={GROCERY_DOODLE} resizeMode="contain" style={[doodle, { position: "absolute", opacity: mix.interpolate({ inputRange: [0, 1], outputRange: [0, 0.22] }) }]} />
-      </View>
+      </Animated.View>
+      <Animated.View pointerEvents="none" style={{ position: "absolute", right: -24, top: 6, opacity: mixB.interpolate({ inputRange: [0, 1], outputRange: [0, 0.22] }) }}>
+        <Image source={BAKERY_DOODLE} resizeMode="contain" style={doodle} />
+      </Animated.View>
     </>
   );
 }
@@ -114,27 +124,35 @@ export default function HomeScreen() {
   const stats = useProductStats(); // stars + how many customers bought each; most-bought first
   const { live: groceryLive, settled: grocerySettled } = useGroceryArea(); // false until admin switches grocery on, for this address's area
   const vertical = useVertical((s) => s.vertical);
+  const { live: bakeryLive, settled: bakerySettled } = useBakeryArea(); // false until admin switches bakery on, for this address's area
   const grocery = groceryLive && vertical === "grocery";
-  // The header turns green for grocery; everything else keeps the brand orange.
-  const header = grocery ? tone.groceryHeader : tone.header;
+  const bakery = bakeryLive && vertical === "bakery";
+  // The header turns green for grocery and chocolate brown for bakery; everything else keeps the brand orange.
+  const header = bakery ? BAKERY_HEADER[dark ? "dark" : "light"] : grocery ? tone.groceryHeader : tone.header;
   const green = withAccent(c, "grocery", dark);
-  const accent = grocery ? green.primary : c.primary;
+  const brown = withAccent(c, "bakery", dark);
+  const accent = bakery ? brown.primary : grocery ? green.primary : c.primary;
   // A section switch cross-fades: the header wash and doodle (mix), the accent fills (tint) and the page below (body).
   const mix = useRef(new Animated.Value(grocery ? 1 : 0)).current;
   const tint = useRef(new Animated.Value(grocery ? 1 : 0)).current;
+  const mixB = useRef(new Animated.Value(bakery ? 1 : 0)).current;
   const body = useRef(new Animated.Value(1)).current;
   const first = useRef(true);
   useEffect(() => {
     if (first.current) { first.current = false; return; }
     const to = { toValue: grocery ? 1 : 0, duration: SECTION_FADE_MS, easing: Easing.inOut(Easing.quad) };
     body.setValue(0);
+    // Each fade runs on its own: with three sections a second switch can land while the first
+    // fade is still running, and a group that stops together would freeze the new one half way.
     Animated.parallel([
       Animated.timing(mix, { ...to, useNativeDriver: true }),
+      Animated.timing(mixB, { ...to, toValue: bakery ? 1 : 0, useNativeDriver: true }),
       Animated.timing(tint, { ...to, useNativeDriver: false }),
       Animated.timing(body, { toValue: 1, duration: SECTION_FADE_MS, easing: Easing.out(Easing.quad), useNativeDriver: true }),
-    ]).start();
-  }, [grocery]);
-  const accentFill = tint.interpolate({ inputRange: [0, 1], outputRange: [c.primary, green.primary] });
+    ], { stopTogether: false }).start();
+  }, [grocery, bakery]);
+  // In bakery the small fills take its brown at once; between meat and grocery they fade as before.
+  const accentFill = bakery ? brown.primary : tint.interpolate({ inputRange: [0, 1], outputRange: [c.primary, green.primary] });
   // Shop closed: the sign goes up over the products. It comes down once the customer chooses
   // to order for the next open day (until the app is opened again).
   const setVertical = useVertical((s) => s.set);
@@ -142,6 +160,9 @@ export default function HomeScreen() {
   useEffect(() => {
     if (grocerySettled && !groceryLive && vertical === "grocery") setVertical("meat");
   }, [grocerySettled, groceryLive, vertical]);
+  useEffect(() => {
+    if (bakerySettled && !bakeryLive && vertical === "bakery") setVertical("meat");
+  }, [bakerySettled, bakeryLive, vertical]);
   const side = grocery ? "grocery" : "meat";
   const shopDays = useShopDays(side);
   const nextSlot = useSlots(side).data?.[0];
@@ -154,7 +175,8 @@ export default function HomeScreen() {
     ? t("closedOpensAt", { day: dayLabel(groceryShop.opensAt, names), time: new Date(groceryShop.opensAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" }) })
     : openDay ? t("shopClosedOpens", { day: openDay }) : t("shopClosedLater");
   const closedNow = grocery ? groceryShop.closed || shopDays.closedToday : shopDays.closedToday;
-  const sign = closedNow && !orderAhead[side];
+  // Bakery says "closed" inside its own page (its times are per product), so the big sign is for meat and grocery.
+  const sign = !bakery && closedNow && !orderAhead[side];
   const pst = queryState(products);
   const cst = queryState(categories);
   const [openSub, setOpenSub] = useState<Subcategory | null>(null);
@@ -164,6 +186,13 @@ export default function HomeScreen() {
   const [pinnedH, setPinnedH] = useState(0);
   const bodyY = useRef(0);
   const heroH = useRef(0);
+  // Bakery: where the custom cake card ends on the page. Scrolled past it, a small floating button stands in.
+  const cakeEnd = useRef<number | null>(null);
+  const [cakePast, setCakePast] = useState(false);
+  const onCakeCard = useCallback((bottom: number | null) => {
+    cakeEnd.current = bottom;
+    if (bottom == null) setCakePast(false);
+  }, []);
   const insets = useSafeAreaInsets();
   const page = useRef<ScrollView>(null);
   const refresh = usePullRefresh(page, (at) => {
@@ -172,6 +201,8 @@ export default function HomeScreen() {
     setScrolled((prev) => (y > insets.top + 74 ? true : y < insets.top + 64 ? false : prev));
     const end = heroH.current ? bodyY.current + heroH.current - HERO_TUCK - pinnedH - 40 : 0;
     setPastHero((prev) => (!end ? false : y > end ? true : y < end - 24 ? false : prev));
+    const cake = cakeEnd.current == null ? null : bodyY.current + cakeEnd.current - pinnedH;
+    setCakePast((prev) => (cake == null ? false : y > cake ? true : y < cake - 24 ? false : prev));
   });
   // The gap's backdrop carries on from the search block's bottom edge, so no seam shows where they meet.
   const washFrom = (() => { const edge = (pinnedH * pinnedH) / (screenWidth * screenWidth + pinnedH * pinnedH); return -edge / (1 - edge); })();
@@ -226,12 +257,15 @@ export default function HomeScreen() {
           <Animated.View style={[StyleSheet.absoluteFill, { opacity: mix }]}>
             <LinearGradient colors={[...tone.groceryHeader]} start={{ x: 0, y: 0 }} end={{ x: 1.08, y: 0 }} style={StyleSheet.absoluteFill} />
           </Animated.View>
+          <Animated.View style={[StyleSheet.absoluteFill, { opacity: mixB }]}>
+            <LinearGradient colors={[...BAKERY_HEADER[dark ? "dark" : "light"]]} start={{ x: 0, y: 0 }} end={{ x: 1.08, y: 0 }} style={StyleSheet.absoluteFill} />
+          </Animated.View>
         </View>
 
         {/* Header (scrolls away): brand-orange block with greeting, address and actions */}
         <Animated.View style={{ paddingHorizontal: 20, paddingTop: insets.top + 10, paddingBottom: 6, marginBottom: -8, overflow: "hidden", transform: [{ translateY: refresh.lift }] }}>
-          <HeaderWash mix={mix} />
-          <HeaderDecor mix={mix} />
+          <HeaderWash mix={mix} mixB={mixB} />
+          <HeaderDecor mix={mix} mixB={mixB} />
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
               <Animated.View style={{ width: 42, height: 42, borderRadius: 21, backgroundColor: accentFill, alignItems: "center", justifyContent: "center" }}>
@@ -271,15 +305,18 @@ export default function HomeScreen() {
             <Animated.View style={[StyleSheet.absoluteFill, { opacity: mix }]}>
               <LinearGradient colors={[...tone.groceryHeader]} start={{ x: washFrom, y: 0 }} end={{ x: 1, y: 0 }} style={StyleSheet.absoluteFill} />
             </Animated.View>
+            <Animated.View style={[StyleSheet.absoluteFill, { opacity: mixB }]}>
+              <LinearGradient colors={[...BAKERY_HEADER[dark ? "dark" : "light"]]} start={{ x: washFrom, y: 0 }} end={{ x: 1, y: 0 }} style={StyleSheet.absoluteFill} />
+            </Animated.View>
           </PullGap>
-          <View style={{ paddingHorizontal: 20, paddingTop: scrolled ? insets.top + 8 : 10, paddingBottom: groceryLive ? 12 : 16, gap: 10, borderBottomLeftRadius: 26, borderBottomRightRadius: 26, overflow: "hidden" }}>
-            <HeaderWash mix={mix} />
+          <View style={{ paddingHorizontal: 20, paddingTop: scrolled ? insets.top + 8 : 10, paddingBottom: groceryLive || bakeryLive ? 12 : 16, gap: 10, borderBottomLeftRadius: 26, borderBottomRightRadius: 26, overflow: "hidden" }}>
+            <HeaderWash mix={mix} mixB={mixB} />
             <View pointerEvents="none" style={{ position: "absolute", right: -40, top: -120, width: 220, height: 220, borderRadius: 110, backgroundColor: glow(0.35) }} />
             <Pressable
               onPress={() => router.push("/search")}
               accessibilityRole="search"
               accessibilityLabel={t("searchPlaceholder")}
-              style={{ flexDirection: "row", alignItems: "center", gap: 10, height: 54, paddingLeft: 18, paddingRight: 7, borderRadius: radius.pill, backgroundColor: c.surface, borderWidth: 1.5, borderColor: grocery ? "rgba(30,138,79,0.22)" : "rgba(228,70,31,0.18)" }}
+              style={{ flexDirection: "row", alignItems: "center", gap: 10, height: 54, paddingLeft: 18, paddingRight: 7, borderRadius: radius.pill, backgroundColor: c.surface, borderWidth: 1.5, borderColor: bakery ? "rgba(107,58,30,0.22)" : grocery ? "rgba(30,138,79,0.22)" : "rgba(228,70,31,0.18)" }}
             >
               <Icon name="search" color={c.muted} size={20} />
               <SearchHint />
@@ -296,7 +333,7 @@ export default function HomeScreen() {
               </Pressable>
             </Pressable>
             {/* Meat & fish / Grocery — part of the pinned header, as in the design */}
-            {groceryLive && <VerticalStrip />}
+            {(groceryLive || bakeryLive) && <VerticalStrip show={["meat", ...(groceryLive ? ["grocery" as const] : []), ...(bakeryLive ? ["bakery" as const] : [])]} />}
           </View>
         </Animated.View>
         </View>
@@ -305,7 +342,7 @@ export default function HomeScreen() {
         <Animated.View onLayout={(e) => { bodyY.current = e.nativeEvent.layout.y - PULL_ZONE; }} style={[{ opacity: body }, sign && { height: Math.max(540, screenHeight - 300), overflow: "hidden" }]}>
         {/* Own box, so the cut height above never squeezes the rows inside */}
         <View style={{ gap: 8 }}>
-        {grocery ? <Accent value="grocery"><ShopClosedNote vertical="grocery" style={{ marginHorizontal: 20, marginBottom: 6 }} /><GroceryHome pincode={address?.pincode} closed={groceryShop.closed} /></Accent> : <>
+        {bakery ? <Accent value="bakery"><BakeryHome pincode={address?.pincode} onCakeCard={onCakeCard} /></Accent> : grocery ? <Accent value="grocery"><ShopClosedNote vertical="grocery" style={{ marginHorizontal: 20, marginBottom: 6 }} /><GroceryHome pincode={address?.pincode} closed={groceryShop.closed} /></Accent> : <>
         {/* Tucked under the search block's round corners, so it reads as one header */}
         <SpecialsHero tuck={HERO_TUCK} onHeight={(h) => { heroH.current = h; if (!h) setPastHero(false); }} />
 
@@ -433,11 +470,12 @@ export default function HomeScreen() {
       </Animated.ScrollView>
 
       {/* The folded hero: floats just under the pinned search, outside the scroll so nothing jumps */}
-      {pastHero && !grocery && !sign && pinnedH ? (
+      {pastHero && !grocery && !bakery && !sign && pinnedH ? (
         <View pointerEvents="box-none" style={{ position: "absolute", left: 20, right: 20, top: pinnedH + 8 }}>
           <SpecialsStrip style={{ shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 6, borderRadius: radius.pill }} />
         </View>
       ) : null}
+      {bakery ? <Accent value="bakery"><CakeFab show={cakePast} bottom={12 + orderRoom + (hasCart ? CART_BAR_SPACE : 0)} /></Accent> : null}
       <OrderBar orders={liveOrders} aboveTabBar />
       <CartBar aboveTabBar raise={orderRoom} />
 

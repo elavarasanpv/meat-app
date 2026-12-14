@@ -1,0 +1,417 @@
+import { useEffect, useMemo } from "react";
+import { AppState } from "react-native";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { parseSize, sizeOrder } from "@thanjozmart/shared";
+import { api } from "@/lib/api";
+import { supabase } from "@/lib/supabase";
+import { useAddresses, useSelectedAddress } from "@/hooks/useOrders";
+import type { GroceryItem } from "@/hooks/useGrocery";
+import { useCart, type CartItem } from "@/store/cart";
+import { usePickedSlot } from "@/store/slot";
+
+/**
+ * Bakery section. Like grocery it is empty/false until the admin switches the
+ * section on, and on for the customer's pincode: the database lookups key on
+ * those switches, so the app needs no new build to go live. The customer never
+ * sees a shop: the list is what the bakeries serving the address sell.
+ */
+
+/** Is bakery open at the chosen address? Re-checked each minute and when the app comes back. */
+export function useBakeryArea(): { live: boolean; settled: boolean } {
+  const addresses = useAddresses();
+  const pincode = useSelectedAddress()?.pincode ?? null;
+  const q = useQuery({
+    queryKey: ["verticals", "bakery", pincode],
+    enabled: !addresses.isLoading,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    placeholderData: keepPreviousData,
+    // An older server has no such lookup: bakery stays hidden.
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("section_area_on", { p_vertical: "bakery", p_pincode: pincode });
+      if (error) return false;
+      return data === true;
+    },
+  });
+  const { refetch } = q;
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (st) => st === "active" && void refetch());
+    return () => sub.remove();
+  }, [refetch]);
+  return { live: q.data === true, settled: q.isSuccess && !q.isPlaceholderData };
+}
+
+/** extra_minutes: time the choice adds to the making; extra_price: rupees it adds to each one. The first choice of a group is the standard one. */
+export type Choice = { name: string; name_ta?: string | null; extra_minutes?: number | null; extra_price?: number | null };
+export type ChoiceGroup = { name: string; name_ta?: string | null; choices: Choice[] };
+export type BakeryOptions = { groups?: ChoiceGroup[]; egg?: "egg" | "eggless" | "both" | null; message_max?: number | null } | null;
+
+/** One size of one product, as the bakeries near the address sell it. */
+export type BakeryItem = GroceryItem & {
+  /** The sizes of one product share this; null for a product sold in one size. */
+  variant_group: string | null;
+  weight_kg: number | null;
+  options: BakeryOptions;
+  food_type: "veg" | "nonveg" | "egg" | null;
+  is_combo: boolean;
+  tag_ids: string[] | null;
+  combo_parts: { master_product_id: string; name: string; name_ta: string | null; pack_size: string | null; qty: number }[] | null;
+  /** Added to each one when the customer picks eggless (a product made both ways). */
+  eggless_extra: number | null;
+  /** The lower price of each one from `bulk_from_qty` pieces. */
+  bulk_price: number | null;
+  prep_minutes: number | null;
+  same_day_until: string | null;
+  first_delivery: string | null;
+  sell_from: string | null;
+  sell_until: string | null;
+  advance_days: number | null;
+  large_above_kg: number | null;
+  max_kg: number | null;
+  bulk_from_qty: number | null;
+  max_qty: number | null;
+  /** Notice by weight ("above 2 kg: 1 day") and by quantity ("from 25: 1 day"). */
+  weight_notice: { above_kg: number; days: number }[] | null;
+  qty_notice: { from_qty: number; days: number }[] | null;
+  more_images: string[] | null;
+  /** Pieces of this size ready on a bakery's shelf today (missing on an older server). */
+  ready_qty?: number | null;
+};
+
+const numOrNull = (v: unknown) => (v == null ? null : Number(v));
+
+/** Everything a customer at this address can buy from the bakeries (empty while the section is off). */
+export function useBakeryCatalog(pincode?: string) {
+  const a = useSelectedAddress();
+  const pin = a && a.pincode === pincode ? { lat: a.lat, lng: a.lng } : { lat: null, lng: null };
+  return useQuery({
+    queryKey: ["bakery", "catalog", pincode ?? "none", pin.lat, pin.lng],
+    enabled: !!pincode,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("section_catalog", { p_vertical: "bakery", p_pincode: pincode, p_lat: pin.lat, p_lng: pin.lng });
+      if (error) throw error;
+      return (data as BakeryItem[]).map((r) => ({
+        ...r,
+        selling_price: Number(r.selling_price),
+        mrp: numOrNull(r.mrp),
+        min_qty: Number(r.min_qty),
+        qty_step: Number(r.qty_step),
+        shops: Number(r.shops),
+        weight_kg: numOrNull(r.weight_kg),
+        eggless_extra: numOrNull(r.eggless_extra),
+        bulk_price: numOrNull(r.bulk_price),
+        large_above_kg: numOrNull(r.large_above_kg),
+        max_kg: numOrNull(r.max_kg),
+      }));
+    },
+  });
+}
+
+export type BakeryCategory = { id: string; name: string; name_ta: string | null; image_path: string | null; sort: number; suggest_addons: boolean };
+
+export function useBakeryCategories() {
+  return useQuery({
+    queryKey: ["bakery", "categories"],
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.from("catalog_categories").select("id, name, name_ta, image_path, sort, suggest_addons").eq("vertical_type", "bakery").eq("is_active", true).is("parent_id", null).order("sort").order("name");
+      if (error) throw error;
+      return (data ?? []) as BakeryCategory[];
+    },
+  });
+}
+
+/** A picture tile: a flavour of one category, an occasion, or a shelf on bakery Home. */
+export type BakeryTag = { id: string; kind: "occasion" | "taste" | "shelf"; category_id: string | null; name: string; name_ta: string | null; image_path: string | null; sort: number; search_words: string | null };
+
+export function useBakeryTags() {
+  return useQuery({
+    queryKey: ["bakery", "tags"],
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.from("catalog_tags").select("id, kind, category_id, name, name_ta, image_path, sort, search_words").eq("vertical_type", "bakery").eq("is_active", true).order("sort").order("name");
+      if (error) throw error;
+      return (data ?? []) as BakeryTag[];
+    },
+  });
+}
+
+/** Bakeries serve this address but none is open right now; `opensAt` when one said when it opens again. */
+export function useBakeryClosed(pincode?: string): { closed: boolean; opensAt: string | null } {
+  const a = useSelectedAddress();
+  const pin = a && a.pincode === pincode ? { lat: a.lat, lng: a.lng } : { lat: null, lng: null };
+  const q = useQuery({
+    queryKey: ["bakery", "shops", pincode ?? "none", pin.lat, pin.lng],
+    enabled: !!pincode,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("section_shops_state", { p_vertical: "bakery", p_pincode: pincode, p_lat: pin.lat, p_lng: pin.lng });
+      if (error) throw error;
+      const r = (data as { shops: number; open: number; opens_at: string | null }[])[0];
+      return { shops: Number(r?.shops ?? 0), open: Number(r?.open ?? 0), opensAt: r?.opens_at ?? null };
+    },
+  });
+  return { closed: !!q.data && q.data.shops > 0 && q.data.open === 0, opensAt: q.data?.opensAt ?? null };
+}
+
+// ───────────────────────── products and their sizes ─────────────────────────
+
+/** A product as the customer sees it: one card, with every size it is sold in (lightest first). */
+export type BakeryProduct = {
+  /** The shared id of the sizes, or the product's own id when it has one size. */
+  key: string;
+  /** The size the card shows: the cheapest one in stock (else the cheapest). */
+  lead: BakeryItem;
+  sizes: BakeryItem[];
+  in_stock: boolean;
+};
+
+const sizeRank = (r: BakeryItem) => {
+  const s = parseSize(r.pack_size);
+  return s ? sizeOrder(s) : Number.MAX_SAFE_INTEGER;
+};
+
+/** Folds the sizes of each product into one entry, keeping the order of the list given. */
+export function groupProducts(items: BakeryItem[]): BakeryProduct[] {
+  const map = new Map<string, BakeryItem[]>();
+  for (const r of items) {
+    const k = r.variant_group ?? r.master_product_id;
+    const list = map.get(k);
+    if (list) list.push(r);
+    else map.set(k, [r]);
+  }
+  return [...map.entries()].map(([key, list]) => {
+    const sizes = [...list].sort((a, b) => sizeRank(a) - sizeRank(b) || a.selling_price - b.selling_price);
+    const stocked = sizes.filter((s) => s.in_stock);
+    const lead = (stocked.length ? stocked : sizes).reduce((a, b) => (b.selling_price < a.selling_price ? b : a));
+    return { key, lead, sizes, in_stock: stocked.length > 0 };
+  });
+}
+
+/** The whole product a size belongs to. */
+export function productOf(items: BakeryItem[] | undefined, id: string | undefined): BakeryProduct | undefined {
+  const me = items?.find((r) => r.master_product_id === id);
+  if (!me || !items) return undefined;
+  return groupProducts(items.filter((r) => (me.variant_group ? r.variant_group === me.variant_group : r.master_product_id === me.master_product_id)))[0];
+}
+
+/**
+ * What the picked choices add, as choice_extras() does in the database: rupees
+ * for each one, minutes to make, and whether every pick is the standard one
+ * (the first of its group).
+ */
+export function choiceExtras(r: Pick<BakeryItem, "options">, choices?: Record<string, string>): { price: number; minutes: number; standard: boolean } {
+  let price = 0;
+  let minutes = 0;
+  let standard = true;
+  for (const g of r.options?.groups ?? []) {
+    const name = choices?.[g.name];
+    if (!name || !g.choices.length) continue;
+    const pick = g.choices.find((ch) => ch.name === name);
+    price += Math.max(0, Number(pick?.extra_price ?? 0));
+    minutes += Math.max(0, Number(pick?.extra_minutes ?? 0));
+    if (name !== g.choices[0].name) standard = false;
+  }
+  return { price, minutes, standard };
+}
+
+/** What one costs at this quantity, egg choice and picks, as the server prices it. */
+export function priceOf(r: BakeryItem, qty: number, eggChoice?: "egg" | "eggless", choices?: Record<string, string>): number {
+  const bulk = r.bulk_price != null && r.bulk_from_qty != null && r.bulk_price < r.selling_price && qty >= r.bulk_from_qty;
+  return (bulk ? r.bulk_price! : r.selling_price) + (eggChoice === "eggless" && r.options?.egg === "both" ? r.eggless_extra ?? 0 : 0) + choiceExtras(r, choices).price;
+}
+
+/**
+ * Is this the piece a bakery has ready on its shelf today? That many are
+ * ready, and it is the standard one: the first choice of every group, and
+ * with egg where both are offered. A combo is never taken from the shelf.
+ */
+export function fromShelf(r: BakeryItem, qty: number, picks: BakeryPicks = {}): boolean {
+  if (r.is_combo || !(Number(r.ready_qty ?? 0) >= qty)) return false;
+  if (r.options?.egg === "both" && picks.eggChoice === "eggless") return false;
+  return choiceExtras(r, picks.choices).standard;
+}
+
+/** Minutes before this piece can leave the shop: its preparation time and what the picks add; none when it comes from the shelf. */
+export function makeMinutes(r: BakeryItem, qty: number, picks: BakeryPicks = {}): number {
+  if (fromShelf(r, qty, picks)) return 0;
+  return Number(r.prep_minutes ?? 0) + choiceExtras(r, picks.choices).minutes;
+}
+
+/**
+ * A combo as the customer is shown it: each item in it with its picture and
+ * its price bought alone, what all of it costs one by one, what the combo
+ * saves, and its making time (that of its slowest item). A combo is listed
+ * only while every item is in stock, so the list has them all.
+ */
+export function comboView(catalog: BakeryItem[] | undefined, combo: BakeryItem) {
+  const by = new Map((catalog ?? []).map((r) => [r.master_product_id, r]));
+  const parts = (combo.combo_parts ?? [])
+    .map((p) => {
+      const r = by.get(p.master_product_id);
+      return { ...p, qty: Number(p.qty), image_path: r?.image_path ?? null, price: r ? Number(r.selling_price) : null, prep_minutes: Number(r?.prep_minutes ?? 0) };
+    })
+    .sort((a, b) => (b.price ?? 0) * b.qty - (a.price ?? 0) * a.qty);
+  const apart = parts.length > 0 && parts.every((p) => p.price != null) ? Math.round(parts.reduce((n, p) => n + (p.price as number) * p.qty, 0) * 100) / 100 : null;
+  const saves = apart != null && apart > combo.selling_price ? Math.round((apart - combo.selling_price) * 100) / 100 : 0;
+  return { parts, apart, saves, minutes: Math.max(Number(combo.prep_minutes ?? 0), ...parts.map((p) => p.prep_minutes)) };
+}
+
+/** The most of one size in one order: the limit the admin set, else 99. */
+export const maxQtyOf = (r: Pick<BakeryItem, "max_qty">) => (r.max_qty != null && r.max_qty > 0 ? r.max_qty : 99);
+
+export type BakeryPicks = { choices?: Record<string, string>; eggChoice?: "egg" | "eggless"; cakeMessage?: string };
+
+/** The cart line for a size with what the customer picked on its page. */
+export function bakeryLine(r: BakeryItem, qty: number, picks: BakeryPicks = {}): CartItem {
+  const groups = r.options?.groups ?? [];
+  const choiceLines = groups
+    .map((g) => {
+      const pick = g.choices.find((ch) => ch.name === picks.choices?.[g.name]);
+      return pick ? { name: g.name, nameTa: g.name_ta ?? null, choice: pick.name, choiceTa: pick.name_ta ?? null, extra: Math.max(0, Number(pick.extra_price ?? 0)) || undefined, extraMinutes: Math.max(0, Number(pick.extra_minutes ?? 0)) || undefined } : null;
+    })
+    .filter((x): x is NonNullable<typeof x> => !!x);
+  const egg = r.options?.egg === "both" ? picks.eggChoice : undefined;
+  return {
+    productId: r.master_product_id,
+    name: r.name,
+    nameTa: r.name_ta ?? undefined,
+    unit: "piece",
+    price: r.selling_price,
+    qty,
+    vertical: "bakery",
+    mrp: r.mrp,
+    step: 1,
+    minQty: 1,
+    imagePath: r.image_path,
+    packSize: r.pack_size,
+    choices: choiceLines.length ? Object.fromEntries(choiceLines.map((l) => [l.name, l.choice])) : undefined,
+    choiceLines: choiceLines.length ? choiceLines : undefined,
+    choiceExtra: choiceLines.reduce((s, l) => s + (l.extra ?? 0), 0),
+    eggChoice: egg,
+    eggExtra: egg === "eggless" ? r.eggless_extra ?? 0 : 0,
+    cakeMessage: picks.cakeMessage?.trim() || undefined,
+    bulkPrice: r.bulk_price,
+    bulkFrom: r.bulk_from_qty,
+    maxQty: maxQtyOf(r),
+    tagIds: r.tag_ids ?? undefined,
+  };
+}
+
+/** True when a size cannot go into the basket from a card: the customer has something to choose first. */
+export function needsChoosing(p: BakeryProduct): boolean {
+  if (p.sizes.length > 1) return true;
+  const o = p.lead.options;
+  return !!o && ((o.groups?.some((g) => g.choices.length > 0) ?? false) || o.egg === "both" || (o.message_max ?? 0) > 0);
+}
+
+/**
+ * "You might also need": products of the categories marked as add-ons (candles,
+ * caps, knives), first those ticked for an occasion of what the customer is
+ * buying, then the rest. Nothing already in the basket.
+ */
+export function alsoNeed(catalog: BakeryItem[] | undefined, cats: BakeryCategory[] | undefined, tags: BakeryTag[] | undefined, boughtTagIds: (string[] | null | undefined)[], skip: Set<string>, max = 10): BakeryProduct[] {
+  if (!catalog || !cats) return [];
+  const addon = new Set(cats.filter((x) => x.suggest_addons).map((x) => x.id));
+  if (addon.size === 0) return [];
+  const occasions = new Set((tags ?? []).filter((t) => t.kind === "occasion").map((t) => t.id));
+  const wanted = new Set(boughtTagIds.flatMap((ids) => ids ?? []).filter((id) => occasions.has(id)));
+  const list = groupProducts(catalog.filter((r) => r.category_id && addon.has(r.category_id) && r.in_stock)).filter((p) => !p.sizes.some((s) => skip.has(s.master_product_id)));
+  const shares = (p: BakeryProduct) => (p.lead.tag_ids ?? []).some((id) => wanted.has(id));
+  return [...list.filter(shares), ...list.filter((p) => !shares(p))].slice(0, max);
+}
+
+// ───────────────────────── delivery times ─────────────────────────
+
+/** The days ahead a bakery near the chosen address takes orders for (a shop can mark days closed). Unknown counts as open. */
+export function useBakeryDays(enabled = true) {
+  const a = useSelectedAddress();
+  return useQuery({
+    queryKey: ["bakery", "days", a?.pincode ?? "none", a?.lat ?? null, a?.lng ?? null],
+    enabled: enabled && !!a,
+    staleTime: 60_000,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("section_open_days", { p_vertical: "bakery", p_pincode: a!.pincode, p_lat: a!.lat, p_lng: a!.lng, p_days: 60 });
+      if (error) throw error;
+      return Object.fromEntries((data as { day: string; open: boolean }[]).map((r) => [r.day, r.open])) as Record<string, boolean>;
+    },
+  });
+}
+
+export type BakerySlot = { startsAt: string; endsAt: string; day: "today" | "tomorrow" | "later"; date: string; label: string };
+export type BasketTiming = {
+  earliestAt: string | null;
+  lastDay: string | null;
+  dayFrom: string | null;
+  dayUntil: string | null;
+  /** Minutes the slowest line needs before it can leave the shop. */
+  prepMinutes: number;
+  large: boolean;
+  bulk: boolean;
+  blocked: string | null;
+  /** The line the delivery time waits for (missing on an older server). */
+  slowItem?: string | null;
+  /** The lines a bakery gives from its shelf: ready now. */
+  readyItems?: string[];
+};
+
+/**
+ * The delivery times this basket can be ready for (preparation time, the
+ * same-day last order time, notice for big cakes and big quantities, selling
+ * hours), as the server works them out. `timing.large` / `timing.bulk`: the
+ * customer must agree to the cancel rule. `timing.blocked`: why it cannot be
+ * ordered in the app at all. The picks go along (a shape can take longer to
+ * make), and the address (a piece a bakery there has ready is not made to wait).
+ */
+export function useBakerySlots(items: Pick<CartItem, "productId" | "qty" | "choices" | "eggChoice">[], enabled = true) {
+  const addressId = useSelectedAddress()?.id;
+  const key = useMemo(() => `${addressId ?? "none"}|` + items.map((i) => `${i.productId}:${i.qty}:${i.eggChoice ?? ""}:${Object.entries(i.choices ?? {}).map((e) => e.join("=")).sort().join("&")}`).sort().join(","), [items, addressId]);
+  const days = useBakeryDays(enabled && items.length > 0).data;
+  return useQuery({
+    queryKey: ["slots", "bakery", key],
+    enabled: enabled && items.length > 0,
+    // A day every bakery here has marked closed is left out.
+    select: (r) => (days ? { ...r, slots: r.slots.filter((s) => days[s.date] !== false) } : r),
+    staleTime: 30_000,
+    // Times pass and fill while the cart is open.
+    refetchInterval: 60_000,
+    placeholderData: keepPreviousData,
+    queryFn: () => api<{ slots: BakerySlot[]; timing: BasketTiming | null }>("/orders/slots/basket", { method: "POST", body: { vertical: "bakery", ...(addressId ? { addressId } : {}), items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty, ...(i.choices ? { choices: i.choices } : {}), ...(i.eggChoice ? { eggChoice: i.eggChoice } : {}) })) } }),
+  });
+}
+
+/** "3 hours", "20 min", "1 hour 30 min", with the words in the customer's language. */
+export function prepWords(minutes: number, w: { min: string; hour: string; hours: string }): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return [h > 0 ? `${h} ${h === 1 ? w.hour : w.hours}` : "", m > 0 ? `${m} ${w.min}` : ""].filter(Boolean).join(" ");
+}
+
+/** "18:00:00" → "6 PM", "16:30:00" → "4:30 PM". */
+export function clock(time: string | null | undefined): string | null {
+  const m = /^(\d{1,2}):(\d{2})/.exec(time ?? "");
+  if (!m) return null;
+  const h = Number(m[1]);
+  const mm = m[2];
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}${mm === "00" ? "" : `:${mm}`} ${h >= 12 && h < 24 ? "PM" : "AM"}`;
+}
+
+/**
+ * The delivery time the bakery basket goes in: the one the customer picked
+ * while the basket can still be ready for it, otherwise the earliest.
+ */
+export function useBakeryChosenSlot(enabled = true) {
+  const items = useCart((st) => st.baskets.bakery);
+  const query = useBakerySlots(items, enabled);
+  const picked = usePickedSlot((st) => st.bakery);
+  const set = usePickedSlot((st) => st.set);
+  const slots = query.data?.slots;
+  const slot = slots?.find((x) => x.startsAt === picked) ?? slots?.[0];
+  return { query, slots, timing: query.data?.timing ?? null, slot, setSlot: (x: BakerySlot) => set("bakery", x.startsAt) };
+}

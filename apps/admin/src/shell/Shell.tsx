@@ -19,6 +19,7 @@ import {
   IconGrid,
   IconHistory,
   IconPackage,
+  IconCake,
   IconLogout,
   IconMore,
   IconOrders,
@@ -60,6 +61,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     items: [
       { to: "/pricing", label: "Meat prices", short: "Meat prices", hint: "Selling price, shop cost and stock for meat", Icon: IconSliders },
       { to: "/catalog", label: "Grocery products", short: "Grocery", hint: "Grocery items, approvals and shop imports", Icon: IconPackage },
+      { to: "/bakery", label: "Bakery products", short: "Bakery", hint: "Cakes, snacks and breads, their timing, occasions and combos", Icon: IconCake },
       { to: "/delivery", label: "Delivery & charges", short: "Delivery", hint: "Delivery fee, smallest order and app charges", Icon: IconDeliveryFee },
       { to: "/slots", label: "Delivery slots", short: "Slots", hint: "Delivery times customers pick, and orders per slot", Icon: IconClock },
     ],
@@ -68,7 +70,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     title: "Offers & messages",
     items: [
       { to: "/offers", label: "App offers & coupons", short: "App offers", hint: "Banner offers and coupon codes you run", Icon: IconTag },
-      { to: "/shop-offers", label: "Grocery shop offers", short: "Shop offers", hint: "Approve offers made by grocery shops", Icon: IconShop },
+      { to: "/shop-offers", label: "Shop offers", short: "Shop offers", hint: "Approve offers made by grocery and bakery shops", Icon: IconShop },
       { to: "/auto-notifications", label: "Auto notifications", short: "Auto pushes", hint: "Salary day, weekend and we-miss-you pushes", Icon: IconCalendar },
     ],
   },

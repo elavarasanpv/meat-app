@@ -1,0 +1,348 @@
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { parseSize, sizeLabel, sizeOrder, type ShopBakeryPricesInput, type ShopBakeryProductInput, type ShopComboInput, type ShopFlavourInput } from "@thanjozmart/shared";
+import { SupabaseService } from "../supabase.service";
+import { CatalogExtrasService } from "./catalog-extras.service";
+import { CatalogService, LISTING_COLS, MASTER_COLS, readyToday, type Listing, type Master } from "./catalog.service";
+
+type Actor = { id: string };
+type SizeIn = { price?: number; egglessExtra?: number | null; readyQty?: number | null };
+
+/**
+ * A bakery looking after its own products from the shop app: adding a
+ * product, its sizes and prices, what the customer chooses (and what a choice
+ * adds in time and money), the making time, and how many of a size are ready
+ * on the shelf today.
+ *
+ * A product of the shop's own (every product the admin adds for a bakery is
+ * one) can be changed whole. On any other product, and on a combo, the shop
+ * changes its prices and ready count only.
+ */
+@Injectable()
+export class ShopBakeryService {
+  constructor(
+    private readonly supabase: SupabaseService,
+    private readonly catalog: CatalogService,
+    private readonly extras: CatalogExtrasService,
+  ) {}
+  private get db() {
+    return this.supabase.admin;
+  }
+
+  /** Making time of every bakery category, in minutes; a sub-category without its own follows its parent. */
+  private async categoryPrep() {
+    const [cats, timings] = await Promise.all([this.catalog.categories("bakery"), this.extras.categoryTimings("bakery")]);
+    const own = (id: string | null | undefined) => (id ? ((timings as Record<string, { prepMinutes: number | null }>)[id]?.prepMinutes ?? null) : null);
+    return { cats: cats ?? [], prep: new Map((cats ?? []).map((c) => [c.id as string, own(c.id as string) ?? own(c.parent_id as string | null)])) };
+  }
+
+  /** What the product form offers: the categories (with the sizes and choices each suggests and its making time), the flavours and the occasions. */
+  async setup() {
+    const [{ cats, prep }, tags] = await Promise.all([this.categoryPrep(), this.extras.tags("bakery")]);
+    return {
+      categories: cats
+        .filter((c) => c.is_active)
+        .map((c) => ({ id: c.id, parent_id: c.parent_id, name: c.name, name_ta: c.name_ta, sort: c.sort, presets: c.presets ?? null, prep_minutes: prep.get(c.id as string) ?? null })),
+      // Home shelves are the admin's to fill.
+      tags: tags.filter((t) => t.is_active && t.kind !== "shelf").map((t) => ({ id: t.id, kind: t.kind, category_id: t.category_id, name: t.name, name_ta: t.name_ta, sort: t.sort })),
+    };
+  }
+
+  /**
+   * A new flavour for a category that is browsed by flavour, usable at once.
+   * A flavour already there under the same name is used as it is (and switched
+   * back on if it was off). The admin can give it a picture, rename it or
+   * remove it under "Flavours and occasions"; until it has a picture the
+   * customer sees a photo of one of its products on the tile.
+   */
+  async addFlavour(input: ShopFlavourInput) {
+    const { data: cat } = await this.db.from("catalog_categories").select("id, vertical_type, is_active").eq("id", input.categoryId).maybeSingle();
+    if (!cat || cat.vertical_type !== "bakery" || !cat.is_active) throw new BadRequestException("Pick a category");
+    const { data: have } = await this.db.from("catalog_tags").select("id, kind, category_id, name, name_ta, sort, is_active").eq("vertical_type", "bakery").eq("kind", "taste").eq("category_id", input.categoryId);
+    const list = (have ?? []) as { id: string; kind: string; category_id: string | null; name: string; name_ta: string | null; sort: number; is_active: boolean }[];
+    if (!list.length) throw new BadRequestException("This category is not sorted by flavour");
+    const out = (t: (typeof list)[number]) => ({ id: t.id, kind: t.kind, category_id: t.category_id, name: t.name, name_ta: t.name_ta, sort: t.sort });
+    const same = list.find((t) => t.name.trim().toLowerCase() === input.name.toLowerCase());
+    if (same) {
+      if (!same.is_active) await this.db.from("catalog_tags").update({ is_active: true }).eq("id", same.id);
+      return out(same);
+    }
+    if (list.length >= 60) throw new BadRequestException("This category has too many flavours already");
+    const made = await this.extras.createTag({ verticalType: "bakery", kind: "taste", categoryId: input.categoryId, name: input.name, nameTa: input.nameTa || null, sort: Math.max(...list.map((t) => t.sort)) + 1 });
+    return out(made as (typeof list)[number]);
+  }
+
+  // ───────────────────────────── combos ─────────────────────────────
+  /**
+   * The shop's combos, and the products it can put in one (everything it
+   * sells that is not itself a combo). A combo shows to customers while it is
+   * switched on and every part is in stock; `missing` names the parts that
+   * hide it now.
+   */
+  async combos(dealerId: string) {
+    const { data, error } = await this.db
+      .from("store_products")
+      .select("master_product_id, selling_price, eggless_extra, is_active, out_of_stock_until, master_products(id, name, name_ta, pack_size, image_path, more_images, is_combo, is_active, status, options, catalog_categories(name, name_ta, sort, parent:parent_id(name, name_ta, sort)))")
+      .eq("dealer_id", dealerId);
+    if (error) throw new BadRequestException(error.message);
+    type Cat = { name: string; name_ta: string | null; sort: number; parent?: Cat | null };
+    type Row = {
+      master_product_id: string; selling_price: number; eggless_extra: number | null; is_active: boolean; out_of_stock_until: string | null;
+      master_products: { id: string; name: string; name_ta: string | null; pack_size: string | null; image_path: string | null; more_images: string[] | null; is_combo: boolean; is_active: boolean; status: string; options: { groups?: unknown[]; egg?: string | null; message_max?: number | null } | null; catalog_categories: Cat | null } | null;
+    };
+    const rows = ((data ?? []) as unknown as Row[]).filter((r) => r.master_products?.is_active);
+    const now = Date.now();
+    const inStock = (r: Row) => r.is_active && !(r.out_of_stock_until && (r.out_of_stock_until === "infinity" || Date.parse(r.out_of_stock_until) > now));
+    const by = new Map(rows.map((r) => [r.master_product_id, r]));
+    const comboRows = rows.filter((r) => r.master_products!.is_combo);
+    const { data: ci } = comboRows.length ? await this.db.from("combo_items").select("combo_id, part_id, qty").in("combo_id", comboRows.map((r) => r.master_product_id)) : { data: [] };
+    const parts = rows
+      .filter((r) => !r.master_products!.is_combo && r.is_active && r.master_products!.status !== "rejected")
+      .map((r) => {
+        const m = r.master_products!;
+        const cat = m.catalog_categories?.parent ?? m.catalog_categories;
+        return {
+          id: m.id, name: m.name, name_ta: m.name_ta, pack_size: m.pack_size, image_path: m.image_path, price: Number(r.selling_price), in_stock: inStock(r),
+          has_choices: !!m.options, egg_both: m.options?.egg === "both",
+          category: cat?.name ?? null, category_ta: cat?.name_ta ?? null, category_sort: cat?.sort ?? 9999,
+        };
+      })
+      .sort((a, b) => a.category_sort - b.category_sort || a.name.localeCompare(b.name) || a.price - b.price);
+    const combos = comboRows
+      .map((r) => {
+        const m = r.master_products!;
+        const holds = (ci ?? [])
+          .filter((c) => c.combo_id === m.id)
+          .map((c) => {
+            const p = by.get(c.part_id as string);
+            return { id: c.part_id as string, qty: Number(c.qty), name: p?.master_products?.name ?? "", name_ta: p?.master_products?.name_ta ?? null, pack_size: p?.master_products?.pack_size ?? null, image_path: p?.master_products?.image_path ?? null, price: p ? Number(p.selling_price) : null, in_stock: !!p && inStock(p) };
+          })
+          .sort((a, b) => (b.price ?? 0) * b.qty - (a.price ?? 0) * a.qty);
+        const missing = holds.filter((h) => !h.in_stock).map((h) => ({ name: h.name, name_ta: h.name_ta, pack_size: h.pack_size }));
+        const off = m.status !== "approved";
+        return {
+          id: m.id, name: m.name, name_ta: m.name_ta, photos: [m.image_path, ...(m.more_images ?? [])].filter(Boolean) as string[],
+          price: Number(r.selling_price), eggless_extra: r.eggless_extra == null ? null : Number(r.eggless_extra), egg_both: m.options?.egg === "both",
+          is_active: r.is_active, out_of_stock: r.is_active && !inStock(r), taken_off: off, parts: holds,
+          apart: holds.every((h) => h.price != null) ? holds.reduce((t, h) => t + (h.price as number) * h.qty, 0) : null,
+          missing, visible: !off && inStock(r) && !missing.length,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { combos, parts };
+  }
+
+  private async ownCombo(dealerId: string, comboId: string) {
+    const m = await this.catalog.getMaster(comboId);
+    if (!m.is_combo || m.owner_dealer_id !== dealerId || !m.is_active) throw new NotFoundException("Combo not found");
+    return m;
+  }
+
+  /** A new combo from what the shop sells, on sale at once at the price the shop types. */
+  async createCombo(dealerId: string, input: ShopComboInput, actor: Actor) {
+    const m = await this.extras.createCombo(dealerId, { name: input.name, nameTa: input.nameTa ?? null, parts: input.parts, shopPrice: input.price, egglessExtra: input.egglessExtra ?? null }, actor);
+    if (input.isActive === false) await this.show(dealerId, [m.id], false);
+    return { id: m.id };
+  }
+
+  async updateCombo(dealerId: string, comboId: string, input: ShopComboInput, actor: Actor) {
+    await this.ownCombo(dealerId, comboId);
+    const m = await this.extras.updateCombo(comboId, { name: input.name, nameTa: input.nameTa ?? null, parts: input.parts });
+    await this.price(dealerId, comboId, { price: input.price, egglessExtra: (m.options as { egg?: string } | null)?.egg === "both" ? (input.egglessExtra ?? null) : null }, actor);
+    if (input.isActive !== undefined) await this.show(dealerId, [comboId], input.isActive);
+    return { id: comboId };
+  }
+
+  /** Remove a combo for good: it leaves the shop's list and customers stop seeing it. Orders already placed keep it. */
+  async removeCombo(dealerId: string, comboId: string) {
+    await this.ownCombo(dealerId, comboId);
+    await this.show(dealerId, [comboId], false);
+    const { error } = await this.db.from("master_products").update({ is_active: false }).eq("id", comboId);
+    if (error) throw new BadRequestException(error.message);
+    return { ok: true };
+  }
+
+  /** For the stock list: which of the shop's products are made to order, and how many of each are ready today. */
+  async readyList(dealerId: string) {
+    const { data, error } = await this.db
+      .from("store_products")
+      .select("master_product_id, ready_qty, ready_day, master_products(category_id, is_combo)")
+      .eq("dealer_id", dealerId);
+    if (error) throw new BadRequestException(error.message);
+    const rows = (data ?? []) as unknown as { master_product_id: string; ready_qty: number | null; ready_day: string | null; master_products: { category_id: string | null; is_combo: boolean } | null }[];
+    const ids = rows.map((r) => r.master_product_id);
+    const [{ prep }, own] = await Promise.all([this.categoryPrep(), ids.length ? this.db.from("catalog_timing").select("master_product_id, prep_minutes").in("master_product_id", ids) : Promise.resolve({ data: [] })]);
+    const ownPrep = new Map(((own.data ?? []) as { master_product_id: string; prep_minutes: number | null }[]).map((r) => [r.master_product_id, r.prep_minutes]));
+    return rows.map((r) => {
+      const minutes = ownPrep.get(r.master_product_id) ?? (r.master_products?.category_id ? prep.get(r.master_products.category_id) : null) ?? 0;
+      return { master_product_id: r.master_product_id, made_to_order: !r.master_products?.is_combo && minutes > 0, ready_qty: readyToday(r).ready_qty ?? 0 };
+    });
+  }
+
+  /** Every size row of a product (one row when it has no sizes). */
+  private async rows(masterId: string): Promise<Master[]> {
+    const m = await this.catalog.getMaster(masterId);
+    if (!m.variant_group) return [m];
+    const { data } = await this.db.from("master_products").select(MASTER_COLS).eq("variant_group", m.variant_group);
+    return (data ?? []) as unknown as Master[];
+  }
+
+  private own(dealerId: string, m: Master) {
+    return m.scope === "store" && m.owner_dealer_id === dealerId;
+  }
+
+  /** The product as the form shows it: details, choices, making time, and each size with the shop's price and ready count. */
+  async product(dealerId: string, masterId: string) {
+    const all = await this.rows(masterId);
+    const lead = all.find((r) => r.id === masterId) ?? all[0];
+    if (!lead || lead.vertical_type !== "bakery" || lead.status === "rejected") throw new NotFoundException("Product not found");
+    if (lead.scope === "store" && lead.owner_dealer_id !== dealerId) throw new NotFoundException("Product not found");
+    const rows = all.filter((r) => r.is_active || r.id === lead.id);
+    const [{ data: ls }, { data: tg }, timing, { prep }] = await Promise.all([
+      this.db.from("store_products").select(LISTING_COLS).eq("dealer_id", dealerId).in("master_product_id", rows.map((r) => r.id)),
+      this.db.from("master_product_tags").select("tag_id").eq("master_product_id", lead.id),
+      this.extras.productTiming(lead.id),
+      this.categoryPrep(),
+    ]);
+    const listings = new Map(((ls ?? []) as unknown as Listing[]).map((l) => [l.master_product_id, readyToday(l)]));
+    const order = (r: Master) => {
+      const s = parseSize(r.pack_size);
+      return s ? sizeOrder(s) : 0;
+    };
+    const more = (lead as unknown as { more_images: string[] | null }).more_images ?? [];
+    return {
+      id: lead.id,
+      own: this.own(dealerId, lead) && !lead.is_combo,
+      is_combo: lead.is_combo,
+      name: lead.name,
+      name_ta: lead.name_ta,
+      description: (lead as unknown as { description: string | null }).description,
+      description_ta: (lead as unknown as { description_ta: string | null }).description_ta,
+      category_id: lead.category_id,
+      food_type: lead.food_type,
+      options: lead.options,
+      photos: [lead.image_path, ...more].filter((p): p is string => !!p),
+      tag_ids: (tg ?? []).map((t) => t.tag_id as string),
+      /** The product's own making time; null = it follows its category (category_prep_minutes). */
+      prep_minutes: timing.own?.prepMinutes ?? null,
+      category_prep_minutes: (lead.category_id ? prep.get(lead.category_id) : null) ?? null,
+      sizes: [...rows]
+        .sort((a, b) => order(a) - order(b))
+        .map((r) => {
+          const l = listings.get(r.id);
+          return {
+            id: r.id,
+            pack_size: r.pack_size,
+            size: r.variant_group ? parseSize(r.pack_size) : null,
+            listing: l
+              ? { shop_price: Number(l.shop_price), selling_price: Number(l.selling_price), locked: l.selling_set_by === "admin", eggless_extra: l.eggless_extra == null ? null : Number(l.eggless_extra), ready_qty: l.ready_qty ?? 0, is_active: l.is_active, out_of_stock_until: l.out_of_stock_until }
+              : null,
+          };
+        }),
+    };
+  }
+
+  /** The category is a live bakery one, and a category browsed by flavour has its flavour picked. */
+  private async checkDetails(input: ShopBakeryProductInput) {
+    const { data: cat } = await this.db.from("catalog_categories").select("id, vertical_type, is_active").eq("id", input.categoryId).maybeSingle();
+    if (!cat || cat.vertical_type !== "bakery" || !cat.is_active) throw new BadRequestException("Pick a category");
+    await this.extras.requireFlavour(input.categoryId, input.tagIds ?? []);
+  }
+
+  /** Set (or start) the shop's price of one size, with its eggless extra and ready count. */
+  private async price(dealerId: string, masterId: string, s: SizeIn, actor: Actor) {
+    const extra = { ...(s.egglessExtra !== undefined ? { egglessExtra: s.egglessExtra } : {}), ...(s.readyQty !== undefined ? { readyQty: s.readyQty } : {}) };
+    const { data: cur } = await this.db.from("store_products").select(LISTING_COLS).eq("dealer_id", dealerId).eq("master_product_id", masterId).maybeSingle();
+    if (!cur) {
+      if (s.price === undefined) return;
+      return this.catalog.listProduct(dealerId, { masterProductId: masterId, shopPrice: s.price, ...extra }, actor);
+    }
+    const c = cur as unknown as Listing;
+    // A customer price set by Thanjoz Mart stays as it is.
+    if (s.price === undefined || c.selling_set_by === "admin") return this.catalog.patchListing(dealerId, masterId, extra, actor);
+    // A lower shop price agreed with Thanjoz Mart is kept, never above the customer price.
+    const agreed = Number(c.shop_price) < Number(c.selling_price) ? Number(c.shop_price) : null;
+    const shop = agreed != null ? Math.min(agreed, s.price) : s.price;
+    return this.catalog.patchListing(dealerId, masterId, { shopPrice: shop, sellingPrice: s.price, priceMode: shop === s.price ? "same" : "custom", ...extra }, actor);
+  }
+
+  /** Sizes, occasions, making time and prices of a product the shop owns. Returns the id of a size that is on sale. */
+  private async apply(dealerId: string, masterId: string, input: ShopBakeryProductInput, actor: Actor) {
+    const sized = input.sizes.filter((s) => s.size);
+    const before = await this.catalog.getMaster(masterId);
+    let keep = masterId;
+    // A product with no sizes that stays that way is left alone (its pack text, if any, is kept).
+    if (sized.length || before.variant_group) {
+      const left = await this.extras.setSizes(masterId, sized.map((s) => s.size!));
+      if (!left.includes(masterId) && left.length) keep = left[0];
+    }
+    // Home shelves are the admin's: the ones already on the product stay.
+    if (input.tagIds !== undefined) {
+      const { data: had } = await this.db.from("master_product_tags").select("tag_id, tag:catalog_tags(kind)").eq("master_product_id", keep);
+      const shelves = ((had ?? []) as unknown as { tag_id: string; tag: { kind: string } | null }[]).filter((t) => t.tag?.kind === "shelf").map((t) => t.tag_id);
+      await this.extras.setProductTags(keep, [...input.tagIds, ...shelves]);
+    }
+    // Only the making time is the shop's to set; the product's other timing rules stay.
+    if (input.prepMinutes !== undefined) {
+      const { own } = await this.extras.productTiming(keep);
+      if ((own?.prepMinutes ?? null) !== input.prepMinutes) await this.extras.setProductTiming(keep, { ...(own ?? {}), prepMinutes: input.prepMinutes }, actor);
+    }
+    const rows = (await this.rows(keep)).filter((r) => r.is_active);
+    const byLabel = new Map(rows.map((r) => [parseSize(r.pack_size) ? sizeLabel(parseSize(r.pack_size)!) : "", r]));
+    for (const s of input.sizes) {
+      const row = s.size ? byLabel.get(sizeLabel(s.size)) : rows.find((r) => r.id === keep);
+      if (row) await this.price(dealerId, row.id, s, actor);
+    }
+    if (input.isActive !== undefined) await this.show(dealerId, rows.map((r) => r.id), input.isActive);
+    return keep;
+  }
+
+  private async show(dealerId: string, ids: string[], on: boolean) {
+    if (!ids.length) return;
+    const { error } = await this.db.from("store_products").update({ is_active: on }).eq("dealer_id", dealerId).in("master_product_id", ids);
+    if (error) throw new BadRequestException(error.message);
+  }
+
+  /** A new product of the shop's own, on sale at once (the admin can still change it or take it off). */
+  async create(dealerId: string, input: ShopBakeryProductInput, actor: Actor) {
+    await this.checkDetails(input);
+    const m = await this.catalog.createMaster(
+      { verticalType: "bakery", name: input.name, nameTa: input.nameTa, description: input.description, descriptionTa: input.descriptionTa, categoryId: input.categoryId, foodType: input.foodType, options: input.options, unit: "piece", ownerDealerId: dealerId },
+      actor,
+    );
+    try {
+      const keep = await this.apply(dealerId, m.id, input, actor);
+      return await this.product(dealerId, keep);
+    } catch (e) {
+      // Nothing half-built is left behind.
+      const rows = await this.rows(m.id).catch(() => [] as Master[]);
+      await this.db.from("master_products").delete().in("id", [m.id, ...rows.map((r) => r.id)]);
+      throw e;
+    }
+  }
+
+  /** Save a product of the shop's own whole. */
+  async update(dealerId: string, masterId: string, input: ShopBakeryProductInput, actor: Actor) {
+    const m = await this.catalog.getMaster(masterId);
+    if (m.vertical_type !== "bakery") throw new NotFoundException("Product not found");
+    if (!this.own(dealerId, m) || m.is_combo) throw new ForbiddenException("You can change your prices and stock of this product only.");
+    await this.checkDetails(input);
+    // Details first, so a size added now is born with them.
+    await this.catalog.updateMaster(masterId, { name: input.name, nameTa: input.nameTa ?? null, description: input.description ?? null, descriptionTa: input.descriptionTa ?? null, categoryId: input.categoryId, foodType: input.foodType ?? null, options: input.options ?? null });
+    const keep = await this.apply(dealerId, masterId, input, actor);
+    return this.product(dealerId, keep);
+  }
+
+  /** A product that is not the shop's own, or a combo: prices, eggless extra, ready count, shown or hidden. */
+  async setPrices(dealerId: string, masterId: string, input: ShopBakeryPricesInput, actor: Actor) {
+    const all = await this.rows(masterId);
+    const lead = all.find((r) => r.id === masterId);
+    if (!lead || lead.vertical_type !== "bakery") throw new NotFoundException("Product not found");
+    const ids = new Set(all.map((r) => r.id));
+    for (const s of input.sizes) {
+      if (!ids.has(s.id)) throw new BadRequestException("That size is not of this product");
+      await this.price(dealerId, s.id, s, actor);
+    }
+    if (input.isActive !== undefined) await this.show(dealerId, [...ids], input.isActive);
+    return this.product(dealerId, masterId);
+  }
+}

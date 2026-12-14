@@ -43,7 +43,7 @@ type ShopOffer = {
   priceNow: { usual: number; offer: number; shopUsual: number; shopGets: number } | null;
   stats: { orders: number; freeUnits: number; couponsGiven: number; couponsUsed: number; given: number };
 };
-type Feed = { offers: ShopOffer[]; shops: { id: string; name: string }[] };
+type Feed = { offers: ShopOffer[]; shops: { id: string; name: string; storeType?: string }[] };
 type Listing = { master_product_id: string; shop_price: number; selling_price: number; mrp: number | null; is_active: boolean; product: { name: string; pack_size: string | null; mrp: number | null; category_id: string | null } };
 type Category = { id: string; parent_id: string | null; name: string };
 
@@ -124,7 +124,7 @@ export function ShopOffers() {
     <div className="pb-6">
       <PageHeader
         title="Grocery shop offers"
-        sub="Offers grocery shops make for their own customers. The shop pays for its own offers; for an offer you make, you choose who pays. An offer goes live only after you approve it; customers near the shop then get one notification (one per shop per day)."
+        sub="Offers grocery and bakery shops make for their own customers. The shop pays for its own offers; for an offer you make, you choose who pays. An offer goes live only after you approve it; customers near the shop then get one notification (one per shop per day)."
         actions={
           <Btn kind="primary" onClick={() => setEditing("new")}>
             <IconPlus size={14} /> Offer for a shop
@@ -296,7 +296,9 @@ function Editor({ offer, shops, onClose, onSaved }: { offer: ShopOffer | null; s
   // Price and buy-get-free offers can cover one product, several, or a whole category.
   const wide = kind === "price" || kind === "bogo";
   const sc: ShopOfferScope = wide ? scope : "product";
-  const cats = useQuery<Category[]>({ queryKey: ["catalog", "categories"], queryFn: () => api("/admin/catalog/categories?vertical=grocery"), enabled: wide });
+  // A bakery's offer picks from the bakery categories.
+  const section = shops.find((s) => s.id === dealerId)?.storeType === "bakery" ? "bakery" : "grocery";
+  const cats = useQuery<Category[]>({ queryKey: section === "bakery" ? ["catalog", "bakery", "categories"] : ["catalog", "categories"], queryFn: () => api(`/admin/catalog/categories?vertical=${section}`), enabled: wide });
   /** Categories this shop sells in; a parent stands for its sub-categories too. */
   const catOptions = useMemo(() => {
     const all = cats.data ?? [];
@@ -400,8 +402,8 @@ function Editor({ offer, shops, onClose, onSaved }: { offer: ShopOffer | null; s
                 setProductIds([]);
                 setCategoryId("");
               }}
-              options={shops.map((s) => ({ value: s.id, label: s.name }))}
-              placeholder="Choose the grocery shop"
+              options={shops.map((s) => ({ value: s.id, label: s.name, note: s.storeType === "bakery" ? "Bakery" : "Grocery" }))}
+              placeholder="Choose the shop"
             />
           </Field>
         )}

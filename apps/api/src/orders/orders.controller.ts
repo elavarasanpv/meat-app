@@ -1,7 +1,7 @@
 import { SlotsService } from "../slots/slots.service";
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Headers, Param, ParseUUIDPipe, Post, Query } from "@nestjs/common";
 import { z } from "zod";
-import { addOrderItemsSchema, cancelOrderSchema, orderStatusSchema, placeGroceryOrderSchema, placeOrderSchema, rateOrderSchema } from "@thanjozmart/shared";
+import { addOrderItemsSchema, basketSlotsSchema, cancelOrderSchema, orderStatusSchema, placeBakeryOrderSchema, placeGroceryOrderSchema, placeOrderSchema, rateOrderSchema } from "@thanjozmart/shared";
 import { OrdersService } from "./orders.service";
 import { SuggestionsService } from "./suggestions.service";
 import { OffersService } from "../offers/offers.service";
@@ -91,7 +91,7 @@ export class OrdersController {
    * closed (today: closed right now). The app hides those days; this also
    * stops an older app that still shows them.
    */
-  private async shopOpenCheck(customerId: string, vertical: "meat" | "grocery", input: { addressId: string; slot?: { startsAt: string }; quick?: boolean; requestId?: string | null }, productIds?: string[]) {
+  private async shopOpenCheck(customerId: string, vertical: "meat" | "grocery" | "bakery", input: { addressId: string; slot?: { startsAt: string }; quick?: boolean; requestId?: string | null }, productIds?: string[]) {
     if (input.requestId && (await this.orders.findByRequest(customerId, input.requestId)).order) return;
     const today = istDay();
     const day = input.quick || !input.slot ? today : istDay(new Date(input.slot.startsAt).getTime());
@@ -111,10 +111,33 @@ export class OrdersController {
     return { meat, grocery };
   }
 
-  /** GET /orders/slots?vertical=meat|grocery — delivery windows the customer can pick right now (full ones left out for that category). */
+  /**
+   * GET /orders/slots?vertical=meat|grocery|bakery — delivery windows the customer can pick right now (full ones left out for that category).
+   * Bakery has its own windows, listed for the days ahead; which of them a basket can be ready for comes from POST /orders/slots/basket.
+   */
   @Get("slots")
-  slots(@Query("vertical") vertical?: string) {
+  async slots(@Query("vertical") vertical?: string) {
+    if (vertical === "bakery") return (await this.slotsSvc.upcomingOwn("bakery")).slots;
     return this.slotsSvc.upcoming(vertical === "meat" || vertical === "grocery" ? vertical : undefined);
+  }
+
+  /**
+   * POST /orders/slots/basket { vertical, items } — the delivery times this
+   * basket can pick: after its preparation time, the same-day last order time,
+   * the notice its weight or quantity needs, and inside its selling hours.
+   * `timing.large` / `timing.bulk`: the checkout must ask the customer to agree
+   * to the cancel rule. `timing.blocked`: why it cannot be ordered in the app.
+   */
+  @Post("slots/basket")
+  async basketSlots(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
+    const user = await requireUser(this.supabase, auth);
+    const v = parse(basketSlotsSchema, body);
+    if (v.vertical !== "bakery") return { slots: await this.slotsSvc.upcoming(v.vertical), timing: null };
+    // With the customer's address, a line the shop has ready on its shelf is offered the times of a ready item.
+    const { data: address } = v.addressId
+      ? await this.supabase.admin.from("addresses").select("pincode, lat, lng").eq("id", v.addressId).eq("user_id", user.id).maybeSingle()
+      : { data: null };
+    return this.slotsSvc.upcomingOwn("bakery", v.items, address as { pincode: string; lat: number | null; lng: number | null } | null);
   }
 
   /** GET /orders/suggestions — "For you" on the home screen, from the customer's own orders. */
@@ -177,6 +200,35 @@ export class OrdersController {
     // Each order goes to the shop the server chose (same accept window + ring), a slot order only just before its slot.
     for (const o of result.replayed ? [] : result.orders) {
       await this.assignment.placeGrocery(o.orderId, o.dealerId).catch((e) => console.error("[assign] grocery offer", e));
+    }
+    return result;
+  }
+
+  /**
+   * POST /orders/bakery — place a bakery basket. The delivery time must be one
+   * of bakery's own windows; the database refuses a time the basket cannot be
+   * ready for, with the reason. Bakery stays switched off until the shop side
+   * handles these orders (phase 3): while it is off the database refuses every
+   * order here.
+   */
+  @Post("bakery")
+  async placeBakery(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
+    const user = await requireUser(this.supabase, auth);
+    const input = parse(placeBakeryOrderSchema, body);
+    await this.shopOpenCheck(user.id, "bakery", input);
+    if (!(input.requestId && (await this.orders.findByRequest(user.id, input.requestId)).order)) await this.slotsSvc.checkOwn("bakery", input.slot);
+    const result = await this.orders.placeBakeryOrder(user.id, input);
+    // Shop offers work as they do for grocery: free items, the coupon this order earns, the customer's own coupon.
+    if (!result.replayed) {
+      const amounts = await this.groceryOffers.applyToOrders(user.id, result.orders).catch((e) => (console.error("[offers] bakery apply", e), null));
+      if (amounts) {
+        for (const o of result.orders) o.estAmount = amounts.get(o.orderId) ?? o.estAmount;
+        result.estAmount = result.orders.reduce((s, o) => s + o.estAmount, 0);
+      }
+    }
+    // A bakery order goes to its shop at once: a cake needs its preparation time.
+    for (const o of result.replayed ? [] : result.orders) {
+      await this.assignment.placeGrocery(o.orderId, o.dealerId).catch((e) => console.error("[assign] bakery offer", e));
     }
     return result;
   }

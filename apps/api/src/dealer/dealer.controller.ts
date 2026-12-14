@@ -24,7 +24,7 @@ export class DealerController {
     const user = await requireUser(this.supabase, auth);
     const d = await this.dealer.resolveDealer(user.id);
     // What this shop gives the app per order, so the shop app can say it up front.
-    const rule = d.store_type === "grocery" ? await this.dealer.appChargeRule(d.id, "grocery") : null;
+    const rule = d.store_type === "grocery" || d.store_type === "bakery" ? await this.dealer.appChargeRule(d.id, d.store_type) : null;
     const charged = rule && rule.mode !== "none" && rule.value > 0;
     return { ...d, ...(await this.dealer.closedDays(d)), app_charge: charged ? { mode: rule.mode, value: rule.value, basis: appChargeBasis(rule) } : null };
   }

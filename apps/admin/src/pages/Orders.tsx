@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { PageHeader } from "../shell/Shell";
 import { IconPhone, IconSearch } from "../ui/icons";
-import { Btn, Chip, Drawer, Empty, ErrorBox, Field, Section, Segments, StatusChip, STATUS, inputCls, inr, when, clock, phone10 } from "../ui/kit";
+import { Btn, Chip, Drawer, Empty, ErrorBox, Field, Section, Segments, StatusChip, STATUS, BAKERY_LABEL, inputCls, inr, when, clock, phone10 } from "../ui/kit";
 import { ask } from "../ui/confirm";
 import { Select } from "../ui/pickers";
 import { SHOP_REGION_KM, TRIP_BUFFER_MIN, shopServes } from "@thanjozmart/shared";
@@ -12,6 +12,8 @@ import { SHOP_REGION_KM, TRIP_BUFFER_MIN, shopServes } from "@thanjozmart/shared
 type Row = {
   id: string;
   displayId: string;
+  /** meat, grocery or bakery (older servers send nothing). */
+  vertical?: string;
   status: string;
   payment: string;
   amount: number;
@@ -31,14 +33,17 @@ type Row = {
   rider: string | null;
 };
 type PriceChange = { kind: "up" | "down" | "kept" | "kept_old"; lines: { id: string; name: string; unit: string; qty: number; from: number; to: number }[]; fromTotal: number; toTotal: number; deadline?: string };
-type Trip = { status: string; slot: string; callAt: string; rungAt: string | null; rings: number; rider: string | null; packed: number; waiting: number; orders: { id: string; displayId: string; status: string }[] };
+type Trip = { bakery?: boolean; status: string; slot: string; callAt: string; rungAt: string | null; rings: number; rider: string | null; packed: number; waiting: number; orders: { id: string; displayId: string; status: string }[] };
 type Detail = {
   id: string;
   displayId: string;
+  vertical?: string;
   status: string;
   payment: string;
   paymentStatus: string;
   amount: number;
+  /** Bakery: a custom cake. The advance was paid by the customer straight to the bakery's UPI. */
+  cake?: { requestId: string; advance: number } | null;
   quick?: boolean;
   price?: { state: "advance" | "asked" | null; change: PriceChange | null };
   trip?: Trip | null;
@@ -51,7 +56,7 @@ type Detail = {
   address: { address_text: string; landmark: string | null; pincode: string; lat: number | null; lng: number | null; receiver_name?: string | null; receiver_phone?: string | null } | null;
   shop: { id: string; name: string; owner: string | null; phone: string | null } | null;
   rider: { id: string; name: string | null; phone: string | null; vehicle: string | null } | null;
-  items: { id: string; name: string; unit: string; qty: number; cut: string; size: string | null; unavailable: boolean; price: number; free?: boolean; wasPrice?: number | null }[];
+  items: { id: string; name: string; unit: string; qty: number; cut: string; size: string | null; unavailable: boolean; price: number; free?: boolean; wasPrice?: number | null; /** Bakery: flavour, egg choice, cake message. */ note?: string }[];
   timeline: { status: string; note: string | null; at: string; by: string | null }[];
   offers: { shop: string; offeredAt: string; respondedAt: string | null; outcome: string; reason: string | null }[];
   photos: { kind: string; at: string; url: string | null }[];
@@ -130,7 +135,7 @@ export function Orders() {
                 {o.rider && <span className="text-muted"> · {o.rider}</span>}
               </span>
               <span>
-                <StatusChip status={o.status} late={o.late} />
+                <StatusChip status={o.status} late={o.late} bakery={o.vertical === "bakery"} />
                 {o.sendAt && <span className="mt-0.5 block text-[11px] text-muted">Goes to shop {when(o.sendAt)}</span>}
               </span>
               <span className="text-muted">{when(o.createdAt)}</span>
@@ -170,7 +175,7 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
     <Drawer
       wide
       onClose={onClose}
-      title={o ? <span className="flex items-center gap-2">{o.displayId} <StatusChip status={o.status} />{o.quick && <Chip tone="warn">Quick</Chip>}</span> : "Order"}
+      title={o ? <span className="flex items-center gap-2">{o.displayId} <StatusChip status={o.status} bakery={o.vertical === "bakery"} />{o.quick && <Chip tone="warn">Quick</Chip>}</span> : "Order"}
       sub={o ? `${when(o.createdAt)} · ${PAY[o.payment] ?? o.payment} · ${inr(o.amount)}` : undefined}
       footer={
         o && (o.can.cancel || o.can.releaseRider) ? (
@@ -244,7 +249,12 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
 
           {o.can.reassignShop && (
             <div className="mt-3 rounded-xl border border-line bg-surface p-3">
-              <div className="text-[12px] font-bold">{o.sendAt ? "Send to a shop now" : "Move to another shop"}</div>
+              <div className="text-[12px] font-bold">{o.sendAt ? "Send to a shop now" : o.vertical === "bakery" ? "Ask the bakery again, or give it to another bakery" : "Move to another shop"}</div>
+              {o.vertical === "bakery" && (
+                <div className="mt-0.5 text-[11.5px] text-muted">
+                  The order was priced at {o.shop?.name ?? "its bakery"}. Give it to another bakery only after checking that bakery can make the same items at the same price.
+                </div>
+              )}
               <div className="mt-2 flex flex-wrap gap-2">
                 <div className="min-w-[220px] flex-1">
                   <Select
@@ -253,10 +263,14 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                     onChange={(v) => setPickShop(v === "auto" ? "" : v)}
                     options={[
                       // A held order already has its shop (meat: kept for it; grocery: the customer's pick).
-                      o.sendAt && o.shop ? { value: "auto", label: o.shop.name, note: "Its shop, now" } : { value: "auto", label: "Next best shop", note: "Automatic" },
+                      o.sendAt && o.shop
+                        ? { value: "auto", label: o.shop.name, note: "Its shop, now" }
+                        : o.vertical === "bakery"
+                          ? { value: "auto", label: o.shop?.name ?? "Its bakery", note: "Ask again" }
+                          : { value: "auto", label: "Next best shop", note: "Automatic" },
                       // Shops serving the address (pincode on their list, or within 5 km) come first.
                       ...(shops.data ?? [])
-                        .filter((s) => s.isActive && s.id !== o.shop?.id)
+                        .filter((s) => s.isActive && s.id !== o.shop?.id && (o.vertical !== "bakery" || s.storeType === "bakery"))
                         .map((s) => ({ s, inArea: !o.address || shopServes({ lat: s.lat ?? null, lng: s.lng ?? null, pincodes: s.pincodes }, o.address, SHOP_REGION_KM) }))
                         .sort((a, b) => Number(b.inArea) - Number(a.inArea))
                         .map(({ s, inArea }) => ({
@@ -280,6 +294,7 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                 <div key={i.id} className={`flex items-center gap-2 px-3 py-2 text-[12.5px] ${i.unavailable ? "opacity-50 line-through" : ""}`}>
                   <span className="flex-1">
                     <span className="font-bold">{i.name}</span>{i.free && <span className="ml-1 rounded bg-ok-bg px-1 py-px text-[10px] font-extrabold text-ok">FREE</span>} <span className="text-muted">· {i.cut}{i.size && i.size !== i.cut ? ` · ${i.size}` : ""}</span>
+                    {i.note && <span className="mt-0.5 block text-[11.5px] font-semibold text-primary no-underline">{i.note}</span>}
                   </span>
                   <span className="text-muted">
                     {i.qty} {i.unit === "piece" ? "pc" : i.unit} × {i.wasPrice != null && i.wasPrice > i.price && <s className="mr-1">{inr(i.wasPrice)}</s>}
@@ -297,6 +312,13 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                 {!!o.bill.quickFee && <BillRow label="Quick delivery charge" value={inr(o.bill.quickFee)} />}
                 {!!o.bill.discount && <BillRow label={o.bill.shopCoupon ? "Shop offer coupon" : "Discount"} value={`− ${inr(o.bill.discount)}`} />}
                 <BillRow label="Total" value={inr(o.bill.total)} strong />
+                {o.cake ? (
+                  <>
+                    <BillRow label="Custom cake: advance paid to the bakery's UPI" value={`− ${inr(o.cake.advance)}`} />
+                    <BillRow label="Rider collects at the door" value={inr(Math.max(0, o.bill.total - o.cake.advance))} strong />
+                    <a href="/bakery?tab=cakes" className="mt-1 block text-[11.5px] font-bold text-primary">See the request, the design and the payment screenshot (Bakery › Custom cakes)</a>
+                  </>
+                ) : null}
               </div>
               {o.bill.shopItems != null && (
                 <div className="rounded-xl border border-line bg-surface px-3 py-2 text-[12.5px]">
@@ -308,6 +330,12 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                   />
                   {!!o.bill.shopCoupon && <BillRow label="Its offer coupon" value={`− ${inr(o.bill.shopCoupon)}`} />}
                   <BillRow label="Shop gets" value={inr(o.bill.shopGets ?? 0)} strong />
+                  {o.cake ? (
+                    <>
+                      <BillRow label="Already with the shop (advance to its UPI)" value={`− ${inr(o.cake.advance)}`} />
+                      <BillRow label="Still to give the shop" value={inr(Math.max(0, (o.bill.shopGets ?? 0) - o.cake.advance))} strong />
+                    </>
+                  ) : null}
                 </div>
               )}
               {o.bill.appEarns != null && (
@@ -345,7 +373,7 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                 <li key={i} className="mb-2.5 text-[12.5px]">
                   <span className="absolute -left-[5px] mt-1.5 h-2 w-2 rounded-full bg-primary" />
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-bold">{STATUS[t.status]?.label ?? t.status}</span>
+                    <span className="font-bold">{(o.vertical === "bakery" && BAKERY_LABEL[t.status]) || (STATUS[t.status]?.label ?? t.status)}</span>
                     <span className="text-muted">{clock(t.at)}</span>
                     {t.by && <span className="text-muted">· {t.by}</span>}
                   </div>
@@ -354,7 +382,7 @@ function OrderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
               ))}
             </ol>
             {o.sendAt && <div className="text-[11.5px] text-muted">Kept for its slot, so the shop cuts or packs it fresh and does not mislay it. Goes to the shop {when(o.sendAt)}. Use "Send to a shop now" above to send it early.</div>}
-            {o.readyBy && <div className="text-[11.5px] text-muted">Shop to pack it by {clock(o.readyBy)}.</div>}
+            {o.readyBy && <div className="text-[11.5px] text-muted">{o.vertical === "bakery" ? `Bakery to have it ready by ${when(o.readyBy)}.` : `Shop to pack it by ${clock(o.readyBy)}.`}</div>}
           </Section>
 
           {o.offers.length > 0 && (
@@ -454,7 +482,11 @@ function PriceBox({ orderId, state, change }: { orderId: string; state: "advance
 function TripBox({ trip, orderId }: { trip: Trip; orderId: string }) {
   const n = trip.orders.length;
   const line =
-    trip.status === "open"
+    trip.status === "open" && trip.bakery
+      ? trip.packed < n
+        ? `The bakery is still making ${n - trip.packed} of ${n}. Riders are called at ${when(trip.callAt)} (15 minutes before the delivery time) for the ones that are ready; one still being made holds them back 10 minutes at most, then follows on its own.`
+        : `All ready and waiting at the bakery. Riders are called at ${when(trip.callAt)}, 15 minutes before the delivery time.`
+      : trip.status === "open"
       ? trip.packed < n
         ? `The shop is still packing. Riders are called when all ${n} are packed (an order far slower than usual is left to go on its own), or at ${clock(trip.callAt)} with the packed ones.`
         : `All packed. Riders are called if no more orders join within ${TRIP_BUFFER_MIN} min, or at ${clock(trip.callAt)} at the latest.`
@@ -468,16 +500,16 @@ function TripBox({ trip, orderId }: { trip: Trip; orderId: string }) {
   return (
     <div className="mt-3 rounded-xl border border-line bg-surface p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[13px] font-extrabold">Slot trip · {trip.slot}</span>
+        <span className="text-[13px] font-extrabold">{trip.bakery ? "Delivery trip" : "Slot trip"} · {trip.slot}</span>
         <Chip tone={trip.packed === n ? "ok" : "warn"}>
-          Packed {trip.packed}/{n}
+          {trip.bakery ? "Ready" : "Packed"} {trip.packed}/{n}
         </Chip>
       </div>
       <div className="mt-0.5 text-[11.5px] text-muted">{line}</div>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {trip.orders.map((x) => (
           <span key={x.id} className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11.5px] font-bold ${x.id === orderId ? "border-primary/50 bg-primary/5" : "border-line"}`}>
-            {x.displayId} <StatusChip status={x.status} />
+            {x.displayId} <StatusChip status={x.status} bakery={trip.bakery} />
           </span>
         ))}
       </div>

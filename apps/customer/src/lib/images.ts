@@ -68,8 +68,8 @@ export function groceryImage(imagePath: string | null | undefined): ImageSourceP
 export const groceryThumb = groceryImage;
 
 /** Image for a cart line, whichever vertical it came from. */
-export function cartImage(it: { name: string; imagePath?: string | null; vertical?: "meat" | "grocery" }): ImageSourcePropType | undefined {
-  return it.vertical === "grocery" ? groceryImage(it.imagePath) : productImage(it.name, null);
+export function cartImage(it: { name: string; imagePath?: string | null; vertical?: "meat" | "grocery" | "bakery" }): ImageSourcePropType | undefined {
+  return it.vertical === "grocery" || it.vertical === "bakery" ? groceryImage(it.imagePath) : productImage(it.name, null);
 }
 
 export function productImage(name: string, imagePath: string | null): ImageSourcePropType | undefined {

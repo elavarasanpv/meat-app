@@ -26,6 +26,7 @@ export function usePush(role: "dealer" | "rider") {
       if (!data) return;
       if (data.kind === "new_order" && role === "dealer") router.push({ pathname: "/(tabs)/orders", params: { seg: "new", at: String(Date.now()) } });
       if ((data.kind === "prep_reminder" || data.kind === "pack_reminder") && role === "dealer") router.push({ pathname: "/(tabs)/orders", params: { seg: "progress", at: String(Date.now()) } });
+      if (data.kind === "cake" && role === "dealer" && data.requestId) router.push(`/cake/${String(data.requestId)}`);
       if (data.kind === "offer" && role === "rider") router.push("/rider/tasks");
       if ((data.kind === "assigned" || data.kind === "deliver_reminder") && role === "rider") router.push("/rider/tasks");
     };

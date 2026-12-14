@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { productSizeSchema } from "./sizes";
 import { CANCEL_REASONS, ORDER_STATUSES } from "./order-state";
 import { CARD_BACKGROUNDS, PAYMENT_MODES, ROLES } from "./constants";
 
@@ -260,7 +261,7 @@ export const adminShopSchema = z.object({
   products: z.array(z.object({ productId: z.string().uuid(), pricePerKg: z.number().positive().max(100000) })),
   isActive: z.boolean().optional(),
   /** Which vertical the shop sells (G1). Omitted = unchanged (meat for new shops). */
-  storeType: z.enum(["meat", "grocery"]).optional(),
+  storeType: z.enum(["meat", "grocery", "bakery"]).optional(),
 });
 export type AdminShopInput = z.infer<typeof adminShopSchema>;
 
@@ -473,11 +474,58 @@ export type AdminBroadcastInput = z.infer<typeof adminBroadcastSchema>;
 // ───────────────────────── catalog (grocery vertical, G1) ─────────────────────────
 // See docs/grocery-g1.md. Meat keeps its legacy products tables; these schemas
 // serve master_products / store_products / catalog_imports.
-export const VERTICALS = ["meat", "grocery"] as const;
+export const VERTICALS = ["meat", "grocery", "bakery"] as const;
+export type Vertical = (typeof VERTICALS)[number];
 export const verticalSchema = z.enum(VERTICALS);
 export const catalogUnitSchema = z.enum(["piece", "pack", "kg"]);
 const money = z.number().positive().max(100_000);
 const barcode = z.string().trim().regex(/^\d{8,14}$/, "Barcode is 8–14 digits");
+
+/** Veg (only veg items) or non-veg (egg, chicken and so on). */
+export const FOOD_TYPES = ["veg", "nonveg"] as const;
+export const foodTypeSchema = z.enum(FOOD_TYPES);
+const sameName = (a: string) => a.trim().toLowerCase();
+const noRepeats = (list: { name: string }[]) => new Set(list.map((x) => sameName(x.name))).size === list.length;
+/**
+ * A choice the customer makes on a product: "Flavour" with Vanilla, Chocolate;
+ * "Bread" with White, Brown. One choice is picked in every group. A choice
+ * can add time to make (extraMinutes, on top of the product's preparation
+ * time) and money per unit (extraPrice, to the shop in full): a heart shape
+ * takes an hour more and costs ₹50 more. The first choice of a group is the
+ * standard one: what a ready piece on the shop's shelf is.
+ */
+export const choiceSchema = z.object({
+  name: z.string().trim().min(1).max(60),
+  nameTa: z.string().trim().max(60).nullable().optional(),
+  extraMinutes: z.number().int().min(0).max(20_160).nullable().optional(),
+  extraPrice: z.number().min(0).max(10_000).nullable().optional(),
+});
+export const choiceGroupSchema = z.object({
+  name: z.string().trim().min(1).max(40),
+  nameTa: z.string().trim().max(40).nullable().optional(),
+  choices: z
+    .array(choiceSchema)
+    .min(1, "Add at least one choice")
+    .max(20)
+    .refine(noRepeats, "The same choice is listed twice"),
+});
+export type ChoiceGroupInput = z.infer<typeof choiceGroupSchema>;
+export const choiceGroupsSchema = z.array(choiceGroupSchema).max(6).refine(noRepeats, "Two groups have the same name");
+
+/** What a category offers its products in the admin form: the sizes to tick and the choice groups to use. */
+export const categoryPresetsSchema = z.object({
+  sizes: z.array(productSizeSchema).max(20).optional(),
+  groups: choiceGroupsSchema.optional(),
+});
+export type CategoryPresetsInput = z.infer<typeof categoryPresetsSchema>;
+
+/** What the customer chooses on a product. groups: one pick in each (flavour, bread ...); egg: made with egg, eggless, or the customer picks; messageMax: letters allowed on the cake (0 or empty = no message). */
+export const productOptionsSchema = z.object({
+  groups: choiceGroupsSchema.optional(),
+  egg: z.enum(["egg", "eggless", "both"]).nullable().optional(),
+  messageMax: z.number().int().min(0).max(30).nullable().optional(),
+});
+export type ProductOptionsInput = z.infer<typeof productOptionsSchema>;
 
 export const catalogCategorySchema = z.object({
   verticalType: verticalSchema,
@@ -487,6 +535,10 @@ export const catalogCategorySchema = z.object({
   imagePath: z.string().max(500).nullable().optional(),
   sort: z.number().int().min(0).max(9999).optional(),
   isActive: z.boolean().optional(),
+  /** Sizes and choice groups offered to this category's products. null = none of its own (a sub-category then uses its parent's). */
+  presets: categoryPresetsSchema.nullable().optional(),
+  /** Offer this category's items under "You might also need" (party caps, candles). */
+  suggestAddons: z.boolean().optional(),
 });
 export type CatalogCategoryInput = z.infer<typeof catalogCategorySchema>;
 
@@ -507,6 +559,17 @@ export const masterProductSchema = z.object({
   description: z.string().trim().max(600).nullable().optional(),
   descriptionTa: z.string().trim().max(600).nullable().optional(),
   isActive: z.boolean().optional(),
+  // ── bakery ──
+  /** Veg or non-veg mark (egg counts as non-veg). null = no mark. */
+  foodType: foodTypeSchema.nullable().optional(),
+  /** What the customer chooses: one pick in each group (flavour ...), egg or eggless, a message. */
+  options: productOptionsSchema.nullable().optional(),
+  /** The sizes this product is sold in (500 g, 1 kg, 250 ml, 6 pcs). Each size is its own product row, grouped on one product page. Empty = sold by the piece, one size. */
+  sizes: z.array(productSizeSchema).max(12).optional(),
+  /** Occasions this product shows under. */
+  tagIds: z.array(z.string().uuid()).max(20).optional(),
+  /** The shop whose own item this is; null or left out = any shop of the section may sell it. */
+  ownerDealerId: z.string().uuid().nullable().optional(),
 });
 export type MasterProductInput = z.infer<typeof masterProductSchema>;
 
@@ -521,17 +584,28 @@ export const masterBulkReviewSchema = z.object({
 });
 export const masterMergeSchema = z.object({ targetId: z.string().uuid() });
 
+/** Pieces of a size ready on the shop's shelf today: an order for the standard piece needs no time to make while some are left. Counts for today only. null or 0 = none. */
+export const readyQtySchema = z.number().int().min(0).max(999).nullable();
+/** Bakery: the extra for eggless, and the price per piece from the bulk quantity up (customer price defaults to the shop's). null clears. */
+const bakeryListingFields = {
+  egglessExtra: z.number().min(0).max(10_000).nullable().optional(),
+  readyQty: readyQtySchema.optional(),
+  bulkShopPrice: money.nullable().optional(),
+  bulkSellingPrice: money.nullable().optional(),
+};
 /** A shop listing a master product. selling defaults to shop (mode 'same'). */
 export const storeListingSchema = z.object({
   masterProductId: z.string().uuid(),
   shopPrice: money,
   sellingPrice: money.optional(),
   priceMode: z.enum(["same", "custom"]).optional(),
+  ...bakeryListingFields,
 });
 export const storeListingPatchSchema = z.object({
   shopPrice: money.optional(),
   sellingPrice: money.optional(),
   priceMode: z.enum(["same", "custom"]).optional(),
+  ...bakeryListingFields,
   outOfStockUntil: z.union([z.string().datetime({ offset: true }), z.literal("infinity"), z.null()]).optional(),
   stockQty: z.number().int().min(0).max(100_000).nullable().optional(),
   isActive: z.boolean().optional(),
@@ -600,7 +674,7 @@ export const quickDeliverySchema = z.object({
 });
 export type QuickDeliveryInput = z.infer<typeof quickDeliverySchema>;
 /** How many grocery orders of one shop and slot a rider carries in one trip. */
-export const riderBatchSchema = z.object({ max: z.number().int().min(1).max(30), /** Left out by older admin builds: grocery. */ vertical: z.enum(["meat", "grocery"]).optional() });
+export const riderBatchSchema = z.object({ max: z.number().int().min(1).max(30), /** Left out by older admin builds: grocery. */ vertical: verticalSchema.optional() });
 export const deliveryTestSchema = z.object({
   verticalType: verticalSchema,
   pincode: z.string().regex(/^\d{6}$/, "6-digit pincode").nullable().optional(),
@@ -624,3 +698,271 @@ export const appChargeShopSchema = z
 export type AppChargeShopInput = z.infer<typeof appChargeShopSchema>;
 export const verticalToggleSchema = z.object({ isActive: z.boolean() });
 export const adminStoreTypeSchema = z.object({ storeType: verticalSchema });
+
+/**
+ * A bakery adding or changing a product of its own from the shop app: the
+ * details, what the customer chooses (and what a choice adds in time and
+ * money), the making time, and every size with its price. The price is what
+ * the customer pays for one; the shop gets the same unless a lower shop price
+ * was agreed with Thanjoz Mart, which is kept.
+ */
+export const shopBakerySizeSchema = z.object({
+  /** null = sold by the piece, no size. */
+  size: productSizeSchema.nullable(),
+  price: money,
+  /** Added for an eggless one, where the customer picks egg or eggless. */
+  egglessExtra: z.number().min(0).max(10_000).nullable().optional(),
+  /** How many are ready on the shelf today. */
+  readyQty: readyQtySchema.optional(),
+});
+export const shopBakeryProductSchema = z
+  .object({
+    name: z.string().trim().min(2).max(120),
+    nameTa: z.string().trim().max(120).nullable().optional(),
+    description: z.string().trim().max(600).nullable().optional(),
+    descriptionTa: z.string().trim().max(600).nullable().optional(),
+    categoryId: z.string().uuid(),
+    foodType: foodTypeSchema.nullable().optional(),
+    options: productOptionsSchema.nullable().optional(),
+    /** Flavour and occasions. */
+    tagIds: z.array(z.string().uuid()).max(20).optional(),
+    /** Minutes to make this product; null = as its category says. */
+    prepMinutes: z.number().int().min(0).max(20_160).nullable().optional(),
+    sizes: z.array(shopBakerySizeSchema).min(1, "Add a price").max(12),
+    /** Shown to customers or hidden. */
+    isActive: z.boolean().optional(),
+  })
+  .refine((p) => p.sizes.length === 1 || p.sizes.every((s) => s.size), { path: ["sizes"], message: "Give every size its weight or count" });
+export type ShopBakeryProductInput = z.infer<typeof shopBakeryProductSchema>;
+
+/** A bakery adding a flavour to a category that is browsed by flavour (Cakes: Chocolate, Red Velvet ...). */
+export const shopFlavourSchema = z.object({
+  categoryId: z.string().uuid(),
+  name: z.string().trim().min(2).max(40),
+  nameTa: z.string().trim().max(40).nullable().optional(),
+});
+export type ShopFlavourInput = z.infer<typeof shopFlavourSchema>;
+
+/** A bakery changing what it may on a product that is not its own (or a combo): its prices, the eggless extra, the ready count, shown or hidden. */
+export const shopBakeryPricesSchema = z.object({
+  sizes: z
+    .array(z.object({ id: z.string().uuid(), price: money.optional(), egglessExtra: z.number().min(0).max(10_000).nullable().optional(), readyQty: readyQtySchema.optional() }))
+    .max(12),
+  isActive: z.boolean().optional(),
+});
+export type ShopBakeryPricesInput = z.infer<typeof shopBakeryPricesSchema>;
+
+// ───────────────────────── bakery (phase 1) ─────────────────────────
+// Timing rules live on a category, with an optional row on one product that
+// overrides it value by value (null / left out = same as the category).
+const days = z.number().int().min(1).max(30);
+export const catalogTimingSchema = z
+  .object({
+    /** Made to order: minutes needed before delivery (cakes: 180). */
+    prepMinutes: z.number().int().min(0).max(20160).nullable().optional(),
+    /** Orders after this time of day are delivered from tomorrow. */
+    sameDayUntil: hhmm.nullable().optional(),
+    /** No delivery before this time of day. */
+    firstDelivery: hhmm.nullable().optional(),
+    /** Notice by cake weight: above 2 kg one day, above 5 kg two days. */
+    weightNotice: z.array(z.object({ aboveKg: z.number().min(0).max(100), days })).max(6).nullable().optional(),
+    /** Notice by quantity: from 25 pieces one day. */
+    qtyNotice: z.array(z.object({ fromQty: z.number().int().min(2).max(10_000), days })).max(6).nullable().optional(),
+    /** How many days ahead it can be ordered; and the same for large and bulk orders. */
+    advanceDays: z.number().int().min(0).max(90).nullable().optional(),
+    bulkAdvanceDays: z.number().int().min(0).max(90).nullable().optional(),
+    /** Selling hours (hot snacks: 16:00 to 20:00). */
+    sellFrom: hhmm.nullable().optional(),
+    sellUntil: hhmm.nullable().optional(),
+    /** Above this weight a cake is a large order; above maxKg it is a party order, not sold in the app. */
+    largeAboveKg: z.number().positive().max(100).nullable().optional(),
+    maxKg: z.number().positive().max(100).nullable().optional(),
+    /** From this many pieces it is a bulk order; maxQty is the most in one order. */
+    bulkFromQty: z.number().int().min(2).max(10_000).nullable().optional(),
+    maxQty: z.number().int().min(1).max(10_000).nullable().optional(),
+  })
+  .refine((t) => !t.sellFrom || !t.sellUntil || t.sellUntil > t.sellFrom, { path: ["sellUntil"], message: "Selling must end after it starts" })
+  .refine((t) => t.largeAboveKg == null || t.maxKg == null || t.maxKg >= t.largeAboveKg, { path: ["maxKg"], message: "The most sold in the app can't be below the large-order weight" })
+  .refine((t) => t.bulkFromQty == null || t.maxQty == null || t.maxQty >= t.bulkFromQty, { path: ["maxQty"], message: "The most in one order can't be below the bulk quantity" });
+export type CatalogTimingInput = z.infer<typeof catalogTimingSchema>;
+
+/** The picture tiles a product can be ticked into: an occasion (Birthday), a flavour of its category (kind "taste": Red Velvet), or a shelf on the section's home (Hot this season). */
+export const TAG_KINDS = ["occasion", "taste", "shelf"] as const;
+export type TagKind = (typeof TAG_KINDS)[number];
+/** A tile (Birthday, Red Velvet, Hot this season): a tag on products, switched on and off by the admin. */
+export const catalogTagSchema = z.object({
+  verticalType: verticalSchema,
+  /** Left out = occasion. Fixed once the tile is made. */
+  kind: z.enum(TAG_KINDS).optional(),
+  /** A flavour (kind "taste") belongs to one category; every product of that category must then be given a flavour. */
+  categoryId: z.string().uuid().nullable().optional(),
+  /** Other words customers type for it, separated by commas: "bday, b'day". Search matches them like the name. */
+  searchWords: z.string().trim().max(300).nullable().optional(),
+  name: z.string().trim().min(1).max(60),
+  nameTa: z.string().trim().max(60).nullable().optional(),
+  sort: z.number().int().min(0).max(9999).optional(),
+  isActive: z.boolean().optional(),
+});
+export type CatalogTagInput = z.infer<typeof catalogTagSchema>;
+
+/** A combo: products of one shop sold together at one price. Sold only once the admin approves it. */
+const comboParts = z
+  .array(z.object({ masterProductId: z.string().uuid(), qty: z.number().int().min(1).max(100) }))
+  .min(1)
+  .max(12)
+  .refine((p) => p.reduce((n, x) => n + x.qty, 0) >= 2, { message: "A combo holds two items or more" });
+export const comboSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  nameTa: z.string().trim().max(120).nullable().optional(),
+  description: z.string().trim().max(600).nullable().optional(),
+  descriptionTa: z.string().trim().max(600).nullable().optional(),
+  categoryId: z.string().uuid().nullable().optional(),
+  foodType: foodTypeSchema.nullable().optional(),
+  tagIds: z.array(z.string().uuid()).max(20).optional(),
+  parts: comboParts,
+  shopPrice: money,
+  sellingPrice: money.optional(),
+  egglessExtra: z.number().min(0).max(10_000).nullable().optional(),
+});
+export type ComboInput = z.infer<typeof comboSchema>;
+export const comboPartsSchema = z.object({ parts: comboParts });
+/** The admin changing a combo: its name, what it holds and its price. */
+export const comboUpdateSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  nameTa: z.string().trim().max(120).nullable().optional(),
+  categoryId: z.string().uuid().nullable().optional(),
+  parts: comboParts,
+  shopPrice: money,
+  sellingPrice: money.optional(),
+  egglessExtra: z.number().min(0).max(10_000).nullable().optional(),
+});
+export type ComboUpdateInput = z.infer<typeof comboUpdateSchema>;
+/** A bakery building or changing a combo in the shop app: it types the price the customer pays. */
+export const shopComboSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  nameTa: z.string().trim().max(120).nullable().optional(),
+  parts: comboParts,
+  price: money,
+  egglessExtra: z.number().min(0).max(10_000).nullable().optional(),
+  isActive: z.boolean().optional(),
+});
+export type ShopComboInput = z.infer<typeof shopComboSchema>;
+
+/** Bakery line: a product (one weight of a cake, a piece item or a combo) with the customer's choices. */
+export const bakeryOrderItemSchema = z.object({
+  masterProductId: z.string().uuid(),
+  qty: z.number().int().positive().max(10_000),
+  notes: z.string().max(300).optional(),
+  /** The pick in each choice group of the product: { "Flavour": "Chocolate", "Bread": "Brown" }. */
+  choices: z.record(z.string().max(40), z.string().trim().max(60)).optional(),
+  eggChoice: z.enum(["egg", "eggless"]).optional(),
+  /** Written on the cake: up to 30 letters, Tamil or English. */
+  cakeMessage: z.string().trim().max(30).optional(),
+});
+const bakeryItems = z.array(bakeryOrderItemSchema).min(1).max(40);
+/** POST /orders/bakery. No quick delivery: every bakery order is for a delivery time. */
+export const placeBakeryOrderSchema = z.object({
+  addressId: z.string().uuid(),
+  slot: deliverySlotSchema,
+  paymentMode: z.enum(["cod", "upi_on_delivery"]),
+  items: bakeryItems,
+  /** Ticked at checkout for a large or bulk order: it cannot be cancelled once the shop starts preparing it. */
+  agreeNoCancel: z.boolean().optional(),
+  requestId: z.string().uuid().optional(),
+});
+export type PlaceBakeryOrderInput = z.infer<typeof placeBakeryOrderSchema>;
+/** POST /orders/slots/basket: the delivery times this basket can pick. */
+/** addressId: where it goes; with it, a line the shop has ready on its shelf is not made to wait. */
+export const basketSlotsSchema = z.object({ vertical: verticalSchema, items: bakeryItems, addressId: z.string().uuid().optional() });
+
+/** A delivery window in whole hours (Indian time). vertical left out = the windows meat and grocery share; "bakery" = bakery's own. */
+export const adminSlotSchema = z.object({
+  startHour: z.number().int().min(0).max(23),
+  endHour: z.number().int().min(1).max(24),
+  isActive: z.boolean(),
+  meatLimit: z.number().int().min(0).max(500).nullable().optional(),
+  groceryLimit: z.number().int().min(0).max(500).nullable().optional(),
+  /** Minutes before the slot ends when the shop is reminded, and when the rider leaves. */
+  remindMin: z.number().int().min(0).max(240).optional(),
+  releaseMin: z.number().int().min(0).max(240).optional(),
+  vertical: verticalSchema.nullable().optional(),
+  /** Most orders in this window, for a section's own window. */
+  orderLimit: z.number().int().min(0).max(500).nullable().optional(),
+});
+export type AdminSlotInput = z.infer<typeof adminSlotSchema>;
+
+// ───────────────────────── custom cakes ─────────────────────────
+/** The fixed row in master_products that every custom cake order line points to. Never listed for sale. */
+export const CUSTOM_CAKE_PRODUCT_ID = "00000000-0000-4000-8000-0000000cace0";
+/** The states of a custom cake request (see migration 0076). */
+export const CAKE_REQUEST_STATES = ["sent", "quoted", "accepted", "paid", "confirmed", "declined", "cancelled", "expired"] as const;
+export type CakeRequestState = (typeof CAKE_REQUEST_STATES)[number];
+/** Still being worked on: neither an order yet nor closed. */
+export const CAKE_REQUEST_OPEN: CakeRequestState[] = ["sent", "quoted", "accepted", "paid"];
+/** The weights a customer can ask for, in kg. */
+export const CAKE_WEIGHTS = [0.5, 1, 1.5, 2, 2.5, 3, 4, 5] as const;
+/** The advance the bakery is offered when it writes its price: half, to the next ten rupees. */
+export function defaultCakeAdvance(price: number): number {
+  return Math.min(price, Math.ceil(price / 2 / 10) * 10);
+}
+/** How many times a customer can ask for a change before starting again. */
+export const CAKE_MAX_ROUNDS = 5;
+
+const photoBase64 = z.string().min(100).max(1_300_000); // a shrunk JPEG, under 1 MB
+const cakeWish = {
+  flavour: z.string().trim().min(2, "Say the flavour").max(60),
+  weightKg: z.number().min(0.5).max(50),
+  shape: z.string().trim().max(40).optional().nullable(),
+  eggChoice: z.enum(["egg", "eggless"]),
+  cakeMessage: z.string().trim().max(30).optional().nullable(),
+  note: z.string().trim().max(500).optional().nullable(),
+};
+/** POST /cake/requests: the customer asks a bakery for a custom cake. */
+export const cakeRequestSchema = z.object({
+  addressId: z.string().uuid(),
+  dealerId: z.string().uuid(),
+  ...cakeWish,
+  /** One or two pictures of the design. */
+  photos: z.array(photoBase64).min(1, "Add a picture of the cake you want").max(2),
+  /** When it is needed: one of the bakery's delivery windows. */
+  slot: deliverySlotSchema,
+});
+export type CakeRequestInput = z.infer<typeof cakeRequestSchema>;
+/** POST /cake/requests/:id/change: after the bakery's reply, the customer asks for something different. */
+export const cakeChangeSchema = z.object({
+  note: z.string().trim().min(3, "Say what should change").max(500),
+  weightKg: z.number().min(0.5).max(50).optional(),
+  slot: deliverySlotSchema.optional(),
+});
+export type CakeChangeInput = z.infer<typeof cakeChangeSchema>;
+/** POST /cake/requests/:id/advance: the screenshot of the UPI payment. */
+export const cakeAdvanceSchema = z.object({ photo: photoBase64 });
+/** POST /dealer/cake/requests/:id/quote: the bakery's reply. */
+export const cakeQuoteSchema = z
+  .object({
+    price: z.number().int().min(50).max(200000),
+    /** To be paid now, to the bakery's UPI. 0 = no advance (the order is placed when the customer agrees). */
+    advance: z.number().int().min(0).max(200000),
+    /** Left out: at the time the customer asked for. */
+    slot: deliverySlotSchema.optional().nullable(),
+    note: z.string().trim().max(500).optional().nullable(),
+  })
+  .refine((v) => v.advance <= v.price, { message: "The advance cannot be more than the price", path: ["advance"] });
+export type CakeQuoteInput = z.infer<typeof cakeQuoteSchema>;
+export const cakeDeclineSchema = z.object({ note: z.string().trim().max(300).optional().nullable() });
+/** POST /dealer/cake/requests/:id/advance: has the money arrived in the bakery's UPI? */
+export const cakeAdvanceCheckSchema = z.object({ received: z.boolean(), note: z.string().trim().max(300).optional().nullable() });
+/** The bakery's custom cake settings (shop app and admin). */
+export const cakeSettingsSchema = z.object({
+  customCakes: z.boolean(),
+  upiId: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9._-]{2,}@[A-Za-z0-9.-]{2,}$/, "That does not look like a UPI ID (for example name@okaxis)")
+    .optional()
+    .nullable(),
+  upiName: z.string().trim().max(60).optional().nullable(),
+  noticeHours: z.number().int().min(2).max(240).optional(),
+  replyHours: z.number().int().min(1).max(168).optional(),
+});
+export type CakeSettingsInput = z.infer<typeof cakeSettingsSchema>;

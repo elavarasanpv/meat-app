@@ -36,9 +36,13 @@ export const toneCls = (t: Tone) =>
 export function Chip({ tone = "mute", children }: { tone?: Tone; children: ReactNode }) {
   return <span className={`chip whitespace-nowrap ${toneCls(tone)}`}>{children}</span>;
 }
-export function StatusChip({ status, late }: { status: string; late?: boolean }) {
+/** A bakery makes an order for its delivery time: nothing is cut or weighed. */
+export const BAKERY_LABEL: Record<string, string> = { ACCEPTED: "To make", PACKING: "Making", PACKED: "Ready" };
+
+export function StatusChip({ status, late, bakery }: { status: string; late?: boolean; bakery?: boolean }) {
   if (late) return <span className="chip bg-bad text-white">Late</span>;
-  const s = STATUS[status] ?? { label: status, tone: "info" as Tone };
+  const base = STATUS[status] ?? { label: status, tone: "info" as Tone };
+  const s = bakery && BAKERY_LABEL[status] ? { ...base, label: BAKERY_LABEL[status] } : base;
   return <Chip tone={s.tone}>{s.label}</Chip>;
 }
 

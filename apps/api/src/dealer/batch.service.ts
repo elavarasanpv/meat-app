@@ -14,11 +14,16 @@ const SLOW_FACTOR = 1.5;
 const PREP_SAMPLES = 20;
 const PREP_MIN_SAMPLES = 3;
 const PREP_BOUNDS = { min: 5, max: 30 };
-/** No history yet: meat needs its cutting time, grocery is quick. */
-const PREP_DEFAULT = { meat: 20, grocery: 10 } as const;
+/** No history yet: meat needs its cutting time, grocery is quick, a bakery finishes and boxes. */
+const PREP_DEFAULT = { meat: 20, grocery: 10, bakery: 30 } as const;
 const PREP_CACHE_MS = 10 * 60_000;
+/**
+ * Bakery: riders are called 15 minutes before the delivery time. Ready orders wait this much
+ * longer for one still being made; after that they go and the late one follows on its own.
+ */
+const BAKERY_WAIT_MIN = 10;
 
-type Vertical = "meat" | "grocery";
+type Vertical = "meat" | "grocery" | "bakery";
 type Batch = { id: string; dealer_id: string; slot_start: string; slot_end: string; status: string; reminded_at: string | null; created_at: string };
 type Rules = { remindMin: number; releaseMin: number; slotLimit: number | null; batchMax: number };
 type Live = { id: string; display_id: string; status: string; rider_id: string | null; created_at: string };
@@ -39,6 +44,11 @@ type Live = { id: string; display_id: string; status: string; rider_id: string |
  *    is packed, whatever the rest; the late orders follow on their own.
  * A trip of one order goes as an ordinary order, so a rider with other orders
  * in hand can still take it. Packing reminders come from AssignmentService.
+ *
+ * Bakery orders are accepted long before their delivery time and made for it.
+ * Marked ready early, they wait: riders are called 15 minutes before the time
+ * starts, for every ready order of the bakery that goes then. One still being
+ * made holds the others back for BAKERY_WAIT_MIN minutes at most.
  */
 @Injectable()
 export class BatchService implements OnModuleInit, OnModuleDestroy {
@@ -63,11 +73,15 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
   /** The slot's buffers and order limit for the category, and how many orders one rider takes. */
   private async rules(slotStart: string, vertical: Vertical): Promise<Rules> {
     const hour = new Date(new Date(slotStart).getTime() + IST).getUTCHours();
-    const [{ data: w }, { data: v }] = await Promise.all([
-      this.db.from("slot_windows").select("remind_min, release_min, meat_limit, grocery_limit").eq("start_hour", hour).order("is_active", { ascending: false }).limit(1).maybeSingle(),
+    // Only the windows meat and grocery share: a bakery window starting at the same hour is not theirs.
+    // select("*"): vertical_type is new (migration 0071) and is simply missing before it is run.
+    const [{ data: ws }, { data: v }] = await Promise.all([
+      this.db.from("slot_windows").select("*").eq("start_hour", hour).order("is_active", { ascending: false }),
       this.db.from("verticals").select("batch_max").eq("type", vertical).maybeSingle(),
     ]);
-    const limit = w?.[vertical === "meat" ? "meat_limit" : "grocery_limit"];
+    // A bakery has its own windows (vertical_type 'bakery'); its trips never close early on a meat or grocery limit.
+    const w = (ws ?? []).find((x) => (vertical === "bakery" ? x.vertical_type === "bakery" : !x.vertical_type)) as { remind_min: number | null; release_min: number | null; meat_limit: number | null; grocery_limit: number | null } | undefined;
+    const limit = vertical === "bakery" ? null : w?.[vertical === "meat" ? "meat_limit" : "grocery_limit"];
     return {
       remindMin: Number(w?.remind_min ?? 45),
       releaseMin: Number(w?.release_min ?? 30),
@@ -82,7 +96,7 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
     const known = this.kinds.get(dealerId);
     if (known) return known;
     const { data } = await this.db.from("dealers").select("store_type").eq("id", dealerId).maybeSingle();
-    const v: Vertical = data?.store_type === "grocery" ? "grocery" : "meat";
+    const v: Vertical = data?.store_type === "grocery" ? "grocery" : data?.store_type === "bakery" ? "bakery" : "meat";
     this.kinds.set(dealerId, v);
     return v;
   }
@@ -132,6 +146,18 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
   /** When the rider leaves for this slot: the shop's packing deadline ("Send rider" minutes before the slot ends). */
   async releaseAt(slot: { starts_at: string; ends_at: string }) {
     return new Date(new Date(slot.ends_at).getTime() - (await this.rules(slot.starts_at, "meat")).releaseMin /* same for both categories */ * 60_000);
+  }
+
+  /**
+   * When riders are called for a shop's trip, for the admin. Meat and grocery: the packing
+   * deadline. Bakery: 15 minutes before the delivery time starts, when everything is ready.
+   */
+  async isBakery(dealerId: string) {
+    return (await this.verticalOf(dealerId)) === "bakery";
+  }
+
+  async callAt(dealerId: string, slot: { starts_at: string; ends_at: string }) {
+    return (await this.verticalOf(dealerId)) === "bakery" ? slotSendAt(slot.starts_at) : this.releaseAt(slot);
   }
 
   private async liveOrders(batchId: string) {
@@ -237,6 +263,7 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
       prepMin: allPacked ? 0 : await this.prepMinutes(b.dealer_id, vertical),
       // Only asked when it matters: everything packed and the trip not full.
       slotClosed: allPacked && orders.length < rules.batchMax ? await this.slotClosed(b.slot_start, vertical, rules.slotLimit) : false,
+      waitUntil: vertical === "bakery" ? slotSendAt(b.slot_start).getTime() + BAKERY_WAIT_MIN * 60_000 : undefined,
       orders: orders.map((o) => ({ id: o.id, status: o.status, hasRider: !!o.rider_id, acceptedAt: accepted.get(o.id), packedAt: packed.get(o.id) })),
     });
     if (d.leave.length) await this.leaveBehind(b, orders.filter((o) => d.leave.includes(o.id)));
@@ -329,6 +356,8 @@ export function tripDecision(t: {
   batchMax: number;
   prepMin: number;
   slotClosed: boolean;
+  /** Ready orders wait for the unready ones only until this moment (bakery). */
+  waitUntil?: number;
   orders: TripOrder[];
 }): { leave: string[]; release: string[] | null } {
   const min = 60_000;
@@ -341,6 +370,8 @@ export function tripDecision(t: {
   if (unpacked.length) {
     // Wait for orders still being packed, unless one is taking far longer than this shop usually does.
     if (!packed.length) return { leave: [], release: null };
+    // Promised for a time: the ready ones do not wait past it for the others.
+    if (t.waitUntil != null && t.now >= t.waitUntil) return { leave: unpacked.map((o) => o.id), release: packed };
     const slow = unpacked.filter((o) => t.now - startedAt(o.acceptedAt, t.slotStart) > SLOW_FACTOR * t.prepMin * min).map((o) => o.id);
     // The others are on time: keep waiting for them (the slow ones still leave).
     if (!slow.length || slow.length < unpacked.length) return { leave: slow, release: null };

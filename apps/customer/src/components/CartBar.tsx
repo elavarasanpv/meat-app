@@ -13,6 +13,7 @@ import { useExpand } from "@/store/expand";
 import { EXPAND_MS } from "./ExpandSheet";
 import { radius, useTheme, withAccent } from "@/theme";
 import { Photo } from "@/components/Photo";
+import { ProductPhoto } from "@/components/ProductPhoto";
 
 /** How long the bar says "X added" after a change before going back to the item count. */
 const ADDED_FLASH_MS = 2500;
@@ -41,10 +42,11 @@ export function CartBar({ aboveTabBar = false, raise = 0 }: Props) {
   const insets = useSafeAreaInsets();
   const items = useCart((s) => s.items);
   const lastAdded = useCart((s) => s.lastAdded);
-  const grocery = useCart((s) => s.active) === "grocery";
-  const feeRule = useCart((s) => (grocery ? s.feeRule : s.meatRule));
+  const active = useCart((s) => s.active);
+  const grocery = active === "grocery";
+  const feeRule = useCart((s) => (grocery ? s.feeRule : active === "bakery" ? s.bakeryRule : s.meatRule));
   const { itemTotal, freeAbove, delivery } = cartTotals(items, feeRule);
-  const g = withAccent(c, grocery ? "grocery" : "meat", dark);
+  const g = withAccent(c, active, dark);
   const primary = g.primary;
   const price = g.price;
   const visible = items.length > 0;
@@ -54,7 +56,7 @@ export function CartBar({ aboveTabBar = false, raise = 0 }: Props) {
   // Tap → the bar grows into a full-screen sheet (ExpandSheet at the root) while the Cart tab opens underneath.
   const barRef = useRef<View>(null);
   function openCart() {
-    const go = () => router.push(grocery ? "/grocery/cart" : "/meat/cart");
+    const go = () => router.push(grocery ? "/grocery/cart" : active === "bakery" ? "/bakery/cart" : "/meat/cart");
     if (!barRef.current) return go();
     barRef.current.measureInWindow((x, y, w, h) => {
       if (!w || !h) return go();
@@ -137,7 +139,7 @@ export function CartBar({ aboveTabBar = false, raise = 0 }: Props) {
                       key={it.productId}
                       style={{ position: "absolute", left: i * AVATAR_STEP, zIndex: i + 1, width: 48, height: 48, borderRadius: 24, backgroundColor: tone.raised, borderWidth: 2, borderColor: tone.raised, alignItems: "center", justifyContent: "center", overflow: "hidden", elevation: 2, shadowColor: "#000", shadowOpacity: 0.12, shadowRadius: 4, shadowOffset: { width: 0, height: 2 } }}
                     >
-                      {img ? <Photo source={img} style={{ width: 38, height: 38 }} /> : <Icon name="cart" color={primary} size={20} />}
+                      {img ? (it.vertical === "bakery" ? <ProductPhoto source={img} width={48} inset={0.1} /> : <Photo source={img} style={{ width: 38, height: 38 }} />) : <Icon name="cart" color={primary} size={20} />}
                     </View>
                   );
                 })}

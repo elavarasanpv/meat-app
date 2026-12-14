@@ -31,7 +31,7 @@ export function ComingUp({ online }: { online: boolean | undefined }) {
       </View>
       {coming.map((g) => {
         const one = g.orders === 1;
-        const title = t(g.vertical === "grocery" ? (one ? "comingGroceryOne" : "comingGroceryN") : one ? "comingMeatOne" : "comingMeatN").replace("{n}", String(g.orders));
+        const title = t(g.vertical === "bakery" ? (one ? "comingBakeryOne" : "comingBakeryN") : g.vertical === "grocery" ? (one ? "comingGroceryOne" : "comingGroceryN") : one ? "comingMeatOne" : "comingMeatN").replace("{n}", String(g.orders));
         const allPacked = g.packed >= g.orders;
         const mins = g.expectedAt ? Math.ceil((new Date(g.expectedAt).getTime() - now) / 60_000) : null;
         const when = allPacked

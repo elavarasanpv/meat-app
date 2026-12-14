@@ -13,7 +13,7 @@ import { Select } from "../ui/pickers";
 type Shop = {
   id: string;
   name: string;
-  storeType: "meat" | "grocery";
+  storeType: "meat" | "grocery" | "bakery";
   owner: string | null;
   phone: string | null;
   isActive: boolean;
@@ -36,7 +36,7 @@ export type Catalog = {
 type ShopDetail = {
   id: string;
   shopName: string;
-  storeType: "meat" | "grocery";
+  storeType: "meat" | "grocery" | "bakery";
   ownerName: string;
   phone: string;
   fssaiNo: string | null;
@@ -57,7 +57,7 @@ export function Shops() {
   const shops = useQuery<Shop[]>({ queryKey: ["admin", "shops"], queryFn: () => api("/admin/shops"), refetchInterval: 30_000 });
   const [editing, setEditing] = useState<string | "new" | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
-  const [stock, setStock] = useState<{ id: string; name: string } | null>(null);
+  const [stock, setStock] = useState<{ id: string; name: string; storeType: string } | null>(null);
 
   return (
     <div className="pb-6">
@@ -91,6 +91,7 @@ export function Shops() {
                 </div>
               </div>
               {s.storeType === "grocery" && <Chip tone="info">Grocery</Chip>}
+              {s.storeType === "bakery" && <Chip tone="info">Bakery</Chip>}
               {!s.isActive ? <Chip tone="mute">Inactive</Chip> : s.isOpen ? <Chip tone="ok">Open</Chip> : <Chip tone="bad">Closed</Chip>}
             </div>
             <div className="mt-3 grid grid-cols-3 gap-2 text-center">
@@ -128,8 +129,8 @@ export function Shops() {
                   <IconPhone size={13} /> Call
                 </a>
               )}
-              {s.storeType === "grocery" && (
-                <Btn onClick={() => setStock({ id: s.id, name: s.name })}>Products</Btn>
+              {(s.storeType === "grocery" || s.storeType === "bakery") && (
+                <Btn onClick={() => setStock({ id: s.id, name: s.name, storeType: s.storeType })}>Products</Btn>
               )}
               <button onClick={() => setViewing(s.id)} className="ml-auto text-[12px] font-extrabold text-primary">
                 View details →
@@ -144,7 +145,7 @@ export function Shops() {
         )}
       </div>
       {editing && <ShopForm id={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
-      {stock && <ShopProducts id={stock.id} name={stock.name} onClose={() => setStock(null)} />}
+      {stock && <ShopProducts id={stock.id} name={stock.name} bakery={stock.storeType === "bakery"} onClose={() => setStock(null)} />}
       {viewing && <ShopDetail id={viewing} onClose={() => setViewing(null)} onEdit={() => (setViewing(null), setEditing(viewing))} />}
     </div>
   );
@@ -160,7 +161,7 @@ function Stat({ label, value }: { label: string; value: string }) {
 }
 
 type Form = {
-  storeType: "meat" | "grocery";
+  storeType: "meat" | "grocery" | "bakery";
   phone: string;
   ownerName: string;
   shopName: string;
@@ -291,7 +292,7 @@ function ShopForm({ id, onClose }: { id: string | null; onClose: () => void }) {
           <Field label="FSSAI number (optional)">
             <input className={inputCls} value={form.fssaiNo} onChange={(e) => set({ fssaiNo: e.target.value })} placeholder="12345678901234" />
           </Field>
-          <Field label="What the shop sells" hint={form.storeType === "grocery" ? "Products come from the Catalog page (grocery master + imports)." : "Meat & fish, priced per kg below."}>
+          <Field label="What the shop sells" hint={form.storeType === "grocery" ? "Products come from the Catalog page (grocery master + imports)." : form.storeType === "bakery" ? "Its cakes and snacks are added on the Bakery products page." : "Meat & fish, priced per kg below."}>
             <Select
               label="What the shop sells"
               value={form.storeType}
@@ -299,6 +300,7 @@ function ShopForm({ id, onClose }: { id: string | null; onClose: () => void }) {
               options={[
                 { value: "meat", label: "Meat & fish", note: "Priced per kg below" },
                 { value: "grocery", label: "Grocery", note: "Products from the Catalog page" },
+                { value: "bakery", label: "Bakery", note: "Cakes, snacks and breads, from the Bakery products page" },
               ]}
             />
           </Field>

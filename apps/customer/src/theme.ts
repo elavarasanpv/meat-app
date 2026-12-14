@@ -144,7 +144,25 @@ const GROCERY_ACCENT_DARK: Partial<Colors> = {
   tintSoft: "#12261A",
   price: "#6FD594",
 };
-export const AccentContext = createContext<"meat" | "grocery">("meat");
+/** Bakery accent: chocolate brown on white, apart from the orange of meat and the green of grocery. */
+export const BAKERY_ACCENT: Partial<Colors> = {
+  primary: "#6B3A1E",
+  primaryPressed: "#522A12",
+  tint: "#F0E2D5",
+  tintSoft: "#FAF4EE",
+  price: "#6B3A1E",
+};
+const BAKERY_ACCENT_DARK: Partial<Colors> = {
+  primary: "#9A5E38",
+  primaryPressed: "#7E4826",
+  tint: "#3A2618",
+  tintSoft: "#2A1B11",
+  price: "#E3B58E",
+};
+/** The wash behind the Home header and the placed page while the customer is in bakery. */
+export const BAKERY_HEADER = { light: ["#FBF6F0", "#F1E3D4", "#E2C8AE"], dark: ["#22160E", "#2E1D12", "#3D2617"] } as const;
+export type Section = "meat" | "grocery" | "bakery";
+export const AccentContext = createContext<Section>("meat");
 export const Accent = AccentContext.Provider;
 /** The near-white backdrop behind a grocery product photo: gradient (top → bottom) and border. */
 export function cardBackdrop(key: string | null | undefined, dark: boolean) {
@@ -152,7 +170,8 @@ export function cardBackdrop(key: string | null | undefined, dark: boolean) {
   return { colors: dark ? bg.dark : bg.light, border: dark ? bg.borderDark : bg.border };
 }
 
-export function withAccent(c: Colors, vertical?: "meat" | "grocery" | null, dark = false): Colors {
+export function withAccent(c: Colors, vertical?: Section | null, dark = false): Colors {
+  if (vertical === "bakery") return { ...c, ...(dark ? BAKERY_ACCENT_DARK : BAKERY_ACCENT) };
   return vertical === "grocery" ? { ...c, ...(dark ? GROCERY_ACCENT_DARK : GROCERY_ACCENT) } : c;
 }
 

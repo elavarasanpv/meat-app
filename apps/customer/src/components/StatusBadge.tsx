@@ -9,8 +9,11 @@ import { palette, useTheme } from "@/theme";
 const GROCERY_LABEL: Partial<Record<OrderStatus, TKey>> = { ACCEPTED: "stg_packing", PACKING: "stg_packing" };
 
 /** The words for a status ("Delivered", "Packing"...). */
-export function statusKey(status: OrderStatus, vertical?: "meat" | "grocery"): TKey {
-  return (vertical === "grocery" && GROCERY_LABEL[status]) || (`st_${status}` as TKey);
+/** Bakery: the shop prepares (bakes, decorates) rather than packs. */
+const BAKERY_LABEL: Partial<Record<OrderStatus, TKey>> = { PACKING: "bk_st_preparing", PACKED: "bk_st_ready" };
+
+export function statusKey(status: OrderStatus, vertical?: "meat" | "grocery" | "bakery"): TKey {
+  return (vertical === "grocery" && GROCERY_LABEL[status]) || (vertical === "bakery" && BAKERY_LABEL[status]) || (`st_${status}` as TKey);
 }
 
 export type StatusKind = "done" | "problem" | "moving" | "waiting";
@@ -36,7 +39,7 @@ export function useStatusTone(status: OrderStatus): { bg: string; fg: string } {
         : { bg: c.warningBg, fg: c.warningText };
 }
 
-export function StatusBadge({ status, vertical }: { status: OrderStatus; vertical?: "meat" | "grocery" }) {
+export function StatusBadge({ status, vertical }: { status: OrderStatus; vertical?: "meat" | "grocery" | "bakery" }) {
   const t = useT();
   const tone = useStatusTone(status);
   return (

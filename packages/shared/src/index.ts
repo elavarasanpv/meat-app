@@ -1,4 +1,5 @@
 export * from "./order-state";
+export * from "./sizes";
 export * from "./schemas";
 export * from "./constants";
 export * from "./slots";

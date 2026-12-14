@@ -4,7 +4,7 @@ import { rgbaToThumbHash } from "thumbhash";
 import { SupabaseService } from "../supabase.service";
 
 /** What a photo belongs to; also the folder it is stored under. */
-export type ImageKind = "product" | "master" | "category" | "catalog_category" | "offer";
+export type ImageKind = "product" | "master" | "category" | "catalog_category" | "catalog_tag" | "offer";
 
 const BUCKET = "product-images";
 const MAX_UPLOAD = 6_000_000; // phones send 3–5 MB JPEGs; we shrink them anyway

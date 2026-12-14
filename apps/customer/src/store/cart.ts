@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { ProductUnit } from "@/hooks/useCatalog";
 
-export type Vertical = "meat" | "grocery";
+export type Vertical = "meat" | "grocery" | "bakery";
 /** Delivery terms for a pincode, set by the admin (delivery_quote()). */
 export type FeeRule = { minOrder: number; fee: number; freeAbove: number | null; /** This customer's first order: no delivery fee. */ firstOrderFree?: boolean };
 
@@ -31,6 +31,25 @@ export type CartItem = {
   step?: number;
   minQty?: number;
   imagePath?: string | null;
+  /** Bakery: the size picked ("500 g", "1 kg"); each size is its own product, so its own line. */
+  packSize?: string | null;
+  /** Bakery: the pick in each choice group, by the group's English name (what the server checks). */
+  choices?: Record<string, string>;
+  /** Bakery: the same picks as the customer reads them, for the cart and the order. */
+  choiceLines?: { name: string; nameTa?: string | null; choice: string; choiceTa?: string | null; /** Rupees the choice adds to each one. */ extra?: number; /** Minutes it adds to the time to make. */ extraMinutes?: number }[];
+  /** Bakery: what the chosen choices add to the price of each one (a heart shape ...). */
+  choiceExtra?: number;
+  eggChoice?: "egg" | "eggless";
+  /** Bakery: added to the price of each one when eggless is picked (already 0 when it is not). */
+  eggExtra?: number;
+  cakeMessage?: string;
+  /** Bakery: the lower price of each one from `bulkFrom` pieces. */
+  bulkPrice?: number | null;
+  bulkFrom?: number | null;
+  /** Bakery: the most in one order. */
+  maxQty?: number | null;
+  /** Bakery: occasions and flavours of the product, for "You might also need". */
+  tagIds?: string[];
 };
 
 /** Meat delivery terms until the live ones have loaded once (what the app charged before they were configurable). */
@@ -53,6 +72,9 @@ type CartState = {
   /** Meat delivery terms last seen for the chosen address. */
   meatRule: FeeRule | null;
   setMeatRule: (rule: FeeRule | null) => void;
+  /** Bakery delivery terms last seen for the chosen address. */
+  bakeryRule: FeeRule | null;
+  setBakeryRule: (rule: FeeRule | null) => void;
   /** The line most recently added/changed — lets the floating cart bar say "X added". */
   lastAdded: { name: string; nameTa?: string; at: number } | null;
   /** Coupon the customer typed; the server still picks the single best offer. */
@@ -73,7 +95,7 @@ const put = (s: CartState, items: CartItem[]) => ({ items, baskets: { ...s.baske
 export const useCart = create<CartState>()(
   persist(
     (set) => ({
-      baskets: { meat: [], grocery: [] },
+      baskets: { meat: [], grocery: [], bakery: [] },
       active: "meat",
       setActive: (active) => set((s) => (active === s.active ? s : { active, items: s.baskets[active], lastAdded: null })),
       items: [],
@@ -81,6 +103,8 @@ export const useCart = create<CartState>()(
       setFeeRule: (feeRule) => set({ feeRule }),
       meatRule: null,
       setMeatRule: (meatRule) => set({ meatRule }),
+      bakeryRule: null,
+      setBakeryRule: (bakeryRule) => set({ bakeryRule }),
       lastAdded: null,
       coupon: null,
       setCoupon: (code) => set({ coupon: code }),
@@ -101,36 +125,48 @@ export const useCart = create<CartState>()(
           coupon: null,
           feeRule: s.active === "grocery" ? null : s.feeRule,
           meatRule: s.meatRule ? { ...s.meatRule, firstOrderFree: false } : null,
+          bakeryRule: s.bakeryRule ? { ...s.bakeryRule, firstOrderFree: false } : null,
         })),
     }),
     {
       name: "thanjozmart.cart",
       storage: createJSONStorage(() => AsyncStorage),
       version: 1,
-      partialize: (s) => ({ baskets: s.baskets, coupon: s.coupon, feeRule: s.feeRule, meatRule: s.meatRule }),
+      partialize: (s) => ({ baskets: s.baskets, coupon: s.coupon, feeRule: s.feeRule, meatRule: s.meatRule, bakeryRule: s.bakeryRule }),
       // Builds before per-section baskets saved one `items` list, all of one section.
       migrate: (saved) => {
         const old = (saved ?? {}) as { items?: CartItem[]; baskets?: Baskets };
         if (old.baskets) return old;
         const items = old.items ?? [];
         const { items: _, ...rest } = old;
-        return { ...rest, baskets: { meat: [], grocery: [], [cartVertical(items)]: items } };
+        return { ...rest, baskets: { meat: [], grocery: [], bakery: [], [cartVertical(items)]: items } };
       },
       // The app opens on Meat & fish, so that basket is the one showing.
       merge: (saved, current) => {
         const s = { ...current, ...(saved as Partial<CartState>) };
-        const baskets = { meat: s.baskets?.meat ?? [], grocery: s.baskets?.grocery ?? [] };
+        // A basket saved by a build from before bakery has no bakery list.
+        const baskets = { meat: s.baskets?.meat ?? [], grocery: s.baskets?.grocery ?? [], bakery: s.baskets?.bakery ?? [] };
         return { ...s, baskets, active: "meat", items: baskets.meat };
       },
     },
   ),
 );
 
-export function lineTotal(i: CartItem): number {
-  return Math.round(i.price * i.qty);
+/**
+ * What one of a line costs. Meat and grocery: the line's price. Bakery: the
+ * bulk price once the quantity reaches it, plus the eggless charge and what
+ * the chosen choices add, as the server works it out when the order is placed.
+ */
+export function unitPrice(i: CartItem): number {
+  const bulk = i.bulkPrice != null && i.bulkFrom != null && i.bulkPrice < i.price && i.qty >= i.bulkFrom;
+  return (bulk ? i.bulkPrice! : i.price) + (i.eggExtra ?? 0) + (i.choiceExtra ?? 0);
 }
 
-/** Which section a basket's lines belong to: meat (default) or grocery. */
+export function lineTotal(i: CartItem): number {
+  return Math.round(unitPrice(i) * i.qty);
+}
+
+/** Which section a basket's lines belong to: meat (default), grocery or bakery. */
 export function cartVertical(items: CartItem[]): Vertical {
   return items[0]?.vertical ?? "meat";
 }
@@ -142,7 +178,8 @@ export function basketConflict(_items: CartItem[], _item: CartItem): "vertical" 
 
 export function cartTotals(items: CartItem[], feeRule?: FeeRule | null) {
   const itemTotal = items.reduce((sum, i) => sum + lineTotal(i), 0);
-  const grocery = cartVertical(items) === "grocery";
+  // Grocery and bakery have no fee until their rule has loaded; meat falls back to what it always charged.
+  const grocery = cartVertical(items) !== "meat";
   const rule: FeeRule = feeRule ?? (grocery ? { minOrder: 0, fee: 0, freeAbove: null } : { minOrder: 0, fee: DELIVERY_FEE, freeAbove: FREE_DELIVERY_ABOVE });
   const fee = rule.fee;
   // A rule with no fee has nothing to unlock.

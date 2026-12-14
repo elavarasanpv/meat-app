@@ -35,14 +35,17 @@ const STOP_OF: Partial<Record<OrderStatus, number>> = {
 /** Headline per stage. */
 const TITLE: Record<number, TKey> = { 0: "gt_placed", 1: "gt_packing", 2: "gt_rider", 3: "gt_delivered" };
 
-/** held: a slot order waiting to go to the shop, just before its slot. */
-export function GroceryTracker({ status, window, held = false }: { status: OrderStatus; window?: string | null; held?: boolean }) {
+/** Bakery: the shop accepts, then prepares (bakes, decorates), then it is ready for the rider. */
+const BAKERY_TITLE: Partial<Record<OrderStatus, TKey>> = { PLACED: "bk_t_placed", DEALER_ASSIGNED: "bk_t_placed", ACCEPTED: "bk_t_accepted", PACKING: "bk_t_preparing", PACKED: "bk_t_ready" };
+
+/** held: a slot order waiting to go to the shop, just before its slot. bakery: a bakery order, with its own words for the shop's steps. */
+export function GroceryTracker({ status, window, held = false, bakery = false }: { status: OrderStatus; window?: string | null; held?: boolean; bakery?: boolean }) {
   const { c } = useTheme();
   const t = useT();
   const idx = STOP_OF[status] ?? 0;
   const onTheWay = status === "OUT_FOR_DELIVERY";
   // Packed and waiting for its rider: same stop as packing, its own words.
-  const head: TKey = held ? "gt_held" : onTheWay ? "gt_onway" : status === "PACKED" ? "gt_packed" : TITLE[idx];
+  const head: TKey = (bakery && BAKERY_TITLE[status]) || (held ? "gt_held" : onTheWay ? "gt_onway" : status === "PACKED" ? "gt_packed" : TITLE[idx]);
 
   // A light tap when the stage moves on; the line itself is static (rural phones, no jank).
   const last = useRef(idx);

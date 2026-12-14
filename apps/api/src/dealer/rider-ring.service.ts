@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { RIDER_MAX_ACTIVE_ORDERS, RIDER_OFFER_RADIUS_KM, haversineKm } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { PushService } from "../push/push.service";
+import { dueAtDoor } from "../orders/due";
 
 /** Ring riders again this often while a packed order has none … */
 export const RIDER_RERING_MIN = 5;
@@ -105,7 +106,7 @@ export class RiderRingService implements OnModuleInit, OnModuleDestroy {
     const { data: b } = await db.from("delivery_batches").select("id, status, slot_start, slot_end").eq("id", batchId).maybeSingle();
     if (!b) return false;
     if (b.status === "open") return true; // held until the shop has packed the slot
-    const { data: rows } = await db.from("orders").select("id, payment_mode, est_amount, final_amount").eq("batch_id", batchId).eq("status", "PACKED").is("rider_id", null).order("created_at");
+    const { data: rows } = await db.from("orders").select("id, payment_mode, est_amount, final_amount, advance_paid").eq("batch_id", batchId).eq("status", "PACKED").is("rider_id", null).order("created_at");
     const orders = rows ?? [];
     if (!orders.length) return true;
     const at = new Date().toISOString();
@@ -117,7 +118,7 @@ export class RiderRingService implements OnModuleInit, OnModuleDestroy {
     if (!near.length) return true;
     const shopName = shop?.shop_name ?? "Thanjoz Mart";
     const n = orders.length;
-    const collect = Math.round(orders.filter((x) => x.payment_mode !== "prepaid_upi").reduce((sum, x) => sum + Number(x.final_amount ?? x.est_amount), 0));
+    const collect = Math.round(orders.filter((x) => x.payment_mode !== "prepaid_upi").reduce((sum, x) => sum + dueAtDoor(x), 0));
     const money = collect ? { en: `collect ₹${collect} in all`, ta: `மொத்தம் ₹${collect} வசூலிக்கவும்` } : { en: "all paid online", ta: "அனைத்தும் ஆன்லைனில் செலுத்தப்பட்டது" };
     const en = `${n} deliver${n === 1 ? "y" : "ies"} in one trip · ${money.en}`;
     const ta = `ஒரே பயணத்தில் ${n} டெலிவரி · ${money.ta}`;
@@ -134,7 +135,7 @@ export class RiderRingService implements OnModuleInit, OnModuleDestroy {
   async ring(orderId: string) {
     try {
       const db = this.supabase.admin;
-      const { data: o } = await db.from("orders").select("display_id, payment_mode, est_amount, final_amount, dealer_id, rider_rings, status, rider_id, batch_id").eq("id", orderId).single();
+      const { data: o } = await db.from("orders").select("display_id, payment_mode, est_amount, final_amount, advance_paid, dealer_id, rider_rings, status, rider_id, batch_id").eq("id", orderId).single();
       if (!o || o.status !== "PACKED" || o.rider_id) return;
       const again = (o.rider_rings ?? 0) > 0;
       if (o.batch_id && (await this.ringBatch(o.batch_id as string, o.dealer_id as string, again, (o.rider_rings ?? 0) + 1))) return;
@@ -142,7 +143,7 @@ export class RiderRingService implements OnModuleInit, OnModuleDestroy {
       await db.from("orders").update({ rider_rung_at: new Date().toISOString(), rider_rings: (o.rider_rings ?? 0) + 1 }).eq("id", orderId);
       const [{ data: shop }, near] = await Promise.all([db.from("dealers").select("shop_name").eq("id", o.dealer_id).single(), this.nearRiders(o.dealer_id as string)]);
       if (!near.length) return;
-      const amount = Math.round(Number(o.final_amount ?? o.est_amount));
+      const amount = Math.round(dueAtDoor(o));
       const shopName = shop?.shop_name ?? "Thanjoz Mart";
       const money = o.payment_mode === "prepaid_upi" ? { en: "paid online", ta: "ஆன்லைனில் செலுத்தப்பட்டது" } : { en: `collect ₹${amount}`, ta: `₹${amount} வசூலிக்கவும்` };
       const r = await this.push.toProfiles(

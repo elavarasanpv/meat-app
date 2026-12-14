@@ -2,9 +2,10 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { couponsAfterTransition } from "../grocery-offers/order-hooks";
 import { randomInt } from "node:crypto";
 import * as bcrypt from "bcryptjs";
-import { CUSTOMER_CANCELLABLE, canTransition, type AddOrderItemsInput, type CancelOrderInput, type DeliverySlotInput, type OrderStatus, type PlaceGroceryOrderInput, type PlaceOrderInput, type RateOrderInput } from "@thanjozmart/shared";
+import { canTransition, customerCanCancel, type AddOrderItemsInput, type CancelOrderInput, type DeliverySlotInput, type OrderStatus, type PlaceBakeryOrderInput, type PlaceGroceryOrderInput, type PlaceOrderInput, type RateOrderInput } from "@thanjozmart/shared";
 import { PushService } from "../push/push.service";
 import { SupabaseService } from "../supabase.service";
+import { dueAtDoor } from "./due";
 
 /** An order input whose delivery time is settled (picked by the customer, or set for a quick delivery). */
 type Slotted = { slot: DeliverySlotInput };
@@ -41,7 +42,20 @@ export class OrdersService {
     return { ...orders[0], estAmount: orders.reduce((s, o) => s + o.estAmount, 0), otp, orders, replayed: rows[0].replayed };
   }
 
-  private async placeOnce(customerId: string, vertical: "meat" | "grocery", input: Pick<PlaceOrderInput, "addressId" | "paymentMode" | "requestId"> & Slotted, items: unknown[]) {
+  /**
+   * Place a bakery basket: create_section_order('bakery') checks the choices
+   * (a pick in each choice group, egg or eggless, message), the preparation time, notice and
+   * selling hours against the delivery time, and that the customer agreed to
+   * the cancel rule of a large or bulk order. One order per shop, like grocery.
+   */
+  async placeBakeryOrder(customerId: string, input: PlaceBakeryOrderInput) {
+    const items = input.items.map((i) => ({ master_product_id: i.masterProductId, qty: i.qty, notes: i.notes ?? null, choices: i.choices ?? null, egg_choice: i.eggChoice ?? null, cake_message: i.cakeMessage ?? null }));
+    const { rows, otp } = await this.placeOnce(customerId, "bakery", input, items, { agree_no_cancel: !!input.agreeNoCancel });
+    const orders = rows.map((r) => ({ orderId: r.order_id, displayId: r.display_id, estAmount: Number(r.est_amount), dealerId: r.dealer_id as string }));
+    return { ...orders[0], estAmount: orders.reduce((s, o) => s + o.estAmount, 0), otp, orders, replayed: rows[0].replayed };
+  }
+
+  private async placeOnce(customerId: string, vertical: "meat" | "grocery" | "bakery", input: Pick<PlaceOrderInput, "addressId" | "paymentMode" | "requestId"> & Slotted, items: unknown[], extra?: Record<string, unknown>) {
     const otp = String(randomInt(1000, 10000)); // 4 digits, never leading zero
     const otpHash = await bcrypt.hash(otp, 8);
     const { data, error } = await this.supabase.admin.rpc("place_order_once", {
@@ -55,6 +69,8 @@ export class OrdersService {
       p_items: items,
       p_otp_hash: otpHash,
       p_otp: otp,
+      // Sent for bakery only, so meat and grocery call the function exactly as before.
+      ...(extra ? { p_extra: extra } : {}),
     });
     if (error) {
       if (error.code === "P0002") throw new NotFoundException(error.message);
@@ -159,12 +175,17 @@ export class OrdersService {
     return { ok: true };
   }
 
-  /** Customer-initiated cancel: must own the order and it must not be accepted yet. */
+  /**
+   * Customer-initiated cancel: must own the order and it must not be accepted
+   * yet. A large or bulk bakery order (cancel_until 'prepare') can still be
+   * cancelled after the shop accepts, until it starts preparing.
+   */
   async cancelByCustomer(customerId: string, orderId: string, input: CancelOrderInput) {
     const db = this.supabase.admin;
-    const { data: order } = await db.from("orders").select("id, status, customer_id").eq("id", orderId).maybeSingle();
+    // select("*"): cancel_until is new (migration 0071); before it is run this still reads the order.
+    const { data: order } = await db.from("orders").select("*").eq("id", orderId).maybeSingle();
     if (!order || order.customer_id !== customerId) throw new NotFoundException("Order not found");
-    if (!CUSTOMER_CANCELLABLE.includes(order.status as OrderStatus)) {
+    if (!customerCanCancel(order.status as string, order.cancel_until as string | null | undefined)) {
       throw new BadRequestException("This order can no longer be cancelled — please call support");
     }
     const reason = input.note ? `${input.reason}: ${input.note}` : input.reason;
@@ -229,14 +250,17 @@ export class OrdersService {
     try {
       const { data: o } = await this.supabase.admin
         .from("orders")
-        .select("customer_id, display_id, vertical_type, payment_mode, est_amount, final_amount, delivery_partners:rider_id(profiles(full_name))")
+        .select("customer_id, display_id, vertical_type, payment_mode, est_amount, final_amount, advance_paid, delivery_partners:rider_id(profiles(full_name))")
         .eq("id", orderId)
         .single();
       if (!o) return;
-      const make = o.vertical_type === "grocery" && to in GROCERY_STATUS_PUSH ? GROCERY_STATUS_PUSH[to] : CUSTOMER_STATUS_PUSH[to];
+      const make =
+        o.vertical_type === "grocery" && to in GROCERY_STATUS_PUSH ? GROCERY_STATUS_PUSH[to]
+        : o.vertical_type === "bakery" && to in BAKERY_STATUS_PUSH ? BAKERY_STATUS_PUSH[to]
+        : CUSTOMER_STATUS_PUSH[to];
       if (!make) return;
       const rider = o.delivery_partners as unknown as { profiles: { full_name: string | null } | null } | null;
-      const text = make(riderFirstName(rider?.profiles?.full_name), cashLine(o.payment_mode, Number(o.final_amount ?? o.est_amount)));
+      const text = make(riderFirstName(rider?.profiles?.full_name), cashLine(o.payment_mode, dueAtDoor(o)));
       await this.push.toProfiles([o.customer_id], {
         title: text.title,
         body: `${o.display_id} · ${text.body}`,
@@ -275,6 +299,12 @@ const GROCERY_STATUS_PUSH: Partial<Record<OrderStatus, PushMaker | undefined>> =
   ACCEPTED: () => ({ title: "Shop accepted your order", body: "They're packing it now; a rider will be assigned soon.", ta: { title: "கடை உங்கள் ஆர்டரை ஏற்றது", body: "இப்போது பேக் செய்கிறார்கள்; விரைவில் ரைடர் ஒதுக்கப்படுவார்." } }),
   PACKING: undefined,
   PACKED: undefined,
+};
+/** Bakery overrides: made for a delivery time, so "ready" says it comes at that time. */
+const BAKERY_STATUS_PUSH: Partial<Record<OrderStatus, PushMaker | undefined>> = {
+  ACCEPTED: () => ({ title: "The bakery accepted your order", body: "It will be made fresh for your delivery time.", ta: { title: "பேக்கரி உங்கள் ஆர்டரை ஏற்றது", body: "உங்கள் டெலிவரி நேரத்திற்கு புதிதாகத் தயாரிக்கப்படும்." } }),
+  PACKING: () => ({ title: "Your order is being prepared", body: "The bakery has started making it.", ta: { title: "உங்கள் ஆர்டர் தயாராகிறது", body: "பேக்கரி தயாரிக்கத் தொடங்கிவிட்டது." } }),
+  PACKED: () => ({ title: "Your order is ready", body: "A rider will bring it at your delivery time.", ta: { title: "உங்கள் ஆர்டர் தயார்", body: "உங்கள் டெலிவரி நேரத்தில் ரைடர் கொண்டு வருவார்." } }),
 };
 /** PICKED_UP is silent: pickup moves the order straight on to OUT_FOR_DELIVERY, which carries the "on the way" push. */
 const CUSTOMER_STATUS_PUSH: Partial<Record<OrderStatus, PushMaker>> = {

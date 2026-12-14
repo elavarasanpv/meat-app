@@ -38,7 +38,7 @@ const MARK = 30; // marker size
 
 /** forLater: kept for its slot; it goes to the shop just before the slot so the meat is cut fresh. */
 /** waitingShop: placed, but no shop is taking orders yet (closed); it goes out when one opens. */
-type Props = { status: OrderStatus; vertical?: "meat" | "grocery"; waitingShop?: boolean; forLater?: boolean };
+type Props = { status: OrderStatus; vertical?: "meat" | "grocery" | "bakery"; waitingShop?: boolean; forLater?: boolean };
 
 /**
  * Horizontal order journey: a road with five stops (placed → shop → cutting

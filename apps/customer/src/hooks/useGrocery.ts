@@ -253,15 +253,18 @@ export type GroceryOffer = {
 export const offerIsMany = (o: Pick<GroceryOffer, "kind" | "scope">) => (o.kind === "price" || o.kind === "bogo") && (o.scope === "products" || o.scope === "category");
 
 /** Live shop offers for the address (the strip on grocery Home). Empty on any error: offers are a bonus. */
-export function useGroceryOffers(pincode?: string) {
+export function useGroceryOffers(pincode?: string, vertical: "grocery" | "bakery" = "grocery") {
   const a = useSelectedAddress();
   const pin = a && a.pincode === pincode ? { lat: a.lat, lng: a.lng } : { lat: null, lng: null };
   return useQuery({
-    queryKey: ["grocery", "offers", pincode ?? "none", pin.lat, pin.lng],
+    queryKey: [vertical, "offers", pincode ?? "none", pin.lat, pin.lng],
     enabled: !!pincode,
     staleTime: 60_000,
     queryFn: async () => {
-      const { data, error } = await supabase.rpc("grocery_live_offers", { p_pincode: pincode, p_lat: pin.lat, p_lng: pin.lng });
+      // Grocery asks the lookup it always did; bakery the one that takes a section.
+      const { data, error } = vertical === "bakery"
+        ? await supabase.rpc("section_live_offers", { p_vertical: "bakery", p_pincode: pincode, p_lat: pin.lat, p_lng: pin.lng })
+        : await supabase.rpc("grocery_live_offers", { p_pincode: pincode, p_lat: pin.lat, p_lng: pin.lng });
       if (error) return [] as GroceryOffer[];
       const num = (v: unknown) => (v == null ? null : Number(v));
       return ((data ?? []) as GroceryOffer[])
@@ -285,13 +288,20 @@ export type GroceryQuote = {
   saved: number;
 };
 
-export function useGroceryQuote(addressId: string | undefined, items: { productId: string; qty: number }[], enabled = true) {
-  const key = items.map((i) => `${i.productId}:${i.qty}`).sort().join(",");
+export function useGroceryQuote(addressId: string | undefined, items: { productId: string; qty: number; eggChoice?: "egg" | "eggless"; choices?: Record<string, string> }[], enabled = true, vertical: "grocery" | "bakery" = "grocery") {
+  const key = items.map((i) => `${i.productId}:${i.qty}${i.eggChoice === "eggless" ? ":e" : ""}${i.choices ? `:${Object.values(i.choices).sort().join("+")}` : ""}`).sort().join(",");
   return useQuery({
-    queryKey: ["grocery", "offer-quote", addressId ?? "none", key],
+    queryKey: [vertical, "offer-quote", addressId ?? "none", key],
     enabled: enabled && !!addressId && items.length > 0,
     staleTime: 30_000,
     placeholderData: (prev) => prev,
-    queryFn: () => api<GroceryQuote>("/grocery/offers/quote", { method: "POST", body: { addressId, items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty })) } }),
+    // The grocery cart sends exactly what it always did; bakery adds its section, the egg choice (the eggless charge) and the picks (a shape can cost more).
+    queryFn: () =>
+      api<GroceryQuote>("/grocery/offers/quote", {
+        method: "POST",
+        body: vertical === "bakery"
+          ? { addressId, vertical, items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty, ...(i.eggChoice ? { eggChoice: i.eggChoice } : {}), ...(i.choices ? { choices: i.choices } : {}) })) }
+          : { addressId, items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty })) },
+      }),
   });
 }

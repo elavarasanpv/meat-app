@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, apiUpload } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 
-export type DealerMe = { id: string; shop_name: string; store_type?: "meat" | "grocery"; is_open: boolean; closed_until: string | null; /** Meat shops on newer servers: the India dates marked closed from today on, and whether orders come right now. */ closed_days?: string[]; open_now?: boolean; /** What the shop gives the app per order (null = nothing). */ app_charge?: { mode: "percent" | "flat"; value: number; basis: string } | null };
+export type DealerMe = { id: string; shop_name: string; store_type?: "meat" | "grocery" | "bakery"; is_open: boolean; closed_until: string | null; /** Meat shops on newer servers: the India dates marked closed from today on, and whether orders come right now. */ closed_days?: string[]; open_now?: boolean; /** What the shop gives the app per order (null = nothing). */ app_charge?: { mode: "percent" | "flat"; value: number; basis: string } | null };
 
 export type DealerOrderItem = {
   id: string;
@@ -18,6 +18,15 @@ export type DealerOrderItem = {
   photo_path: string | null;
   /** A free item from one of the shop's own offers: the shop gets nothing for it. */
   is_free?: boolean;
+  /** Bakery: what the customer chose (flavour, shape…), in both languages. */
+  choices?: { name: string; name_ta: string | null; choice: string; choice_ta: string | null }[];
+  egg_choice?: "egg" | "eggless" | null;
+  /** Bakery: the words to write on the cake. */
+  cake_message?: string | null;
+  /** Bakery: taken from the ready pieces on the shelf, nothing to make. */
+  from_ready?: boolean;
+  /** Bakery combo: what is inside it. */
+  combo_parts?: { name: string; name_ta: string | null; pack_size: string | null; qty: number }[];
   /** Picture, brand and pack size come with newer servers; grocery lines carry brand and pack size. */
   products: { name: string; name_ta: string | null; unit: "kg" | "piece"; image_path?: string | null; brand?: string | null; pack_size?: string | null; mrp?: number | null };
 };
@@ -29,7 +38,13 @@ export type DealerOrder = {
   display_id: string;
   status: "DEALER_ASSIGNED" | "ACCEPTED" | "PACKING" | "PACKED" | "RIDER_ASSIGNED";
   /** meat (cut · weigh · pack) or grocery (pack while the rider comes). */
-  vertical_type?: "meat" | "grocery";
+  vertical_type?: "meat" | "grocery" | "bakery";
+  /** Bakery: a custom cake made from the customer's design; the request it came from. */
+  cake_request_id?: string | null;
+  /** Custom cake: the advance the customer already paid to the shop's UPI. */
+  advance_paid?: number;
+  /** Bakery: minutes this order needs to be made (none for shelf items). */
+  prep_minutes?: number | null;
   /** Quick delivery: the customer wants it now. */
   is_quick?: boolean;
   /** Grocery slot order: it goes with the shop's other orders of the slot, one rider for all. */
@@ -225,6 +240,11 @@ export function useHistory(dealerId: string | undefined) {
 type Group = { name: string; name_ta: string | null; sort: number; image_path?: string | null };
 /** `product_id` is the meat product, or the master product for a grocery shop. `detail` is the brand and pack size of a grocery item. */
 export type StockRow = { product_id: string; name: string; name_ta: string | null; unit: string; image_path: string | null; out_of_stock_until: string | null; category: Group; subcategory: Group | null; detail?: string;
+  /** Bakery: the size of this row ("500 g") and the id every size of one product shares (the row's own id when it has no sizes). */
+  size?: string | null;
+  group?: string;
+  /** Bakery: a combo (items sold together at one price); the stock list shows these in their own section. */
+  combo?: boolean;
   /** Grocery listings only: the three prices, and whether the shop has hidden it from customers. */
   prices?: { mrp: number | null; selling: number; shop: number };
   hidden?: boolean;
@@ -252,7 +272,7 @@ export function useStock(dealerId: string | undefined) {
           .eq("dealer_id", dealerId!),
         supabase
           .from("store_products")
-          .select("master_product_id, out_of_stock_until, shop_price, selling_price, mrp, is_active, master_products(name, name_ta, unit, brand, pack_size, image_path, catalog_categories(name, name_ta, sort, image_path, parent:parent_id(name, name_ta, sort, image_path)))")
+          .select("master_product_id, out_of_stock_until, shop_price, selling_price, mrp, is_active, master_products(name, name_ta, unit, brand, pack_size, variant_group, is_combo, image_path, catalog_categories(name, name_ta, sort, image_path, parent:parent_id(name, name_ta, sort, image_path)))")
           .eq("dealer_id", dealerId!),
       ]);
       if (meat.error) throw meat.error;
@@ -272,7 +292,7 @@ export function useStock(dealerId: string | undefined) {
         };
       });
       const groceryRows: StockRow[] = (grocery.data ?? []).flatMap((r) => {
-        const p = r.master_products as unknown as { name: string; name_ta: string | null; unit: string; brand: string | null; pack_size: string | null; image_path: string | null; catalog_categories: (Group & { parent: Group | null }) | null } | null;
+        const p = r.master_products as unknown as { name: string; name_ta: string | null; unit: string; brand: string | null; pack_size: string | null; variant_group: string | null; is_combo?: boolean; image_path: string | null; catalog_categories: (Group & { parent: Group | null }) | null } | null;
         if (!p) return [];
         // Two-level tree: the top level heads the section, the second level is the sub-heading.
         const cat = p.catalog_categories;
@@ -286,6 +306,9 @@ export function useStock(dealerId: string | undefined) {
           category: cat?.parent ?? cat ?? OTHER,
           subcategory: cat?.parent ? cat : null,
           detail: [p.brand, p.pack_size].filter(Boolean).join(" · ") || undefined,
+          size: p.pack_size,
+          group: p.variant_group ?? r.master_product_id,
+          combo: !!p.is_combo,
           prices: { mrp: r.mrp == null ? null : Number(r.mrp), selling: Number(r.selling_price), shop: Number(r.shop_price) },
           hidden: !r.is_active,
         }];
@@ -359,6 +382,121 @@ export function useProductActions() {
     setPhoto: (id: string, file: { uri: string; name: string; type: string }) => apiUpload(`/dealer/catalog/${id}/image`, file),
     removePhoto: (id: string) => api(`/dealer/catalog/${id}/image`, { method: "DELETE" }),
     done,
+  };
+}
+
+// ───────────── bakery: its own products (sizes, choices, making time, ready today) ─────────────
+export type SizeUnit = "g" | "kg" | "ml" | "L" | "pcs";
+/** A choice the customer makes ("Heart"), and what it adds: minutes to make and rupees on each one. */
+export type BakeryChoice = { name: string; name_ta: string | null; extra_minutes?: number; extra_price?: number };
+export type BakeryGroup = { name: string; name_ta: string | null; choices: BakeryChoice[] };
+export type BakeryOptions = { groups?: BakeryGroup[]; egg?: "egg" | "eggless" | "both" | null; message_max?: number | null };
+export type BakerySetup = {
+  categories: { id: string; parent_id: string | null; name: string; name_ta: string | null; sort: number; presets: { sizes?: { qty: number; unit: SizeUnit }[]; groups?: BakeryGroup[] } | null; prep_minutes: number | null }[];
+  tags: { id: string; kind: "occasion" | "taste"; category_id: string | null; name: string; name_ta: string | null; sort: number }[];
+};
+export type BakeryProductDoc = {
+  id: string;
+  /** The shop's own product: it can change everything. Otherwise its prices and ready count only. */
+  own: boolean;
+  is_combo: boolean;
+  name: string; name_ta: string | null; description: string | null; description_ta: string | null;
+  category_id: string | null; food_type: "veg" | "nonveg" | null; options: BakeryOptions | null;
+  photos: string[]; tag_ids: string[];
+  /** Its own making time; null = it follows the category (category_prep_minutes). */
+  prep_minutes: number | null; category_prep_minutes: number | null;
+  sizes: {
+    id: string; pack_size: string | null; size: { qty: number; unit: SizeUnit } | null;
+    listing: { shop_price: number; selling_price: number; locked: boolean; eggless_extra: number | null; ready_qty: number; is_active: boolean; out_of_stock_until: string | null } | null;
+  }[];
+};
+type SizeBody = { price: number; egglessExtra?: number | null; readyQty?: number | null };
+export type BakeryProductBody = {
+  name: string; nameTa: string | null; description: string | null; descriptionTa: string | null;
+  categoryId: string; foodType: "veg" | "nonveg" | null;
+  options: { groups: { name: string; nameTa: string | null; choices: { name: string; nameTa: string | null; extraMinutes: number | null; extraPrice: number | null }[] }[]; egg: "egg" | "eggless" | "both" | null; messageMax: number | null };
+  tagIds: string[]; prepMinutes: number | null;
+  sizes: (SizeBody & { size: { qty: number; unit: SizeUnit } | null })[];
+  isActive: boolean;
+};
+export type BakeryPricesBody = { sizes: ({ id: string } & Partial<SizeBody>)[]; isActive: boolean };
+
+/** What the bakery product form offers: categories (with suggested sizes and choices), flavours, occasions. */
+export function useBakerySetup(enabled = true) {
+  return useQuery<BakerySetup>({ queryKey: ["dealer", "bakerySetup"], enabled, staleTime: 10 * 60_000, queryFn: () => api("/dealer/catalog/bakery/setup") });
+}
+
+export function useBakeryProduct(id: string | undefined) {
+  return useQuery<BakeryProductDoc>({ queryKey: ["dealer", "bakeryProduct", id], enabled: !!id, queryFn: () => api(`/dealer/catalog/bakery/${id}`) });
+}
+
+export type ReadyRow = { master_product_id: string; made_to_order: boolean; ready_qty: number };
+/** Which of the bakery's products are made to order, and how many of each are ready on the shelf today. */
+export function useBakeryReady(enabled: boolean) {
+  return useQuery<ReadyRow[]>({ queryKey: ["dealer", "bakeryReady"], enabled, queryFn: () => api("/dealer/catalog/bakery/ready") });
+}
+
+// ───────────── bakery: combos (items sold together at one price) ─────────────
+/** Something the shop sells that can go into a combo. */
+export type ComboChoice = { id: string; name: string; name_ta: string | null; pack_size: string | null; image_path: string | null; price: number; in_stock: boolean; has_choices: boolean; egg_both: boolean; category: string | null; category_ta: string | null };
+export type ComboPart = { id: string; qty: number; name: string; name_ta: string | null; pack_size: string | null; image_path: string | null; price: number | null; in_stock: boolean };
+export type ShopCombo = {
+  id: string; name: string; name_ta: string | null; photos: string[]; price: number; eggless_extra: number | null; egg_both: boolean;
+  /** Switched on by the shop. */
+  is_active: boolean;
+  out_of_stock: boolean;
+  /** Taken off sale by Thanjozmart. */
+  taken_off: boolean;
+  parts: ComboPart[];
+  /** What the items cost bought one by one; null when a price is not known. */
+  apart: number | null;
+  /** The items that are out of stock now, which hides the combo. */
+  missing: { name: string; name_ta: string | null; pack_size: string | null }[];
+  /** Customers can see it right now. */
+  visible: boolean;
+};
+export type ComboBody = { name: string; nameTa: string | null; parts: { masterProductId: string; qty: number }[]; price: number; egglessExtra?: number | null; isActive?: boolean };
+
+export function useBakeryCombos(enabled: boolean) {
+  return useQuery<{ combos: ShopCombo[]; parts: ComboChoice[] }>({ queryKey: ["dealer", "bakeryCombos"], enabled, queryFn: () => api("/dealer/catalog/bakery/combos") });
+}
+
+/** Set how many of a product are ready today. The list shows the new count at once. */
+export function useSetReady() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (p: { productId: string; readyQty: number }) => api(`/dealer/catalog/${p.productId}`, { method: "PATCH", body: { readyQty: p.readyQty } }),
+    onMutate: async (p) => {
+      await qc.cancelQueries({ queryKey: ["dealer", "bakeryReady"] });
+      const before = qc.getQueryData<ReadyRow[]>(["dealer", "bakeryReady"]);
+      qc.setQueryData<ReadyRow[]>(["dealer", "bakeryReady"], (rows) => rows?.map((r) => (r.master_product_id === p.productId ? { ...r, ready_qty: p.readyQty } : r)));
+      return { before };
+    },
+    onError: (_e, _p, ctx) => qc.setQueryData(["dealer", "bakeryReady"], ctx?.before),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["dealer", "bakeryReady"] }),
+  });
+}
+
+/** Add and change a bakery product and its photos. `done` refreshes every list that shows it. */
+export function useBakeryActions() {
+  const qc = useQueryClient();
+  return {
+    create: (b: BakeryProductBody) => api<BakeryProductDoc>("/dealer/catalog/bakery", { method: "POST", body: b }),
+    update: (id: string, b: BakeryProductBody) => api<BakeryProductDoc>(`/dealer/catalog/bakery/${id}`, { method: "PUT", body: b }),
+    setPrices: (id: string, b: BakeryPricesBody) => api<BakeryProductDoc>(`/dealer/catalog/bakery/${id}/prices`, { method: "PATCH", body: b }),
+    /** A new flavour for a category; the form's flavour list has it at once. */
+    addFlavour: async (b: { categoryId: string; name: string; nameTa: string | null }) => {
+      const tag = await api<BakerySetup["tags"][number]>("/dealer/catalog/bakery/flavours", { method: "POST", body: b });
+      qc.setQueryData<BakerySetup>(["dealer", "bakerySetup"], (s) => (s ? { ...s, tags: [...s.tags.filter((x) => x.id !== tag.id), tag] } : s));
+      return tag;
+    },
+    addPhoto: (id: string, file: { uri: string; name: string; type: string }) => apiUpload(`/dealer/catalog/bakery/${id}/photos`, file),
+    replacePhoto: (id: string, index: number, file: { uri: string; name: string; type: string }) => apiUpload(`/dealer/catalog/bakery/${id}/photos/${index}/replace`, file),
+    removePhoto: (id: string, index: number) => api(`/dealer/catalog/bakery/${id}/photos/${index}`, { method: "DELETE" }),
+    createCombo: (b: ComboBody) => api<{ id: string }>("/dealer/catalog/bakery/combos", { method: "POST", body: b }),
+    updateCombo: (id: string, b: ComboBody) => api<{ id: string }>(`/dealer/catalog/bakery/combos/${id}`, { method: "PUT", body: b }),
+    removeCombo: (id: string) => api(`/dealer/catalog/bakery/combos/${id}`, { method: "DELETE" }),
+    done: () => Promise.all(["stock", "catalog", "bakeryReady", "bakeryProduct", "bakeryCombos"].map((k) => qc.invalidateQueries({ queryKey: ["dealer", k] }))),
   };
 }
 

@@ -28,7 +28,8 @@ export default function HomeScreen() {
   const orders = useDealerOrders(me.data?.id);
   const shop = useShopState();
   const closeDay = useClosedDay();
-  const grocery = me.data?.store_type === "grocery";
+  // A grocery shop and a bakery both give an app charge: their Home shows how today's amount is made up.
+  const grocery = me.data?.store_type === "grocery" || me.data?.store_type === "bakery";
   // On a newer server shops close by the day (today, tomorrow or a date); `open_now` already counts a closed today.
   const byDay = !!me.data?.closed_days;
   const closedDays = me.data?.closed_days ?? [];

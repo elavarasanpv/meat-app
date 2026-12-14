@@ -12,7 +12,7 @@ export default function StockTab() {
   return (
     <View style={{ flex: 1 }}>
       <Header title={t(meat ? "tabPrices" : "tabStock")} sub={t(meat ? "pricesHint" : "stockHint")} />
-      {me.data ? <StockScreen dealerId={me.data.id} canEdit={!meat} /> : null}
+      {me.data ? <StockScreen dealerId={me.data.id} canEdit={!meat} bakery={me.data.store_type === "bakery"} /> : null}
     </View>
   );
 }

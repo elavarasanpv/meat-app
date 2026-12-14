@@ -1,12 +1,19 @@
 import { Image, Pressable, ScrollView, View } from "react-native";
 import { useLocalSearchParams, useRouter, type Href } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { BakeryLineInfo } from "@/components/BakeryLineInfo";
 import { Icon } from "@/components/Icon";
 import { OrderCard, clock } from "@/components/OrderCard";
 import { useDealerMe, useDealerOrders, type DealerOrderItem } from "@/hooks/useDealer";
 import { useLang, useT, type TKey } from "@/i18n";
 import { productImage } from "@/lib/images";
 import { Btn, Txt, useC } from "@/ui";
+
+/** A time with its day when it is not today: "18 Dec, 9:30 am". A bakery order is often for another day. */
+function dayClock(iso: string) {
+  const d = new Date(iso);
+  return d.toDateString() === new Date().toDateString() ? clock(iso) : `${d.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}, ${clock(iso)}`;
+}
 
 /** One line of the order: picture, full name, pack, quantity and the shop's amount. */
 function Line({ it }: { it: DealerOrderItem }) {
@@ -32,6 +39,7 @@ function Line({ it }: { it: DealerOrderItem }) {
         {p.mrp != null ? <Txt bold size={15}>{t("mrp")}: ₹{Number(p.mrp)}</Txt> : null}
         {it.size ? <Txt size={13} muted>{t(`size_${it.size}` as TKey)}</Txt> : null}
         {it.notes ? <Txt size={13} color={c.info}>{t("customerNote")}: {it.notes}</Txt> : null}
+        <BakeryLineInfo it={it} />
         {it.unavailable ? <Txt bold size={13} color={c.danger}>{t("notAvailableItem")}</Txt> : null}
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 4 }}>
           <View style={{ paddingHorizontal: 12, paddingVertical: 5, borderRadius: 12, backgroundColor: c.tint }}>
@@ -71,7 +79,7 @@ export default function OrderDetails() {
             {o ? (
               <Txt size={13} muted>
                 {o.display_id}
-                {o.delivery_slots ? ` · ${clock(o.delivery_slots.starts_at)}–${clock(o.delivery_slots.ends_at)}` : ""}
+                {o.delivery_slots ? ` · ${o.vertical_type === "bakery" ? dayClock(o.delivery_slots.starts_at) : clock(o.delivery_slots.starts_at)}–${clock(o.delivery_slots.ends_at)}` : ""}
               </Txt>
             ) : null}
           </View>
@@ -90,7 +98,7 @@ export default function OrderDetails() {
                   <View style={{ flex: 1, gap: 1 }}>
                     <Txt bold size={18} color={c.success}>{t("acceptedTitle")}</Txt>
                     <Txt size={13} color={c.success}>
-                      {o.ready_by ? `${t("acceptedPackBy")} ${clock(o.ready_by)}` : t("acceptedNext")}
+                      {o.vertical_type === "bakery" && o.ready_by ? `${t("bkAcceptedReadyBy")} ${dayClock(o.ready_by)}` : o.ready_by ? `${t("acceptedPackBy")} ${clock(o.ready_by)}` : t("acceptedNext")}
                     </Txt>
                   </View>
                 </View>

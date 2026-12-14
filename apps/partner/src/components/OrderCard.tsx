@@ -6,6 +6,7 @@ import { DEALER_REJECT_REASONS, slotSendAt } from "@thanjozmart/shared";
 import { useAccept, usePacked, useReject, useStartCutting, type DealerOrder, type DealerOrderItem } from "@/hooks/useDealer";
 import { useLang, useT, type TKey } from "@/i18n";
 import { Btn, Chip, Txt, useC } from "@/ui";
+import { BakeryLineInfo } from "./BakeryLineInfo";
 import { Icon } from "./Icon";
 import { ProofRow } from "./ProofRow";
 import { ReadyBy, readyState } from "./ReadyBy";
@@ -100,12 +101,20 @@ function ItemRow({ it }: { it: DealerOrderItem }) {
       </View>
       {it.products.pack_size ? <Txt size={13} muted>{[it.products.brand, it.products.pack_size].filter(Boolean).join(" · ")}</Txt> : null}
       {it.notes ? <Txt size={13} muted numberOfLines={2}>{t("customerNote")}: {it.notes}</Txt> : null}
+      <BakeryLineInfo it={it} />
     </View>
   );
 }
 
+/** "45 min", "2 hr", "2 hr 30 min". */
+function prepLabel(minutes: number, hr: string, min: string) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return [h ? `${h} ${hr}` : "", m ? `${m} ${min}` : ""].filter(Boolean).join(" ");
+}
+
 /** Status pill: colour says what stage the order is in at a glance. */
-function StagePill({ status, waiting, grocery }: { status: DealerOrder["status"]; waiting?: boolean; grocery?: boolean }) {
+function StagePill({ status, waiting, grocery, bakery }: { status: DealerOrder["status"]; waiting?: boolean; grocery?: boolean; bakery?: boolean }) {
   const c = useC();
   const t = useT();
   if (waiting) {
@@ -117,8 +126,8 @@ function StagePill({ status, waiting, grocery }: { status: DealerOrder["status"]
   }
   const map: Record<DealerOrder["status"], { key: TKey; bg: string; fg: string }> = {
     DEALER_ASSIGNED: { key: "newOrder", bg: c.tint, fg: c.primary },
-    ACCEPTED: { key: "preparing", bg: c.infoBg, fg: c.info },
-    PACKING: { key: grocery ? "packingStage" : "cutting", bg: c.warningBg, fg: c.warning },
+    ACCEPTED: { key: bakery ? "bkStageTodo" : "preparing", bg: c.infoBg, fg: c.info },
+    PACKING: { key: bakery ? "bkStageMaking" : grocery ? "packingStage" : "cutting", bg: c.warningBg, fg: c.warning },
     PACKED: { key: "ready", bg: c.successBg, fg: c.success },
     RIDER_ASSIGNED: { key: "riderComing", bg: c.infoBg, fg: c.info },
   };
@@ -150,9 +159,21 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
 
   const slotStart = o.delivery_slots ? new Date(o.delivery_slots.starts_at).getTime() : null;
   const meat = o.vertical_type !== "grocery";
+  // A bakery order is made for a delivery time: start preparing, then "ready". Nothing is weighed,
+  // and once ready it waits at the shop until the rider is called for that time.
+  const bakery = o.vertical_type === "bakery";
   // A meat slot order comes here just before its slot and is packed by a set
   // time ("Pack by"), so the shop never says how many minutes it needs.
-  const meatSlot = meat && !o.is_quick && slotStart != null;
+  const meatSlot = meat && !bakery && !o.is_quick && slotStart != null;
+  // Bakery, ready before its time: riders are called just before the delivery time (the shop's trip for it).
+  const riderCallAt = bakery && o.batch_id && o.delivery_slots ? slotSendAt(o.delivery_slots.starts_at).getTime() : null;
+  // A cake ordered days ahead: the countdown only makes sense on the day.
+  const nearReady = !!o.ready_by && new Date(o.ready_by).getTime() - now < 3 * 3600_000;
+  const callLabel = (at: number) => {
+    const d = new Date(at);
+    const sameDay = d.toDateString() === new Date(now).toDateString();
+    return `${sameDay ? "" : `${d.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}, `}${clock(d.toISOString())}`;
+  };
   // Sent ahead of its time (by Thanjoz Mart): accept now, cut when reminded.
   const remindAt = meatSlot ? slotSendAt(o.delivery_slots!.starts_at).getTime() : null;
   const forLater = remindAt != null && now < remindAt;
@@ -169,6 +190,8 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
   // A next-order coupon the shop gave earlier, used on this order.
   const offerDiscount = Math.min(Number(o.offer_discount ?? 0), itemsTotal - appCharge);
   const shopTotal = itemsTotal - appCharge - offerDiscount;
+  // A custom cake: the customer already paid this much straight to the shop's UPI.
+  const advance = o.cake_request_id ? Math.min(Math.round(Number(o.advance_paid ?? 0)), shopTotal) : 0;
   const isNew = o.status === "DEALER_ASSIGNED";
   const late = !!o.ready_by && (o.status === "ACCEPTED" || o.status === "PACKING") && readyState(o.ready_by, Date.now()).phase === "late";
   const tap = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
@@ -185,10 +208,24 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
         <View style={{ flex: 1 }}>
           <Txt bold size={17}>{o.display_id}</Txt>
-          {o.delivery_slots && !meat ? <Txt size={13} muted>{slotLabel(o.delivery_slots)}</Txt> : null}
+          {o.delivery_slots && (!meat || bakery) ? <Txt size={13} muted>{slotLabel(o.delivery_slots)}</Txt> : null}
         </View>
-        {isNew && o.accept_deadline ? <Countdown deadline={o.accept_deadline} /> : <StagePill status={o.status} waiting={waiting} grocery={!meat} />}
+        {isNew && o.accept_deadline ? <Countdown deadline={o.accept_deadline} /> : <StagePill status={o.status} waiting={waiting} grocery={!meat} bakery={bakery} />}
       </View>
+
+      {/* A custom cake: not from the list. The design, the agreed price and the advance are on its request. */}
+      {o.cake_request_id ? (
+        <Pressable onPress={() => router.push(`/cake/${o.cake_request_id}` as Href)} accessibilityRole="button" style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: 10, borderRadius: 14, backgroundColor: c.tint, borderWidth: 1.5, borderColor: c.primary }}>
+          <View style={{ paddingHorizontal: 8, height: 24, borderRadius: 12, backgroundColor: c.primary, justifyContent: "center" }}>
+            <Txt bold size={12} color="#FFFFFF">{t("ckCustom")}</Txt>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Txt bold size={14} color={c.primary}>{t("ckSeeDesign")}</Txt>
+            {o.advance_paid ? <Txt size={12} muted>{t("ckAdvanceGot")}: ₹{Math.round(o.advance_paid)}</Txt> : null}
+          </View>
+          <Icon name="chevronRight" color={c.primary} size={18} />
+        </Pressable>
+      ) : null}
 
       {o.is_quick ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: c.warningBg }}>
@@ -205,8 +242,8 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
       ) : null}
       <View style={{ gap: 8, borderTopWidth: 1, borderTopColor: c.border, paddingTop: 10 }}>
         {compact ? null : items.map((it) => <ItemRow key={it.id} it={it} />)}
-        {/* Grocery orders always say what goes to the app, even when it is nothing */}
-        {!meat ? (
+        {/* Grocery and bakery orders always say what goes to the app, even when it is nothing */}
+        {!meat || (bakery && !o.cake_request_id) ? (
           <View style={{ gap: 4 }}>
             <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 10 }}>
               <Txt size={13} muted style={{ flex: 1 }}>{t("itemsYourPrice")}</Txt>
@@ -228,6 +265,19 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
           <Txt size={13} muted>{items.length} {t(items.length === 1 ? "item" : "items")}</Txt>
           <Txt bold size={16} color={c.primary} style={{ flexShrink: 1, textAlign: "right" }}>{t("yourAmount")} ₹{shopTotal}</Txt>
         </View>
+        {/* Custom cake: the price is the shop's in full; the advance is already with it */}
+        {advance > 0 ? (
+          <View style={{ gap: 4, padding: 10, borderRadius: 14, backgroundColor: c.surface2 }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 10 }}>
+              <Txt size={13} muted style={{ flex: 1 }}>{t("ckAdvanceGot")}</Txt>
+              <Txt size={13}>− ₹{advance}</Txt>
+            </View>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 10 }}>
+              <Txt bold size={14} style={{ flex: 1 }}>{t("bkStillToGet")}</Txt>
+              <Txt bold size={14}>₹{shopTotal - advance}</Txt>
+            </View>
+          </View>
+        ) : null}
         {noDetails ? null : (
           <Pressable
             onPress={() => router.push(`/order/${o.id}` as Href)}
@@ -275,6 +325,11 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
         ) : (
           <View style={{ gap: 10 }}>
             {meatSlot ? <SlotBox slot={slotLabel(o.delivery_slots!)} calm={forLater} note={t(forLater ? "forLaterNew" : "slotNew")} /> : null}
+            {bakery && o.delivery_slots ? (
+              <SlotBox slot={slotLabel(o.delivery_slots)} calm note={t("bkNewNote")}>
+                {o.prep_minutes ? <Txt bold size={13} color={c.info}>{t("bkNeeds").replace("{v}", prepLabel(o.prep_minutes, t("hr"), t("min")))}</Txt> : null}
+              </SlotBox>
+            ) : null}
             <View style={{ flexDirection: "row", gap: 10 }}>
               <Btn label={t("reject")} icon="x" kind="outlineDanger" big onPress={() => setMode("reject")} style={{ flex: 1 }} />
               <Btn
@@ -300,6 +355,12 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
         <SlotBox slot={slotLabel(o.delivery_slots)} calm note={t("forLaterWait")}>
           <Txt bold size={13} color={c.info}>{t("remindAt")} {clock(new Date(remindAt!).toISOString())}</Txt>
         </SlotBox>
+      ) : o.status === "ACCEPTED" && bakery ? (
+        <View style={{ gap: 8 }}>
+          {o.delivery_slots ? <SlotBox slot={slotLabel(o.delivery_slots)} calm note={t("bkMakeFor")} /> : null}
+          {nearReady ? <ReadyBy readyBy={o.ready_by!} label={t("bkReadyBy")} /> : null}
+          <Btn label={t("bkStart")} big onPress={() => { tap(); cutting.mutate(o.id); }} loading={cutting.isPending} />
+        </View>
       ) : o.status === "ACCEPTED" ? (
         <View style={{ gap: 8 }}>
           {meatSlot ? <SlotBox slot={slotLabel(o.delivery_slots!)} calm={false} note={t("slotPack")} /> : null}
@@ -308,7 +369,13 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
         </View>
       ) : null}
 
-      {o.status === "PACKING" && !meat ? (
+      {o.status === "PACKING" && bakery ? (
+        <View style={{ gap: 10 }}>
+          {o.delivery_slots ? <SlotBox slot={slotLabel(o.delivery_slots)} calm={false} note={t("bkReadyNote")} /> : null}
+          {nearReady ? <ReadyBy readyBy={o.ready_by!} label={t("bkReadyBy")} /> : null}
+          <Btn label={t("bkReady")} icon="check" kind="success" big onPress={() => { tap(); packed.mutate(o.id); }} loading={packed.isPending} />
+        </View>
+      ) : o.status === "PACKING" && !meat ? (
         <View style={{ gap: 10 }}>
           {o.delivery_slots && !o.is_quick ? <SlotBox slot={slotLabel(o.delivery_slots)} calm={false} note={t("slotPackGrocery")} /> : null}
           {o.ready_by ? <ReadyBy readyBy={o.ready_by} label={dueLabel} /> : null}
@@ -343,7 +410,11 @@ export function OrderCard({ o, compact, noDetails }: { o: DealerOrder; compact?:
       {o.status === "PACKED" ? (
         <View style={{ minHeight: 52, paddingHorizontal: 14, borderRadius: 26, backgroundColor: c.successBg, flexDirection: "row", gap: 10, alignItems: "center", justifyContent: "center" }}>
           <Icon name="scooter" color={c.success} size={30} />
-          <Txt bold size={15} color={c.success} style={{ flexShrink: 1 }}>{t(meat ? "waitingRider" : o.is_quick ? "packGrocery" : o.batch_id ? "slotPackedWait" : "waitingRider")}</Txt>
+          <Txt bold size={15} color={c.success} style={{ flexShrink: 1 }}>
+            {riderCallAt != null && now < riderCallAt
+              ? t("bkReadyWait").replace("{v}", callLabel(riderCallAt))
+              : t(bakery ? (o.batch_id ? "bkReadyTrip" : "waitingRider") : meat ? "waitingRider" : o.is_quick ? "packGrocery" : o.batch_id ? "slotPackedWait" : "waitingRider")}
+          </Txt>
         </View>
       ) : null}
 
