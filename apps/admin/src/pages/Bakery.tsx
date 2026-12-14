@@ -361,11 +361,10 @@ export function TimingEditor({ draft: d, onChange, base }: { draft: TimingDraft;
  * tick the ones this product is sold in, or add another. In the category form
  * there is no `offered`: the chips are the list itself, a click takes one off.
  */
-function SizesEditor({ sizes, onChange, offered }: { sizes: ProductSize[]; onChange: (s: ProductSize[]) => void; offered?: ProductSize[] }) {
-  // Another size is optional: a chip like the others, which opens a small box (number + unit) only when wanted.
-  const [adding, setAdding] = useState(false);
+function SizesEditor({ sizes, onChange, offered, units = SIZE_UNITS as unknown as SizeUnit[] }: { sizes: ProductSize[]; onChange: (s: ProductSize[]) => void; offered?: ProductSize[]; /** The units a size may be in (one kind: weight, volume or pieces). */ units?: SizeUnit[] }) {
   const [qty, setQty] = useState("");
-  const [unit, setUnit] = useState<SizeUnit>("g");
+  const [picked, setUnit] = useState<SizeUnit>(units[0]);
+  const unit = units.includes(picked) ? picked : units[0];
   const on = new Set(sizes.map(sizeLabel));
   const all = tidySizes([...(offered ?? []), ...sizes]);
   const toggle = (x: ProductSize) => onChange(on.has(sizeLabel(x)) ? sizes.filter((y) => sizeLabel(y) !== sizeLabel(x)) : tidySizes([...sizes, x]));
@@ -376,57 +375,63 @@ function SizesEditor({ sizes, onChange, offered }: { sizes: ProductSize[]; onCha
     const x = { qty: n, unit };
     if (!on.has(sizeLabel(x))) onChange(tidySizes([...sizes, x]));
     setQty("");
-    setAdding(false);
   };
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {all.map((x) => {
-        const label = sizeLabel(x);
-        const picked = on.has(label);
-        return (
-          <button key={label} type="button" aria-pressed={picked} onClick={() => toggle(x)} className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[12.5px] font-bold ${picked ? "border-primary bg-primary text-white" : "border-line text-muted hover:text-ink"}`}>
-            {picked && <IconCheck size={12} />}
-            {label}
-          </button>
-        );
-      })}
-      {!adding ? (
-        <button type="button" onClick={() => setAdding(true)} className="inline-flex h-8 items-center gap-1 rounded-lg border border-dashed border-primary/60 px-2.5 text-[12.5px] font-bold text-primary hover:bg-tint">
-          <IconPlus size={12} /> Other size
-        </button>
-      ) : (
-        <div className="inline-flex h-8 items-stretch overflow-hidden rounded-lg border border-primary bg-surface">
+    <div>
+      {/* the ready sizes: one tap ticks, the same tap unticks */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {all.map((x) => {
+          const label = sizeLabel(x);
+          const ticked = on.has(label);
+          return (
+            <button key={label} type="button" aria-pressed={ticked} onClick={() => toggle(x)} className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[12.5px] font-bold ${ticked ? "border-primary bg-primary text-white" : "border-line text-muted hover:text-ink"}`}>
+              {ticked && <IconCheck size={12} />}
+              {label}
+            </button>
+          );
+        })}
+      </div>
+      {/* a size that is not among them, on a line of its own: the number and its unit together */}
+      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+        <span className="text-[12px] font-bold text-muted">Custom size (optional)</span>
+        <div className="inline-flex h-8 items-stretch overflow-hidden rounded-lg border border-line bg-surface focus-within:border-primary">
           <input
-            autoFocus
-            className="w-16 bg-transparent px-2 text-right text-[12.5px] font-bold tabular-nums outline-none"
+            className="w-16 bg-transparent px-2 text-right text-[12.5px] font-bold tabular-nums outline-none placeholder:font-normal placeholder:text-muted/60"
             inputMode="decimal"
             placeholder="750"
             value={qty}
             onChange={(e) => setQty(clean(e.target.value))}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") add();
-              if (e.key === "Escape") setAdding(false);
-            }}
-            aria-label="Another size: the number"
+            onKeyDown={(e) => e.key === "Enter" && add()}
+            aria-label="Custom size: the number"
           />
           <div className="flex items-center gap-0.5 border-l border-line px-1">
-            {SIZE_UNITS.map((u) => (
+            {units.map((u) => (
               <button key={u} type="button" aria-pressed={unit === u} onClick={() => setUnit(u)} className={`rounded px-1.5 py-0.5 text-[11.5px] font-bold ${unit === u ? "bg-primary text-white" : "text-muted hover:text-ink"}`}>
                 {u}
               </button>
             ))}
           </div>
-          <button type="button" disabled={!ok} onClick={add} aria-label="Add this size" className="flex items-center gap-1 border-l border-line px-2.5 text-[12px] font-bold text-primary disabled:text-muted/50">
-            <IconCheck size={13} /> Add
-          </button>
-          <button type="button" onClick={() => (setAdding(false), setQty(""))} aria-label="Cancel" className="flex items-center border-l border-line px-2 text-muted hover:text-ink">
-            <IconX size={13} />
+          <button type="button" disabled={!ok} onClick={add} className="flex items-center gap-1 border-l border-line px-2.5 text-[12px] font-bold text-primary disabled:text-muted/50">
+            <IconPlus size={12} /> Add
           </button>
         </div>
-      )}
+        {ok && <span className="text-[11.5px] text-muted">adds “{sizeLabel({ qty: n, unit })}” to the sizes above</span>}
+      </div>
     </div>
   );
 }
+
+/** A product is sold by one kind of size only: never grams next to litres or pieces. */
+type SizeKind = "weight" | "volume" | "count";
+const KIND_OF: Record<string, SizeKind> = { g: "weight", kg: "weight", ml: "volume", L: "volume", pcs: "count" };
+const KIND_UNITS: Record<SizeKind, SizeUnit[]> = { weight: ["g", "kg"], volume: ["ml", "L"], count: ["pcs"] };
+const KIND_LABEL: Record<SizeKind, string> = { weight: "Weight (g, kg)", volume: "Volume (ml, L)", count: "Pieces" };
+/** Sizes offered to tick when the product's category suggests none of its own. */
+const COMMON_SIZES: Record<SizeKind, ProductSize[]> = {
+  weight: [{ qty: 250, unit: "g" }, { qty: 500, unit: "g" }, { qty: 1, unit: "kg" }, { qty: 1.5, unit: "kg" }, { qty: 2, unit: "kg" }],
+  volume: [{ qty: 200, unit: "ml" }, { qty: 250, unit: "ml" }, { qty: 500, unit: "ml" }, { qty: 1, unit: "L" }],
+  count: [{ qty: 2, unit: "pcs" }, { qty: 4, unit: "pcs" }, { qty: 6, unit: "pcs" }, { qty: 12, unit: "pcs" }],
+};
 
 /** extraHours / extraPrice: as typed; empty = the choice adds nothing. */
 type ChoiceDraft = { name: string; nameTa: string; extraHours: string; extraPrice: string };
@@ -960,6 +965,13 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
   const [files, setFiles] = useState<File[]>([]);
   // What the chosen category offers: its sizes as ticks, its choice groups one click away.
   const offered = cats.data?.find((c) => c.id === d.categoryId)?.presets ?? null;
+  // One kind of size per product: the kind the category's sizes are in (cakes: g and kg); a category
+  // with none lets the admin choose weight, volume or pieces. Sizes already on the product decide first.
+  const presetKinds = [...new Set((offered?.sizes ?? []).map((z) => KIND_OF[z.unit]).filter(Boolean))] as SizeKind[];
+  const kinds: SizeKind[] = presetKinds.length ? presetKinds : ["weight", "volume", "count"];
+  const [kindPick, setKind] = useState<SizeKind | null>(null);
+  const had = d.sizes.length ? KIND_OF[d.sizes[0].unit] : null;
+  const kind: SizeKind = kindPick && kinds.includes(kindPick) ? kindPick : had && kinds.includes(had) ? had : kinds[0];
   // The flavour tiles of the chosen category. When it has any, the product must be given one.
   const flavours = (tags.data ?? []).filter((tg) => tg.kind === "taste" && tg.category_id === d.categoryId);
   const otherFlavours = new Set((tags.data ?? []).filter((tg) => tg.kind === "taste" && tg.category_id !== d.categoryId).map((tg) => tg.id));
@@ -1105,9 +1117,24 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
         <div className="rounded-xl border border-line p-3">
           <div className="text-[13px] font-extrabold">Sizes</div>
           <div className="mb-2 mt-0.5 text-[11.5px] text-muted">
-            {offered?.sizes?.length ? "Tick the sizes this product is sold in, or add another." : "Add the sizes this product is sold in: 500 g, 1 kg, 250 ml, 6 pcs."} The customer picks one; each size gets its own price at the shop. No size = sold by the piece at one price.
+            Tick the sizes this product is sold in; a size not shown is added under Custom size. The customer picks one; each size gets its own price at the shop. No size ticked = sold by the piece at one price.
           </div>
-          <SizesEditor sizes={d.sizes} onChange={(x) => set({ sizes: x })} offered={offered?.sizes} />
+          {kinds.length > 1 && (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-[12px] font-bold text-muted">Sold by</span>
+              {kinds.map((k) => (
+                <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)} className={`h-8 rounded-full border px-3 text-[12px] font-bold ${kind === k ? "border-primary bg-tint text-primary" : "border-line text-muted hover:text-ink"}`}>
+                  {KIND_LABEL[k]}
+                </button>
+              ))}
+            </div>
+          )}
+          <SizesEditor
+            sizes={d.sizes}
+            onChange={(x) => set({ sizes: x })}
+            offered={(offered?.sizes ?? []).filter((z) => KIND_OF[z.unit] === kind).length ? (offered?.sizes ?? []).filter((z) => KIND_OF[z.unit] === kind) : COMMON_SIZES[kind]}
+            units={KIND_UNITS[kind]}
+          />
           {!!group && group.length > 1 && <div className="mt-1.5 text-[11px] text-muted">A size taken off stops being sold.</div>}
         </div>
 
