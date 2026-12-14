@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Keyboard, Pressable, ScrollView, TextInput, View, useWindowDimensions, type ImageSourcePropType } from "react-native";
+import { Keyboard, Modal, Pressable, ScrollView, TextInput, View, useWindowDimensions, type ImageSourcePropType } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "@/components/AppText";
 import { CartBar, CART_BAR_SPACE } from "@/components/CartBar";
 import { BasketConfirm, GroceryCard, MiniCard } from "@/components/GroceryHome";
@@ -22,7 +22,7 @@ import { buildGroceryIndex, searchGrocery, type BrandGroup, type Phrase } from "
 import { buildTargets, searchProducts } from "@/lib/search";
 import { bakeryTargets } from "@/lib/bakerySearch";
 import { BakeryCard, PictureTile } from "@/components/BakeryBits";
-import { groupProducts, useBakeryCatalog, useBakeryCategories, useBakeryTags } from "@/hooks/useBakery";
+import { groupProducts, useBakeryCatalog, useBakeryCategories, useBakeryTags, type BakeryProduct } from "@/hooks/useBakery";
 import { useBakeryBasket } from "@/hooks/useBakeryBasket";
 import { toQuery } from "@/lib/voice";
 import { type Vertical, useCart } from "@/store/cart";
@@ -82,8 +82,13 @@ export default function SearchScreen() {
  * near matches under "Did you mean". Before anything is typed: the categories
  * and the occasions to browse.
  */
+type BakeryFilters = { sort: "low" | "high" | null; veg: boolean; eggless: boolean; cat: string | null; flavour: string | null };
+type BakeryView = BakeryFilters & { query: string };
+const NO_FILTERS: BakeryFilters = { sort: null, veg: false, eggless: false, cat: null, flavour: null };
+
 function BakerySearch() {
   const [query, setQuery] = useState("");
+  const { c } = useTheme();
   const t = useT();
   const localName = useLocalName();
   const router = useRouter();
@@ -113,6 +118,41 @@ function BakerySearch() {
   }, [live.tags, query]);
   const card = (p: (typeof products)[number]) => <BakeryCard key={p.key} product={p} width={cardWidth} basket={basket} />;
 
+  // Ways to narrow what the words found; they belong to the words, so new words start clean.
+  const [view, setView] = useState<BakeryView>({ query: "", ...NO_FILTERS });
+  const f = view.query === query ? view : { query, ...NO_FILTERS };
+  const set = (patch: Partial<BakeryFilters>) => setView({ ...f, ...patch, query });
+  const found = useMemo(() => [...strong, ...close].map((r) => r.product), [strong, close]);
+  const tagsOf = (p: BakeryProduct) => p.sizes.flatMap((s) => s.tag_ids ?? []);
+  const isVeg = (p: BakeryProduct) => p.lead.food_type === "veg";
+  const hasEggless = (p: BakeryProduct) => p.sizes.some((s) => s.options?.egg === "eggless" || s.options?.egg === "both");
+  // Only the choices the results really have are offered.
+  const offer = useMemo(() => {
+    const catIds = new Set(found.map((p) => p.lead.category_id));
+    const kinds = (cats.data ?? []).filter((x) => catIds.has(x.id));
+    const inKind = f.cat ? found.filter((p) => p.lead.category_id === f.cat) : found;
+    const tasteIds = new Set(inKind.flatMap(tagsOf));
+    return {
+      kinds: kinds.length > 1 ? kinds.map((x) => ({ id: x.id, label: localName(x), n: found.filter((p) => p.lead.category_id === x.id).length })) : [],
+      flavours: (tags.data ?? []).filter((x) => x.kind === "taste" && tasteIds.has(x.id)).map((x) => ({ id: x.id, label: localName(x) })),
+      veg: found.some(isVeg) && !found.every(isVeg),
+      eggless: found.some(hasEggless),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [found, cats.data, tags.data, f.cat]);
+  const cat = f.cat && offer.kinds.some((k) => k.id === f.cat) ? f.cat : null;
+  const flavour = f.flavour && offer.flavours.some((x) => x.id === f.flavour) ? f.flavour : null;
+  const narrowed = !!(cat || flavour || f.veg || f.eggless);
+  const keep = (p: BakeryProduct) => (!cat || p.lead.category_id === cat) && (!flavour || tagsOf(p).includes(flavour)) && (!f.veg || isVeg(p)) && (!f.eggless || hasEggless(p));
+  const order = (list: BakeryProduct[]) =>
+    // What can be bought now stays ahead of what is out of stock, whatever the order.
+    f.sort ? [...list].sort((a, b) => Number(b.in_stock) - Number(a.in_stock) || (f.sort === "low" ? a.lead.selling_price - b.lead.selling_price : b.lead.selling_price - a.lead.selling_price)) : list;
+  // Sorted or narrowed, the near matches join the list: one list in the order asked for.
+  const one = narrowed || !!f.sort;
+  const main = order((one ? found : strong.map((r) => r.product)).filter(keep));
+  const near = one ? [] : close.map((r) => r.product);
+  const showRail = found.length > 1 && (found.length > 3 || offer.kinds.length > 0 || offer.flavours.length > 0);
+
   return (
     <Frame vertical="bakery" query={query} setQuery={setQuery}>
       {qs.loading ? <Pad><ListSkeleton rows={2} height={cardWidth * 1.3} /></Pad> : null}
@@ -138,22 +178,155 @@ function BakerySearch() {
           ) : null}
         </>
       ) : (
-        <Results query={query} strong={strong.length} close={close.length} ready={!qs.loading && !qs.failed}>
-          {named.length > 0 ? (
+        <Results query={query} strong={one ? main.length : strong.length} close={one ? (found.length ? 1 : 0) : close.length} ready={!qs.loading && !qs.failed}>
+          {showRail ? (
+            <BakeryRail
+              sort={f.sort}
+              onSort={(sort) => set({ sort })}
+              veg={offer.veg ? f.veg : null}
+              onVeg={() => set({ veg: !f.veg })}
+              eggless={offer.eggless ? f.eggless : null}
+              onEggless={() => set({ eggless: !f.eggless })}
+              kinds={offer.kinds}
+              kind={cat}
+              onKind={(id) => set({ cat: id, flavour: null })}
+              flavours={offer.flavours}
+              flavour={flavour}
+              onFlavour={(id) => set({ flavour: id })}
+            />
+          ) : null}
+          {named.length > 0 && !one ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 20, gap: 6 }}>
               {named.map((x) => <PictureTile key={x.id} round name={localName(x)} imagePath={x.image_path} width={64} cell={72} onPress={() => router.push(`/bakery/list?tag=${x.id}`)} />)}
             </ScrollView>
           ) : null}
-          {strong.length > 0 ? <Grid>{strong.slice(0, MAX_RESULTS).map((r) => card(r.product))}</Grid> : null}
-          {close.length > 0 ? (
+          {main.length > 0 ? <Grid>{main.slice(0, MAX_RESULTS).map(card)}</Grid> : null}
+          {one && !main.length ? (
+            <View style={{ alignItems: "center", gap: 10, paddingHorizontal: 32, paddingTop: 20 }}>
+              <AppText variant="bodyBold" style={{ textAlign: "center" }}>{t("bk_srNoMatch")}</AppText>
+              <Pressable onPress={() => setView({ query, ...NO_FILTERS })} hitSlop={8} accessibilityRole="button" style={{ height: 40, paddingHorizontal: 16, borderRadius: 20, borderWidth: 1.5, borderColor: c.primary, alignItems: "center", justifyContent: "center" }}>
+                <AppText variant="label" color={c.primary}>{t("bk_srClear")}</AppText>
+              </Pressable>
+            </View>
+          ) : null}
+          {near.length > 0 ? (
             <View style={{ gap: 12 }}>
               <Heading title={t("didYouMean")} />
-              <Grid>{close.map((r) => card(r.product))}</Grid>
+              <Grid>{near.map(card)}</Grid>
             </View>
           ) : null}
         </Results>
       )}
     </Frame>
+  );
+}
+
+/**
+ * What narrows a bakery search, in two lines. First: the order (a small sheet), Veg, Eggless and the
+ * kinds of product found (Cakes, Hot snacks). Second: the flavours of what is showing. One tap on, the
+ * same tap off; a chip is there only when the results have it.
+ */
+function BakeryRail({
+  sort,
+  onSort,
+  veg,
+  onVeg,
+  eggless,
+  onEggless,
+  kinds,
+  kind,
+  onKind,
+  flavours,
+  flavour,
+  onFlavour,
+}: {
+  sort: "low" | "high" | null;
+  onSort: (v: "low" | "high" | null) => void;
+  /** null = not offered */
+  veg: boolean | null;
+  onVeg: () => void;
+  eggless: boolean | null;
+  onEggless: () => void;
+  kinds: { id: string; label: string; n: number }[];
+  kind: string | null;
+  onKind: (id: string | null) => void;
+  flavours: { id: string; label: string }[];
+  flavour: string | null;
+  onFlavour: (id: string | null) => void;
+}) {
+  const { c } = useTheme();
+  const t = useT();
+  const insets = useSafeAreaInsets();
+  const [open, setOpen] = useState(false);
+  const pill = (on: boolean) => ({ height: 40, paddingHorizontal: 14, borderRadius: 20, backgroundColor: on ? c.tint : c.surface, borderWidth: 1.5, borderColor: on ? c.primary : c.border, flexDirection: "row", alignItems: "center", gap: 6 }) as const;
+  const chip = (key: string, label: string, on: boolean, press: () => void, mark?: ReactNode) => (
+    <Pressable key={key} onPress={press} accessibilityRole="button" accessibilityState={{ selected: on }} accessibilityLabel={label} style={pill(on)}>
+      {mark}
+      <AppText variant="label" color={on ? c.primary : c.ink} style={{ fontSize: 13 }}>{label}</AppText>
+    </Pressable>
+  );
+  const sorts: ["low" | "high" | null, string][] = [[null, t("bk_srBest")], ["low", t("srSortLow")], ["high", t("srSortHigh")]];
+  const sortLabel = sorts.find(([k]) => k === sort)![1];
+  const vegMark = (
+    <View style={{ width: 14, height: 14, borderRadius: 3, borderWidth: 1.5, borderColor: "#1E8A4F", alignItems: "center", justifyContent: "center" }}>
+      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: "#1E8A4F" }} />
+    </View>
+  );
+
+  return (
+    <View style={{ gap: 10 }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 20, gap: 8, alignItems: "center" }}>
+        <Pressable onPress={() => setOpen(true)} accessibilityRole="button" accessibilityLabel={`${t("srSort")}: ${sortLabel}`} style={pill(!!sort)}>
+          <AppText variant="label" color={sort ? c.primary : c.ink} style={{ fontSize: 13 }}>{sort ? sortLabel : t("srSort")}</AppText>
+          <Icon name="chevronDown" color={sort ? c.primary : c.ink} size={16} />
+        </Pressable>
+        {veg != null ? chip("veg", t("bk_veg"), veg, onVeg, vegMark) : null}
+        {eggless != null ? chip("eggless", t("bk_eggless"), eggless, onEggless) : null}
+        {kinds.length > 0 ? <View style={{ width: 1, height: 22, marginHorizontal: 4, backgroundColor: c.border }} /> : null}
+        {kinds.map((k) => chip(`kind${k.id}`, `${k.label} · ${k.n}`, kind === k.id, () => onKind(kind === k.id ? null : k.id)))}
+      </ScrollView>
+      {flavours.length > 1 || (flavours.length === 1 && flavour) ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 20, gap: 8, alignItems: "center" }}>
+          <AppText variant="label" muted style={{ fontSize: 13 }}>{t("bk_flavours")}</AppText>
+          {flavours.map((x) => {
+            const on = flavour === x.id;
+            return (
+              <Pressable key={x.id} onPress={() => onFlavour(on ? null : x.id)} accessibilityRole="button" accessibilityState={{ selected: on }} accessibilityLabel={x.label} style={{ height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: on ? c.primary : c.tintSoft, borderWidth: 1, borderColor: on ? c.primary : c.tint, alignItems: "center", justifyContent: "center" }}>
+                <AppText variant="label" color={on ? c.onPrimary : c.primary} style={{ fontSize: 13 }}>{x.label}</AppText>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+
+      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)} statusBarTranslucent>
+        <Pressable onPress={() => setOpen(false)} accessibilityLabel={t("close")} style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "flex-end" }}>
+          <Pressable onPress={() => {}} style={{ backgroundColor: c.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingTop: 18, paddingHorizontal: 20, paddingBottom: 16 + insets.bottom, gap: 4 }}>
+            <AppText variant="title" style={{ fontSize: 18, marginBottom: 6 }}>{t("bk_srSortBy")}</AppText>
+            {sorts.map(([key, label]) => {
+              const on = sort === key;
+              return (
+                <Pressable
+                  key={key ?? "best"}
+                  onPress={() => {
+                    onSort(key);
+                    setOpen(false);
+                  }}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: on }}
+                  style={{ minHeight: 52, flexDirection: "row", alignItems: "center", gap: 12 }}
+                >
+                  <View style={{ width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: on ? c.primary : c.border, alignItems: "center", justifyContent: "center" }}>
+                    {on ? <View style={{ width: 11, height: 11, borderRadius: 6, backgroundColor: c.primary }} /> : null}
+                  </View>
+                  <AppText variant={on ? "bodyBold" : "body"} style={{ flex: 1 }}>{label}</AppText>
+                </Pressable>
+              );
+            })}
+          </Pressable>
+        </Pressable>
+      </Modal>
+    </View>
   );
 }
 
@@ -620,6 +793,7 @@ function Frame({ vertical, query, setQuery, onSettle, children, after }: { verti
   const [voiceOpen, setVoiceOpen] = useState(voice === "1");
   const [heard, setHeard] = useState<{ text: string; query: string } | null>(null);
   const hasCart = useCart((s) => s.items.length > 0);
+  const insets = useSafeAreaInsets();
   const recent = useRecentSearches((s) => s.recent[vertical]) ?? [];
   const remember = useRecentSearches((s) => s.add);
   const forget = useRecentSearches((s) => s.clear);
@@ -680,7 +854,7 @@ function Frame({ vertical, query, setQuery, onSettle, children, after }: { verti
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingTop: 8, paddingBottom: hasCart ? CART_BAR_SPACE + 20 : 28, gap: 24 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      <ScrollView contentContainerStyle={{ paddingTop: 8, paddingBottom: (hasCart ? CART_BAR_SPACE + 20 : 28) + insets.bottom, gap: 24 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         {heard && heard.query === query ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, alignSelf: "flex-start", marginHorizontal: 20, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: c.tint }}>
             <Icon name="mic" color={c.primary} size={14} />
