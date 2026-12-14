@@ -238,32 +238,38 @@ export function CakePhoneArt({ width = 108 }: ArtProps) {
 }
 
 /**
- * The custom cake card's stand-in once it has scrolled away: a small pill at the corner of Home.
- * `bottom` clears whatever else floats there (the order bar, the cart bar).
+ * The custom cake card's stand-in once it has scrolled away: a slim strip that slides in under the
+ * pinned search, where meat shows its specials strip. Up there it never sits on the cart bar or the
+ * order bar at the bottom of Home.
  */
-export function CakeFab({ show, bottom }: { show: boolean; bottom: number }) {
-  const { c } = useTheme();
+export function CakeStrip({ show }: { show: boolean }) {
   const t = useT();
   const router = useRouter();
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    Animated.timing(v, { toValue: show ? 1 : 0, duration: show ? 220 : 160, easing: show ? Easing.out(Easing.back(1.4)) : Easing.in(Easing.cubic), useNativeDriver: true }).start();
+    Animated.timing(v, { toValue: show ? 1 : 0, duration: show ? 220 : 160, easing: show ? Easing.out(Easing.cubic) : Easing.in(Easing.cubic), useNativeDriver: true }).start();
   }, [show]);
   return (
     <Animated.View
       pointerEvents={show ? "box-none" : "none"}
-      style={{ position: "absolute", right: 16, bottom, opacity: v, transform: [{ scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1] }) }, { translateY: v.interpolate({ inputRange: [0, 1], outputRange: [16, 0] }) }] }}
+      style={{ opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [-10, 0] }) }], borderRadius: 21, shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 6 }}
     >
-      <Pressable
-        onPress={() => router.push("/bakery/custom/new")}
-        accessibilityRole="button"
-        accessibilityLabel={t("ck_homeCta")}
-        style={({ pressed }) => ({ height: 44, paddingLeft: 6, paddingRight: 14, borderRadius: 22, backgroundColor: c.primary, flexDirection: "row", alignItems: "center", gap: 8, opacity: pressed ? 0.9 : 1, shadowColor: "#000", shadowOpacity: 0.22, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 6 })}
-      >
-        <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center" }}>
-          <CakeArt size={24} />
-        </View>
-        <AppText variant="label" color={c.onPrimary} style={{ fontSize: 13 }}>{t("ck_fab")}</AppText>
+      <Pressable onPress={() => router.push("/bakery/custom/new")} accessibilityRole="button" accessibilityLabel={t("ck_homeCta")} style={({ pressed }) => ({ opacity: pressed ? 0.92 : 1 })}>
+        <LinearGradient
+          colors={["#C8854F", "#A5602D"]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={{ minHeight: 42, borderRadius: 21, flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 5, paddingRight: 6, paddingVertical: 4, overflow: "hidden" }}
+        >
+          <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center" }}>
+            <CakeArt size={24} />
+          </View>
+          <AppText variant="bodyBold" color="#FFFFFF" numberOfLines={1} style={{ flex: 1, fontSize: 13, lineHeight: 17 }}>{t("ck_strip")}</AppText>
+          <View style={{ height: 30, paddingHorizontal: 12, borderRadius: 15, backgroundColor: "#FFFFFF", flexDirection: "row", alignItems: "center", gap: 2 }}>
+            <AppText variant="label" color="#7A4521" style={{ fontSize: 12 }}>{t("ck_stripAsk")}</AppText>
+            <Icon name="chevronRight" size={14} color="#7A4521" />
+          </View>
+        </LinearGradient>
       </Pressable>
     </Animated.View>
   );

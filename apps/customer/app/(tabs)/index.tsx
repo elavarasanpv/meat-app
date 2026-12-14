@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CakeFab } from "@/components/CakeBits";
+import { CakeStrip } from "@/components/CakeBits";
 import { useRouter } from "expo-router";
 import { Animated, Easing, Image, Pressable, StyleSheet, ScrollView, View, useWindowDimensions } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
@@ -186,7 +186,7 @@ export default function HomeScreen() {
   const [pinnedH, setPinnedH] = useState(0);
   const bodyY = useRef(0);
   const heroH = useRef(0);
-  // Bakery: where the custom cake card ends on the page. Scrolled past it, a small floating button stands in.
+  // Bakery: where the custom cake card ends on the page. Scrolled past it, a slim strip under the pinned search stands in.
   const cakeEnd = useRef<number | null>(null);
   const [cakePast, setCakePast] = useState(false);
   const onCakeCard = useCallback((bottom: number | null) => {
@@ -475,7 +475,11 @@ export default function HomeScreen() {
           <SpecialsStrip style={{ shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 6, borderRadius: radius.pill }} />
         </View>
       ) : null}
-      {bakery ? <Accent value="bakery"><CakeFab show={cakePast} bottom={12 + orderRoom + (hasCart ? CART_BAR_SPACE : 0)} /></Accent> : null}
+      {bakery && !sign && pinnedH ? (
+        <View pointerEvents="box-none" style={{ position: "absolute", left: 20, right: 20, top: pinnedH + 8 }}>
+          <CakeStrip show={cakePast} />
+        </View>
+      ) : null}
       <OrderBar orders={liveOrders} aboveTabBar />
       <CartBar aboveTabBar raise={orderRoom} />
 

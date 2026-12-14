@@ -783,7 +783,8 @@ export const en = {
   bk_cancelUntilPrepare: "You can cancel free until the bakery starts preparing this order.",
   bk_noCancelNow: "The bakery has started preparing this order, so it can no longer be cancelled. For help, tap Get help.",
   // Custom cakes: ask a bakery, its reply, the advance by UPI
-  ck_fab: "Custom cake",
+  ck_strip: "Want a cake made your way?",
+  ck_stripAsk: "Ask",
   ck_hook1: "Surprise your child with their favourite cartoon cake",
   ck_hook2: "Make Amma and Appa's anniversary extra special",
   ck_hook3: "Surprise your partner with a cake made just for them",

@@ -1,3 +1,4 @@
+import * as Haptics from "expo-haptics";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, TextInput, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -148,6 +149,11 @@ export default function BakeryItemScreen() {
     if (bothEgg && !egg) return setMissing(t("bk_pleaseEgg"));
     setMissing(null);
     basket.add(size!, qty, { choices, eggChoice: egg, cakeMessage: msgMax > 0 ? message : undefined });
+    // Back to where they were shopping, as meat does: the cart bar there confirms the add and they
+    // can add more, instead of being walked on to the cart.
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    if (router.canGoBack()) router.back();
+    else router.replace("/(tabs)");
   }
 
   const onPhotoScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
