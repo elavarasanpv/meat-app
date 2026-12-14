@@ -197,6 +197,16 @@ select h, h + 1, true, 'bakery', 0, 0, coalesce(s.remind_min, 45), coalesce(s.re
 update verticals set is_active = true where type = 'bakery';
 update zone_pincodes z set bakery_on = true
  where z.pincode in (select p.pincode from dealer_pincodes p join _bk on p.dealer_id = _bk.shop);
+-- Custom cakes on for the test shop (only there once 0076 has been run). The advance goes to its UPI ID:
+-- a made-up one unless the shop already has its own.
+do $$ begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'dealers' and column_name = 'custom_cakes') then
+    execute $q$update dealers set custom_cakes = true,
+                       upi_id = coalesce(upi_id, 'thanjoztest@testupi'),
+                       upi_name = coalesce(upi_name, 'Test Bakery')
+                 where id in (select shop from _bk)$q$;
+  end if;
+end $$;
 
 -- What you now have
 select d.shop_name as test_shop,

@@ -169,7 +169,7 @@ function Plate({ source, letter, size, qty, more, style }: { source?: ReturnType
       <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: COMBO.ring, alignItems: "center", justifyContent: "center", shadowColor: "#000000", shadowOpacity: 0.3, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 4 }}>
         <View style={{ width: size - ring * 2, height: size - ring * 2, borderRadius: size / 2, overflow: "hidden", backgroundColor: "#F3E3D1", alignItems: "center", justifyContent: "center" }}>
           {more ? (
-            <AppText variant="label" color={COMBO.goldInk} style={{ fontSize: 13 }}>+{more}</AppText>
+            <AppText variant="label" color={COMBO.goldInk} style={{ fontSize: Math.max(10, Math.round(size * 0.36)), lineHeight: Math.max(13, Math.round(size * 0.46)) }}>+{more}</AppText>
           ) : source ? (
             <Photo source={source} width={size} contentFit="cover" style={{ width: "100%", height: "100%" }} />
           ) : (
@@ -187,29 +187,58 @@ function Plate({ source, letter, size, qty, more, style }: { source?: ReturnType
 }
 
 /**
- * The picture of a combo: one big plate (the combo's own photo, else its main
- * item) with the other items as small plates tucked around it.
+ * The picture of a combo, laid out by how many photos there are: the combo's own (up to three, added in
+ * admin or the shop app), else the photos of the items in it. One photo: one big plate. Two: two plates of
+ * one size, the second over the first. Three: a big one and two small. A combo of more than three items also
+ * gets "+n" (the items without a plate) in a tiny circle under the big one.
+ * No photo anywhere: one plate with the combo's first letter.
  */
 function ComboPlates({ item, parts, size }: { item: BakeryItem; parts: { name: string; image_path: string | null; qty: number }[]; size: number }) {
-  const own = groceryImage(item.image_path);
-  const hero = own ? { source: own, letter: item.name.charAt(0), qty: 1 } : parts[0] ? { source: groceryImage(parts[0].image_path), letter: parts[0].name.charAt(0), qty: parts[0].qty } : { source: undefined, letter: item.name.charAt(0), qty: 1 };
-  const rest = own ? parts : parts.slice(1);
+  const own = [item.image_path, ...(item.more_images ?? [])].filter((x): x is string => !!x).map((path) => ({ source: groceryImage(path), qty: 1 }));
+  const fromParts = parts.filter((p) => !!p.image_path).map((p) => ({ source: groceryImage(p.image_path), qty: p.qty }));
+  const pics = (own.length ? own : fromParts).slice(0, 3);
+  // The items not on a plate: what "+n" counts, once the combo holds more than three.
+  const over = parts.length > 3 ? Math.max(0, parts.length - pics.length) : 0;
+  if (!pics.length) {
+    const d = Math.round(size * 0.86);
+    return (
+      <View style={{ width: size, height: size }}>
+        <Plate letter={item.name.charAt(0)} size={d} style={{ left: (size - d) / 2, top: (size - d) / 2 }} />
+      </View>
+    );
+  }
+  if (pics.length === 1 && !over) {
+    const d = Math.round(size * 0.9);
+    return (
+      <View style={{ width: size, height: size }}>
+        <Plate source={pics[0].source} letter={item.name.charAt(0)} size={d} qty={pics[0].qty} style={{ left: (size - d) / 2, top: (size - d) / 2 }} />
+      </View>
+    );
+  }
+  if (pics.length === 2 && !over) {
+    const d = Math.round(size * 0.64);
+    return (
+      <View style={{ width: size, height: size }}>
+        <Plate source={pics[0].source} letter={item.name.charAt(0)} size={d} qty={pics[0].qty} style={{ left: 0, top: 0 }} />
+        <Plate source={pics[1].source} letter={item.name.charAt(0)} size={d} qty={pics[1].qty} style={{ left: size - d, top: size - d }} />
+      </View>
+    );
+  }
   const big = Math.round(size * 0.78);
   const small = Math.round(size * 0.39);
-  // Where the small plates sit: down the right edge of the big one, then under it.
+  const tiny = Math.round(size * 0.27);
+  // The small plates down the right edge of the big one; "+n" in a tiny one tucked under it.
   const spots: ViewStyle[] = [
     { left: size - small, top: Math.round(size * 0.02) },
     { left: size - small - Math.round(size * 0.02), top: Math.round(size * 0.44) },
-    { left: Math.round(size * 0.3), top: size - small },
   ];
-  const shown = rest.slice(0, spots.length);
-  const over = rest.length - shown.length;
   return (
     <View style={{ width: size, height: size }}>
-      <Plate source={hero.source} letter={hero.letter} size={big} qty={hero.qty} style={{ left: 0, top: 0 }} />
-      {shown.map((part, i) => (
-        <Plate key={i} source={groceryImage(part.image_path)} letter={part.name.charAt(0)} size={small} qty={part.qty} more={over > 0 && i === shown.length - 1 ? over + 1 : undefined} style={spots[i]} />
+      <Plate source={pics[0].source} letter={item.name.charAt(0)} size={big} qty={pics[0].qty} style={{ left: 0, top: 0 }} />
+      {pics.slice(1, 3).map((pic, i) => (
+        <Plate key={i} source={pic.source} letter={item.name.charAt(0)} size={small} qty={pic.qty} style={spots[i]} />
       ))}
+      {over > 0 ? <Plate letter="" size={tiny} more={over} style={{ left: Math.round(size * 0.36), top: size - tiny }} /> : null}
     </View>
   );
 }

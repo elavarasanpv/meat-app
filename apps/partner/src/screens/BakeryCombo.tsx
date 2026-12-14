@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Image, Keyboard, Pressable, ScrollView, Switch, View } from "react-native";
 import { useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -9,6 +9,9 @@ import { productImage } from "@/lib/images";
 import { PhotoError, pickProductPhoto, type PickedPhoto } from "@/lib/productPhoto";
 import { Box, Label } from "@/screens/BakeryProduct";
 import { Btn, Txt, useC } from "@/ui";
+
+/** A combo may have up to three photos of its own (none is fine: customers then see the items' photos). */
+const MAX_PHOTOS = 3;
 
 const decimal = (s: string) => s.replace(/[^0-9.]/g, "");
 const num = (s: string) => {
@@ -66,8 +69,10 @@ export function BakeryComboForm({ id }: { id: string }) {
   const [price, setPrice] = useState("");
   const [eggless, setEggless] = useState("");
   const [active, setActive] = useState(true);
-  // The combo's own photo: the saved one, a new one just picked, or none.
-  const [photo, setPhoto] = useState<{ path: string } | { file: PickedPhoto } | null>(null);
+  // The combo's own photos (up to three): saved ones keep their place number, new ones are just picked.
+  const [photos, setPhotos] = useState<({ old: number; path: string } | { file: PickedPhoto })[]>([]);
+  // Places of saved photos taken off on this screen: removed (or swapped for a new one) on save.
+  const gone = useRef<number[]>([]);
   const [query, setQuery] = useState("");
   const [loaded, setLoaded] = useState(isNew);
   const [tried, setTried] = useState(false);
@@ -92,7 +97,7 @@ export function BakeryComboForm({ id }: { id: string }) {
     setPrice(rupees(combo.price));
     setEggless(combo.eggless_extra ? rupees(combo.eggless_extra) : "");
     setActive(combo.is_active);
-    setPhoto(combo.photos[0] ? { path: combo.photos[0] } : null);
+    setPhotos(combo.photos.map((path, i) => ({ old: i, path })));
     setLoaded(true);
   }, [combo, loaded]);
 
@@ -132,13 +137,20 @@ export function BakeryComboForm({ id }: { id: string }) {
     setPicking(true);
     try {
       const p = await pickProductPhoto(from);
-      if (p) setPhoto({ file: p });
+      if (p) setPhotos((list) => (list.length < MAX_PHOTOS ? [...list, { file: p }] : list));
     } catch (e) {
       Alert.alert(t(e instanceof PhotoError && e.code === "denied" ? "cameraDenied" : e instanceof PhotoError ? "pErrPhotoBig" : "error"));
     } finally {
       setPicking(false);
     }
   };
+
+  const dropPhoto = (i: number) =>
+    setPhotos((list) => {
+      const p = list[i];
+      if (p && "old" in p) gone.current.push(p.old);
+      return list.filter((_, at) => at !== i);
+    });
 
   const back = () => (router.canGoBack() ? router.back() : router.replace("/stock"));
   const errName = name.trim().length < 2;
@@ -153,9 +165,14 @@ export function BakeryComboForm({ id }: { id: string }) {
     try {
       const body = { name: name.trim(), nameTa: nameTa.trim() || null, parts: picked.map((p) => ({ masterProductId: p.id, qty: qty[p.id] })), price: priceN!, egglessExtra: eggBoth ? num(eggless) : null, isActive: active };
       const cid = isNew ? (await act.createCombo(body)).id : (await act.updateCombo(id, body)).id;
-      const had = !!combo?.photos[0];
-      if (photo && "file" in photo) await (had ? act.replacePhoto(cid, 0, photo.file) : act.addPhoto(cid, photo.file));
-      else if (!photo && had) await act.removePhoto(cid, 0);
+      // New photos take the place of removed ones first, then the removed places left over go (highest first,
+      // so the places still to remove do not move), then the rest of the new ones are added.
+      const news = photos.flatMap((p) => ("file" in p ? [p.file] : []));
+      const out = [...gone.current].sort((a, b) => a - b);
+      while (out.length && news.length) await act.replacePhoto(cid, out.shift()!, news.shift()!);
+      for (const i of out.sort((a, b) => b - a)) await act.removePhoto(cid, i);
+      for (const f of news) await act.addPhoto(cid, f);
+      gone.current = [];
       await act.done();
       back();
     } catch (e) {
@@ -187,7 +204,6 @@ export function BakeryComboForm({ id }: { id: string }) {
 
   const missing = !isNew && data.isSuccess && !combo && !loaded;
   const card = { padding: 14, gap: 12, borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border } as const;
-  const photoSrc = photo ? ("file" in photo ? { uri: photo.file.uri } : productImage(name, photo.path)) : undefined;
 
   return (
     <View style={{ flex: 1, backgroundColor: c.ground }}>
@@ -299,26 +315,34 @@ export function BakeryComboForm({ id }: { id: string }) {
               ) : null}
             </View>
 
-            {/* photo */}
+            {/* photos */}
             <View style={{ gap: 10 }}>
-              <Label text={t("cbPhoto")} optional />
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                <View style={{ width: 96, height: 96, borderRadius: 18, borderWidth: 1.5, borderColor: c.border, backgroundColor: c.surface, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
-                  {photoSrc ? <Image source={photoSrc} resizeMode="cover" style={{ width: "100%", height: "100%" }} /> : <Icon name="camera" color={c.muted} size={26} />}
-                  {photo ? (
-                    <Pressable onPress={() => setPhoto(null)} hitSlop={8} accessibilityRole="button" accessibilityLabel={t("bpRemove")} style={{ position: "absolute", top: 4, right: 4, width: 28, height: 28, borderRadius: 14, backgroundColor: "rgba(0,0,0,0.6)", alignItems: "center", justifyContent: "center" }}>
-                      <Icon name="x" color="#FFFFFF" size={14} strokeWidth={3} />
-                    </Pressable>
-                  ) : null}
-                </View>
-                <View style={{ flex: 1, gap: 8 }}>
-                  <View style={{ flexDirection: "row", gap: 8 }}>
-                    <Btn label={t("pCamera")} icon="camera" kind="outline" onPress={() => pick("camera")} disabled={picking} style={{ flex: 1 }} />
-                    <Btn label={t("pGallery")} kind="soft" onPress={() => pick("gallery")} disabled={picking} style={{ flex: 1 }} />
+              <Label text={t("cbPhotos")} optional />
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                {photos.map((p, i) => {
+                  const src = "file" in p ? { uri: p.file.uri } : productImage(name, p.path);
+                  return (
+                    <View key={"file" in p ? p.file.uri : p.path} style={{ width: 96, height: 96, borderRadius: 18, borderWidth: 1.5, borderColor: i === 0 ? c.primary : c.border, backgroundColor: c.surface, overflow: "hidden" }}>
+                      {src ? <Image source={src} resizeMode="cover" style={{ width: "100%", height: "100%" }} /> : null}
+                      <Pressable onPress={() => dropPhoto(i)} hitSlop={8} accessibilityRole="button" accessibilityLabel={t("bpRemove")} style={{ position: "absolute", top: 4, right: 4, width: 28, height: 28, borderRadius: 14, backgroundColor: "rgba(0,0,0,0.6)", alignItems: "center", justifyContent: "center" }}>
+                        <Icon name="x" color="#FFFFFF" size={14} strokeWidth={3} />
+                      </Pressable>
+                    </View>
+                  );
+                })}
+                {!photos.length ? (
+                  <View style={{ width: 96, height: 96, borderRadius: 18, borderWidth: 1.5, borderColor: c.border, backgroundColor: c.surface, alignItems: "center", justifyContent: "center" }}>
+                    <Icon name="camera" color={c.muted} size={26} />
                   </View>
-                  <Txt size={13} muted>{t("cbPhotoHint")}</Txt>
-                </View>
+                ) : null}
               </View>
+              {photos.length < MAX_PHOTOS ? (
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  <Btn label={t("pCamera")} icon="camera" kind="outline" onPress={() => pick("camera")} disabled={picking || busy} style={{ flex: 1 }} />
+                  <Btn label={t("pGallery")} kind="soft" onPress={() => pick("gallery")} disabled={picking || busy} style={{ flex: 1 }} />
+                </View>
+              ) : null}
+              <Txt size={13} muted>{t("cbPhotoHint")}</Txt>
             </View>
 
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border }}>

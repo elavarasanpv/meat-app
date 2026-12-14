@@ -283,11 +283,11 @@ export class CatalogExtrasService {
     return this.savePhotos(row as { id: string; variant_group: string | null }, [...photos, stored.path]);
   }
 
-  /** Remove the photo at this place (0 = the main one; the next becomes main). A bakery product keeps at least one. */
+  /** Remove the photo at this place (0 = the main one; the next becomes main). A bakery product keeps at least one; a combo need not (it then shows the photos of its items). */
   async removePhoto(masterId: string, index: number, images: { remove(p: string | null | undefined): Promise<void> }) {
     const { row, photos } = await this.photosOf(masterId);
     if (!(index >= 0 && index < photos.length)) throw new NotFoundException("Photo not found");
-    if (photos.length === 1 && row.vertical_type === "bakery") throw new BadRequestException("A product needs at least one photo. Add another before removing this one.");
+    if (photos.length === 1 && row.vertical_type === "bakery" && !row.is_combo) throw new BadRequestException("A product needs at least one photo. Add another before removing this one.");
     const gone = photos[index];
     const out = await this.savePhotos(row as { id: string; variant_group: string | null }, photos.filter((_, i) => i !== index));
     await images.remove(gone);

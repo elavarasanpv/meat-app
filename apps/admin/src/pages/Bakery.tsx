@@ -753,7 +753,7 @@ const MAX_PHOTOS = 3;
  * API. A new product: the picked files wait in `files` and are uploaded once
  * the product exists.
  */
-export function PhotosField({ id, photos, onPhotos, files, onFiles }: { id?: string; photos: string[]; onPhotos: (p: string[]) => void; files: File[]; onFiles: (f: File[]) => void }) {
+export function PhotosField({ id, photos, onPhotos, files, onFiles, note }: { id?: string; photos: string[]; onPhotos: (p: string[]) => void; files: File[]; onFiles: (f: File[]) => void; /** Photos are optional (a combo): the last one can be removed too, and this replaces the help text. */ note?: string }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -808,7 +808,7 @@ export function PhotosField({ id, photos, onPhotos, files, onFiles }: { id?: str
           <div key={url} className="w-24">
             <div className={`relative h-24 w-24 overflow-hidden rounded-lg border bg-surface-2 ${i === 0 ? "border-primary" : "border-line"}`}>
               <img src={url} alt={`Photo ${i + 1}`} className="h-full w-full object-contain" />
-              {(shown.length > 1 || !id) && (
+              {(shown.length > 1 || !id || !!note) && (
                 <button type="button" disabled={busy} aria-label={`Remove photo ${i + 1}`} title="Remove" onClick={() => remove(i)} className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-white hover:bg-bad">
                   <IconX size={12} />
                 </button>
@@ -833,7 +833,7 @@ export function PhotosField({ id, photos, onPhotos, files, onFiles }: { id?: str
           </button>
         )}
         <div className="min-w-0 flex-1 basis-48 self-center text-[11.5px] text-muted">
-          At least one photo, up to {MAX_PHOTOS}. Drop JPG or PNG files here or tap Add photo. Up to 6 MB each; we resize them. The main photo is shown in lists and in the cart. To change a photo, tap Replace under it.
+          {note ?? `At least one photo, up to ${MAX_PHOTOS}. Drop JPG or PNG files here or tap Add photo. Up to 6 MB each; we resize them. The main photo is shown in lists and in the cart. To change a photo, tap Replace under it.`}
         </div>
         <input
           ref={swap}
@@ -1382,7 +1382,6 @@ function CombosTab() {
   const list = useQuery({ queryKey: COMBOS, queryFn: () => api<{ total: number; items: BakeryMaster[] }>(`/admin/catalog/master?vertical=${V}&kind=combo&limit=200`) });
   const refresh = () => void qc.invalidateQueries({ queryKey: COMBOS });
   const [building, setBuilding] = useState<BakeryMaster | "new" | null>(null);
-  const [photosFor, setPhotosFor] = useState<BakeryMaster | null>(null);
   const review = useMutation({ mutationFn: ({ id, action }: { id: string; action: "keep_own" | "reject" }) => api(`/admin/catalog/master/${id}/review`, { method: "POST", body: { action } }), onSuccess: refresh });
   const order = { pending: 0, approved: 1, rejected: 2 };
   const items = [...(list.data?.items ?? [])].sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name));
@@ -1415,7 +1414,7 @@ function CombosTab() {
           return (
             <div key={m.id} className="flex flex-col gap-2.5 rounded-2xl border border-line p-3">
               <div className="flex items-start gap-3">
-                <div className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-xl bg-surface-2 text-[10px] text-muted">{photo ? <img src={photo} alt="" className="h-full w-full object-cover" /> : "items' photos"}</div>
+                <div className="relative grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-xl bg-surface-2 text-[10px] text-muted">{photo ? <img src={photo} alt="" className="h-full w-full object-cover" /> : "items' photos"}{photosOf(m).length > 1 && <span className="absolute bottom-0.5 right-0.5 rounded-full bg-black/60 px-1.5 text-[10px] font-extrabold text-white">{photosOf(m).length}</span>}</div>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5 text-[14px] font-extrabold">
                     <FoodMark type={m.food_type} />
@@ -1453,7 +1452,6 @@ function CombosTab() {
               {m.status === "approved" && !off && out.length > 0 && <div className="text-[11.5px] font-bold text-warn">Customers do not see it until {out.map((p) => p.name).join(", ")} {out.length > 1 ? "are" : "is"} back in stock at the shop.</div>}
               <div className="flex flex-wrap justify-end gap-2">
                 <Btn onClick={() => setBuilding(m)}>Change</Btn>
-                <Btn onClick={() => setPhotosFor(m)}>Photos ({photosOf(m).length})</Btn>
                 {m.status !== "approved" && (
                   <Btn kind="primary" busy={review.isPending && review.variables?.id === m.id} onClick={() => review.mutate({ id: m.id, action: "keep_own" })}>
                     <IconCheck size={13} /> {m.status === "pending" ? "Approve" : "Put back on sale"}
@@ -1474,26 +1472,7 @@ function CombosTab() {
           );
         })}
       </div>
-      {building && <ComboBuilder edit={building === "new" ? undefined : building} onClose={() => setBuilding(null)} onDone={() => { setBuilding(null); refresh(); }} />}
-      {photosFor && (
-        <Modal pad title={`Photos: ${photosFor.name}`} sub="Optional. Without a photo of its own, customers see the photos of the items in the combo." onClose={() => setPhotosFor(null)}>
-          <PhotosField
-            id={photosFor.id}
-            photos={photosOf(photosFor)}
-            onPhotos={(p) => {
-              setPhotosFor({ ...photosFor, image_path: p[0] ?? null, more_images: p.slice(1) });
-              refresh();
-            }}
-            files={[]}
-            onFiles={() => undefined}
-          />
-          <div className="mt-3 flex justify-end">
-            <Btn kind="primary" onClick={() => setPhotosFor(null)}>
-              Done
-            </Btn>
-          </div>
-        </Modal>
-      )}
+      {building && <ComboBuilder edit={building === "new" ? undefined : building} onClose={() => { setBuilding(null); refresh(); }} onDone={() => { setBuilding(null); refresh(); }} />}
     </section>
   );
 }
@@ -1510,6 +1489,12 @@ function ComboBuilder({ edit, onClose, onDone }: { edit?: BakeryMaster; onClose:
   const [categoryId, setCategoryId] = useState(edit?.category_id ?? "");
   const [price, setPrice] = useState(edit?.listing ? String(edit.listing.selling_price) : "");
   const [eggless, setEggless] = useState(edit?.listing?.eggless_extra ? String(edit.listing.eggless_extra) : "");
+  // The combo's own photos. A saved combo: every change goes straight to it. A new one: the files wait until it is saved.
+  const [photos, setPhotos] = useState<string[]>(photosOf(edit));
+  const [files, setFiles] = useState<File[]>([]);
+  // A new combo once saved (its photos may still have failed to upload): from then on it is changed, not made again.
+  const [madeId, setMadeId] = useState<string | undefined>(undefined);
+  const savedId = edit?.id ?? madeId;
   const [find, setFind] = useState("");
   // Everything the bakery sells that is not itself a combo; an item already in the combo stays listed even if the shop has hidden it.
   const sellable = (listings.data ?? []).filter((l) => !l.product.is_combo && (l.is_active || qty[l.master_product_id] > 0));
@@ -1526,7 +1511,7 @@ function ComboBuilder({ edit, onClose, onDone }: { edit?: BakeryMaster; onClose:
     : price !== "" && !(Number(price) > 0) ? "Enter the combo price."
     : null;
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const p = Number(price);
       // A lower price agreed for the shop stays (never above what the customer pays).
       const agreed = edit?.listing && edit.listing.shop_price < edit.listing.selling_price ? Math.min(edit.listing.shop_price, p) : p;
@@ -1539,7 +1524,18 @@ function ComboBuilder({ edit, onClose, onDone }: { edit?: BakeryMaster; onClose:
         ...(agreed !== p ? { sellingPrice: p } : {}),
         ...(egg && eggless !== "" ? { egglessExtra: Number(eggless) } : {}),
       };
-      return edit ? api(`/admin/catalog/combos/${edit.id}`, { method: "PUT", body }) : api(`/admin/catalog/stores/${dealerId}/combos`, { method: "POST", body });
+      if (savedId) return api(`/admin/catalog/combos/${savedId}`, { method: "PUT", body });
+      const made = await api<BakeryMaster>(`/admin/catalog/stores/${dealerId}/combos`, { method: "POST", body });
+      setMadeId(made.id);
+      // The combo exists now: from here the photos go straight to it.
+      let now: string[] = [];
+      try {
+        for (const f of files) now = (await upload<{ photos: string[] }>(`/admin/catalog/master/${made.id}/photos`, f)).photos;
+      } catch (e) {
+        setPhotos(now);
+        setFiles([]);
+        throw new Error(`Combo saved, but ${now.length ? "a photo" : "its photos"} did not upload (${(e as Error).message}). Add ${now.length ? "it" : "them"} again above, then Save.`);
+      }
     },
     onSuccess: onDone,
   });
@@ -1562,6 +1558,14 @@ function ComboBuilder({ edit, onClose, onDone }: { edit?: BakeryMaster; onClose:
             <input className={inputCls} value={nameTa} onChange={(e) => setNameTa(e.target.value)} placeholder="பிறந்தநாள் காம்போ" />
           </Field>
         </div>
+        <PhotosField
+          id={savedId}
+          photos={photos}
+          onPhotos={setPhotos}
+          files={files}
+          onFiles={setFiles}
+          note="Optional, up to 3. Customers see one photo big, two side by side, three as one big and two small. No photo: they see the photos of the items in the combo. The first is the main one."
+        />
         <ErrorBox error={listings.error} />
         {dealerId && listings.data && !sellable.length && <Empty>This bakery sells nothing yet. Give its products a price first (Products tab, Prices at shop).</Empty>}
         {sellable.length > 0 && (

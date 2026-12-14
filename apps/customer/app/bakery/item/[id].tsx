@@ -71,6 +71,10 @@ export default function BakeryItemScreen() {
   const [photo, setPhoto] = useState(0);
   const page = useRef<ScrollView>(null);
   const hero = useRef<ScrollView>(null);
+  // The photo a tap on the strip is sliding to. While that slide runs, the positions it passes through are
+  // not shown in the counter, or it would jump back to the photo being left before settling ("2/2, 1/2, 2/2").
+  // Up here with the other hooks: the page returns early while the product is loading or gone.
+  const slidingTo = useRef<number | null>(null);
 
   // Opening a size that is already in the basket shows what was picked for it; a new size keeps the picks made so far.
   const sizeKey = size?.master_product_id;
@@ -146,9 +150,6 @@ export default function BakeryItemScreen() {
     basket.add(size!, qty, { choices, eggChoice: egg, cakeMessage: msgMax > 0 ? message : undefined });
   }
 
-  // The photo a tap on the strip is sliding to. While that slide runs, the positions it passes through are
-  // not shown in the counter, or it would jump back to the photo being left before settling ("2/2, 1/2, 2/2").
-  const slidingTo = useRef<number | null>(null);
   const onPhotoScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const at = Math.max(0, Math.min(photos.length - 1, Math.round(e.nativeEvent.contentOffset.x / width)));
     if (slidingTo.current !== null) {
