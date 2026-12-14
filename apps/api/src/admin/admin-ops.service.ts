@@ -785,7 +785,7 @@ export class AdminOpsService {
     const [{ data: shops }, { data: today }] = await Promise.all([
       db
         .from("dealers")
-        .select("id, shop_name, store_type, is_open, is_active, closed_until, open_windows, weekly_off, work_days, show_specials, lat, lng, created_at, profiles(full_name, phone), dealer_pincodes(pincode), dealer_products(product_id)")
+        .select("id, shop_name, store_type, is_open, is_active, closed_until, open_windows, weekly_off, work_days, show_specials, lat, lng, created_at, profiles(full_name, phone), dealer_pincodes(pincode), store_products(count), dealer_products(product_id)")
         .order("created_at"),
       db.from("orders").select("dealer_id, status, final_amount, est_amount").gte("created_at", today0).not("dealer_id", "is", null),
     ]);
@@ -811,7 +811,8 @@ export class AdminOpsService {
         lat: s.lat,
         lng: s.lng,
         pincodes: (s.dealer_pincodes as { pincode: string }[]).map((x) => x.pincode),
-        products: (s.dealer_products as unknown[]).length,
+        // Meat shops price products of their own; grocery and bakery shops list products from the catalogue.
+        products: (s.store_type ?? "meat") === "meat" ? (s.dealer_products as unknown[]).length : Number((s.store_products as unknown as { count: number }[])?.[0]?.count ?? 0),
         todayOrders: mine.length,
         todaySales: mine.filter((o) => o.status === "DELIVERED").reduce((t, o) => t + Number(o.final_amount ?? o.est_amount), 0),
       };
@@ -916,7 +917,7 @@ export class AdminOpsService {
     const today0 = Math.floor((Date.now() + IST) / 86_400_000) * 86_400_000 - IST;
     const from = new Date(today0 - (DAYS - 1) * 86_400_000).toISOString();
     const [{ data: shop }, { data: orders }, { data: offers }, { data: prices }] = await Promise.all([
-      db.from("dealers").select("id, shop_name, is_open, is_active, closed_until, created_at, profiles(full_name, phone), dealer_pincodes(pincode)").eq("id", id).maybeSingle(),
+      db.from("dealers").select("id, shop_name, store_type, is_open, is_active, closed_until, created_at, profiles(full_name, phone), dealer_pincodes(pincode), store_products(count)").eq("id", id).maybeSingle(),
       db
         .from("orders")
         .select("id, display_id, status, est_amount, final_amount, app_charge, created_at, ready_by, profiles!orders_customer_id_fkey(full_name), order_items(product_id, master_product_id, requested_kg, unavailable, shop_unit_price, products(name, unit), master_products(name, unit)), order_status_history(to_status, created_at)")
@@ -984,6 +985,8 @@ export class AdminOpsService {
     return {
       id: shop.id,
       name: shop.shop_name,
+      storeType: (shop.store_type ?? "meat") as "meat" | "grocery" | "bakery",
+      products: (shop.store_type ?? "meat") === "meat" ? (prices ?? []).length : Number((shop.store_products as unknown as { count: number }[])?.[0]?.count ?? 0),
       owner: p?.full_name ?? null,
       phone: p?.phone ?? null,
       isActive: shop.is_active,

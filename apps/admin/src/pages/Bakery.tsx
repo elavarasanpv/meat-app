@@ -67,6 +67,8 @@ export type BakeryMaster = {
   owner_dealer_id: string | null;
   owner_shop: string | null;
   listed_by: number;
+  /** Shops that have this size on sale now (sent by the API from December 2026). */
+  listed_at?: string[];
   created_at: string;
   variant_group: string | null;
   weight_kg: number | null;
@@ -697,6 +699,7 @@ function ProductsTab() {
           {groups.map((g) => {
             const m = g.first;
             const listed = g.rows.filter((r) => r.listed_by > 0).length;
+            const soldAt = [...new Set(g.rows.flatMap((r) => r.listed_at ?? []))].sort();
             return (
               <li key={g.key} className="flex flex-wrap items-center gap-3 py-2.5">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-surface-2 text-[9px] font-bold text-muted">
@@ -728,6 +731,15 @@ function ProductsTab() {
                         {tagName.get(t) ?? "…"}
                       </span>
                     ))}
+                  </div>
+                  <div className="mt-0.5 text-[11.5px]">
+                    {soldAt.length ? (
+                      <span className="text-muted">
+                        Sold at <span className="font-bold text-ink">{soldAt.join(", ")}</span>
+                      </span>
+                    ) : (
+                      <span className="font-bold text-warn">No bakery sells it yet</span>
+                    )}
                   </div>
                 </div>
                 {m.category_id && flavourCats.has(m.category_id) && !(m.tag_ids ?? []).some((t) => isFlavour.has(t)) && <Chip tone="warn">No flavour</Chip>}

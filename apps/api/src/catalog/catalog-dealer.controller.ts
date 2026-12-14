@@ -53,6 +53,13 @@ export class CatalogDealerController {
     return this.bakery.setup();
   }
 
+  /** GET /dealer/catalog/bakery/catalogue — the Thanjoz Mart bakery products the shop can choose to sell. */
+  @Get("bakery/catalogue")
+  async bakeryCatalogue(@Headers("authorization") auth: string | undefined) {
+    const s = await this.bakeryShop(auth);
+    return this.bakery.catalogue(s.dealerId);
+  }
+
   /** GET /dealer/catalog/bakery/ready — made to order or not, and how many are ready today, for each product I sell. */
   @Get("bakery/ready")
   async bakeryReady(@Headers("authorization") auth: string | undefined) {

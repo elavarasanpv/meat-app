@@ -358,7 +358,9 @@ export function StockScreen({ dealerId, canEdit, bakery }: { dealerId: string; c
 
   return (
     <View style={{ flex: 1 }}>
-      {canEdit ? <Btn label={t("addProduct")} icon="box" onPress={() => router.push("/product/new")} style={{ marginHorizontal: 16, marginTop: 4, marginBottom: 10 }} /> : null}
+      {canEdit ? <Btn label={t("addProduct")} icon="box" onPress={() => router.push("/product/new")} style={{ marginHorizontal: 16, marginTop: 4, marginBottom: bakery ? 8 : 10 }} /> : null}
+      {/* A bakery can also sell products Thanjozmart made for every bakery. */}
+      {canEdit && bakery ? <Btn label={t("catFrom")} icon="shop" kind="soft" onPress={() => router.push("/catalogue")} style={{ marginHorizontal: 16, marginBottom: 10 }} /> : null}
       {/* A short list (a meat shop) is quicker to scroll than to search. */}
       {all.length > 8 ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginHorizontal: 16, marginTop: 4, marginBottom: 8, paddingHorizontal: 14, height: 50, borderRadius: 16, borderWidth: 1.5, borderColor: c.border, backgroundColor: c.surface }}>

@@ -6,6 +6,8 @@ import { Btn, Chip, Empty, ErrorBox, Modal, inputCls, inr } from "../ui/kit";
 import { ProductEditor, type Master } from "./Catalog";
 import { BakeryProductEditor, FoodMark, ShopPricesModal, sizeSort, type BakeryMaster } from "./Bakery";
 
+type Cat = { id: string; name: string; sort: number; parent_id: string | null };
+
 type Listing = {
   master_product_id: string;
   shop_price: number;
@@ -69,14 +71,33 @@ export function ShopProducts({ id, name, bakery = false, onClose }: { id: string
   });
   const live = rows.filter((l) => l.is_active);
   const removed = rows.filter((l) => !l.is_active);
+  const cats = useQuery<Cat[]>({ queryKey: ["catalog", "bakery", "categories"], queryFn: () => api(`/admin/catalog/categories?vertical=bakery`), enabled: bakery });
+  const hideAll = useMutation({
+    mutationFn: async (ids: string[]) => {
+      for (const masterId of ids) await api(`/admin/catalog/stores/${id}/products/${masterId}`, { method: "PATCH", body: { isActive: false } });
+    },
+    onSuccess: refresh,
+  });
 
   return (
-    <Modal wide title={`${name}: products`} sub="Shop price is what the shop gets. Customer price is what the app shows. The difference is your margin." onClose={onClose}>
+    <Modal wide xwide={bakery} title={`${name}: products`} sub="Shop price is what the shop gets. Customer price is what the app shows. The difference is your margin." onClose={onClose}>
       <div className="space-y-3 p-4 md:p-5">
         <ErrorBox error={list.error ?? patch.error ?? openCake.error} />
         {list.isLoading && <Empty>Loading…</Empty>}
         {list.data && !rows.length && <Empty>{bakery ? "This bakery sells nothing yet. Add its products on the Bakery products page, then set their prices with Prices at shop." : "This shop sells nothing yet. Use Sell in shop on the Catalog page."}</Empty>}
-        {live.length > 0 && (
+        {bakery && live.length > 0 && (
+          <BakeryList
+            rows={live}
+            cats={cats.data ?? []}
+            busy={patch.isPending || hideAll.isPending}
+            onStock={(l) => patch.mutate({ masterId: l.master_product_id, body: { outOfStockUntil: inStock(l) ? "infinity" : null } })}
+            onPrices={(g) => setPrices(g[0].product.is_combo ? [g[0].product as unknown as BakeryMaster] : g.map((x) => x.product as unknown as BakeryMaster).sort((a, b) => sizeSort(a) - sizeSort(b)))}
+            onDetails={(l) => openCake.mutate(l.product)}
+            opening={openCake.isPending ? openCake.variables?.id ?? null : null}
+            onHide={(g) => hideAll.mutate(g.map((x) => x.master_product_id))}
+          />
+        )}
+        {!bakery && live.length > 0 && (
           <div className="overflow-x-auto rounded-xl border border-line">
             <table className="w-full text-[12.5px]">
               <thead className="bg-surface-2 text-left text-[11px] font-bold uppercase tracking-wide text-muted">
@@ -136,7 +157,7 @@ export function ShopProducts({ id, name, bakery = false, onClose }: { id: string
             </table>
           </div>
         )}
-        {live.length > 0 && (
+        {!bakery && live.length > 0 && (
           <div className="text-[11.5px] text-muted">
             {live.length} products · tap the stock chip to switch it · margin = customer price − shop price, per item
           </div>
@@ -171,6 +192,143 @@ export function ShopProducts({ id, name, bakery = false, onClose }: { id: string
         />
       )}
     </Modal>
+  );
+}
+
+/** A bakery's products as the customer sees them: one row per product with all its sizes, under its category. */
+function BakeryList({
+  rows,
+  cats,
+  busy,
+  opening,
+  onStock,
+  onPrices,
+  onDetails,
+  onHide,
+}: {
+  rows: Listing[];
+  cats: Cat[];
+  busy: boolean;
+  opening: string | null;
+  onStock: (l: Listing) => void;
+  onPrices: (g: Listing[]) => void;
+  onDetails: (l: Listing) => void;
+  onHide: (g: Listing[]) => void;
+}) {
+  // Sizes of one product share a variant group; a combo stands alone.
+  const byProduct = new Map<string, Listing[]>();
+  for (const l of rows) {
+    const k = l.product.variant_group ?? l.master_product_id;
+    byProduct.set(k, [...(byProduct.get(k) ?? []), l]);
+  }
+  const products = [...byProduct.values()].map((g) => g.sort((a, b) => sizeSort(a.product) - sizeSort(b.product)));
+  const catOf = (g: Listing[]) => (g[0].product.is_combo ? "combo" : g[0].product.category_id ?? "none");
+  const catName = (k: string) => (k === "combo" ? "Combos" : k === "none" ? "No category" : cats.find((c) => c.id === k)?.name ?? "Other");
+  const catSort = (k: string) => (k === "combo" ? -1 : cats.find((c) => c.id === k)?.sort ?? 999);
+  const sections = [...new Set(products.map(catOf))].sort((a, b) => catSort(a) - catSort(b) || catName(a).localeCompare(catName(b)));
+  const own = products.filter((g) => g[0].product.scope === "store").length;
+  const th = "px-3 py-2 text-[10.5px] font-bold uppercase tracking-wide text-muted";
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-2 text-[12px]">
+        <span className="font-extrabold">{products.length} products on sale</span>
+        <span className="text-muted">·</span>
+        <SourceTag own={false} /> <span className="text-muted">{products.length - own} from the Bakery products page</span>
+        <span className="text-muted">·</span>
+        <SourceTag own /> <span className="text-muted">{own} added by the bakery in its app</span>
+      </div>
+      {sections.map((sec) => {
+        const list = products.filter((g) => catOf(g) === sec).sort((a, b) => a[0].product.name.localeCompare(b[0].product.name));
+        return (
+          <section key={sec}>
+            <div className="mb-1.5 flex items-baseline gap-2 px-1">
+              <h3 className="text-[14px] font-extrabold">{catName(sec)}</h3>
+              <span className="text-[11.5px] text-muted">{list.length} product{list.length === 1 ? "" : "s"}</span>
+            </div>
+            <div className="overflow-x-auto rounded-xl border border-line">
+              <table className="w-full min-w-[860px] text-[12.5px]">
+                <thead className="bg-surface-2 text-left">
+                  <tr>
+                    <th className={th}>Product</th>
+                    <th className={th}>Size</th>
+                    <th className={`${th} text-right`}>Bakery gets</th>
+                    <th className={`${th} text-right`}>Customer pays</th>
+                    <th className={`${th} text-right`}>Eggless extra</th>
+                    <th className={`${th} text-right`}>Your margin</th>
+                    <th className={th}>Stock</th>
+                    <th className={th} />
+                  </tr>
+                </thead>
+                {list.map((g) => {
+                  const lead = g[0];
+                  const pic = g.map((x) => x.product.image_path).find(Boolean) ?? null;
+                  return (
+                    <tbody key={lead.master_product_id} className="border-t border-line">
+                      {g.map((x, n) => (
+                        <tr key={x.master_product_id} className={`align-top [&>td]:pb-1.5 [&>td]:pt-1.5 ${n === 0 ? "[&>td]:pt-3" : ""} ${n === g.length - 1 ? "[&>td]:pb-3" : ""}`}>
+                          {n === 0 && (
+                            <td rowSpan={g.length} className="w-[32%] px-3">
+                              <div className="flex items-start gap-3">
+                                <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-surface-2">
+                                  {pic ? <img src={imageUrl(pic, true) ?? undefined} alt="" className="h-full w-full object-cover" /> : <span className="text-[12px] font-bold text-muted">{lead.product.name.charAt(0)}</span>}
+                                </div>
+                                <div className="min-w-0 pt-0.5">
+                                  <div className="flex items-center gap-1.5 text-[13px] font-extrabold leading-tight">
+                                    <FoodMark type={lead.product.food_type} />
+                                    <span className="truncate">{lead.product.name}</span>
+                                  </div>
+                                  <div className="mt-1"><SourceTag own={lead.product.scope === "store"} /></div>
+                                </div>
+                              </div>
+                            </td>
+                          )}
+                          <td className="whitespace-nowrap px-3 font-bold">{lead.product.is_combo ? "Combo" : x.product.pack_size ?? "One size"}</td>
+                          <td className="whitespace-nowrap px-3 text-right tabular-nums text-muted">{money(x.shop_price)}</td>
+                          <td className="whitespace-nowrap px-3 text-right font-extrabold tabular-nums">{money(x.selling_price)}</td>
+                          <td className="whitespace-nowrap px-3 text-right tabular-nums text-muted">{x.eggless_extra ? `+${money(x.eggless_extra)}` : "—"}</td>
+                          <td className={`whitespace-nowrap px-3 text-right tabular-nums ${x.platform_margin > 0 ? "font-bold text-ok" : "text-muted"}`}>{money(x.platform_margin)}</td>
+                          <td className="whitespace-nowrap px-3">
+                            <button title={inStock(x) ? "Mark out of stock" : "Mark in stock"} onClick={() => onStock(x)}>
+                              {inStock(x) ? <Chip tone="ok">In stock</Chip> : <Chip tone="bad">Out of stock</Chip>}
+                            </button>
+                          </td>
+                          {n === 0 && (
+                            <td rowSpan={g.length} className="whitespace-nowrap px-3 text-right">
+                              <div className="inline-flex items-center gap-1">
+                                <Btn onClick={() => onPrices(g)}>Prices</Btn>
+                                {!lead.product.is_combo && (
+                                  <Btn busy={opening === lead.product.id} onClick={() => onDetails(lead)}>
+                                    Details
+                                  </Btn>
+                                )}
+                                <button disabled={busy} onClick={() => onHide(g)} className="px-2 text-[11.5px] font-bold text-muted hover:text-bad disabled:opacity-50">
+                                  Hide
+                                </button>
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  );
+                })}
+              </table>
+            </div>
+          </section>
+        );
+      })}
+      <div className="text-[11.5px] text-muted">Tap a stock chip to switch it · your margin = customer pays − bakery gets</div>
+    </div>
+  );
+}
+
+/** Where a bakery product comes from: the Bakery products page in admin, or the bakery's own app. */
+function SourceTag({ own }: { own: boolean }) {
+  return own ? (
+    <span className="whitespace-nowrap rounded-full bg-[#FBEBD6] px-2 py-0.5 text-[10.5px] font-bold text-[#B4620A]">Shop's own</span>
+  ) : (
+    <span className="whitespace-nowrap rounded-full bg-[#DFEAFB] px-2 py-0.5 text-[10.5px] font-bold text-[#2F6FD1]">Catalogue</span>
   );
 }
 

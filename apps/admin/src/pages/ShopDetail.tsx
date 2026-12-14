@@ -9,6 +9,9 @@ import { Chip, Empty, ErrorBox, Modal, Section, Segments, StatusChip, inr, phone
 type Stats = {
   id: string;
   name: string;
+  /** Sent by the API from December 2026. */
+  storeType?: "meat" | "grocery" | "bakery";
+  products?: number;
   owner: string | null;
   phone: string | null;
   isActive: boolean;
@@ -29,7 +32,10 @@ const pct = (p: number | null) => (p == null ? "—" : `${p}%`);
 const tone = (p: number | null, good: number, ok: number) => (p == null ? "text-muted" : p >= good ? "text-ok" : p >= ok ? "text-warn" : "text-bad");
 
 /** One shop's last 30 days: speed, reliability, money, products and orders. */
-export function ShopDetail({ id, onClose, onEdit }: { id: string; onClose: () => void; onEdit: () => void }) {
+/** How long a shop takes from accepting an order to having it ready, in its own words. */
+const PREP_LABEL = { meat: "Typical cutting time", grocery: "Typical packing time", bakery: "Typical making time" } as const;
+
+export function ShopDetail({ id, onClose, onEdit, onProducts }: { id: string; onClose: () => void; onEdit: () => void; onProducts?: (shop: { id: string; name: string; storeType: string }) => void }) {
   const q = useQuery<Stats>({ queryKey: ["admin", "shop-stats", id], queryFn: () => api(`/admin/shops/${id}/stats`) });
   const [chart, setChart] = useState<"orders" | "sales">("orders");
   const d = q.data;
@@ -65,11 +71,23 @@ export function ShopDetail({ id, onClose, onEdit }: { id: string; onClose: () =>
         {d && (
           <>
             <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-              <Kpi label="Typical cutting time" value={mins(d.prep.avgMinutes)} hint={d.prep.counted ? `fastest ${mins(d.prep.fastest)} · slowest ${mins(d.prep.slowest)}` : "no packed orders yet"} cls="bg-[#FBEBD6]" />
+              <Kpi label={PREP_LABEL[d.storeType ?? "meat"]} value={mins(d.prep.avgMinutes)} hint={d.prep.counted ? `fastest ${mins(d.prep.fastest)} · slowest ${mins(d.prep.slowest)}` : "no packed orders yet"} cls="bg-[#FBEBD6]" />
               <Kpi label="Ready on time" value={pct(d.prep.onTimePct)} valueCls={tone(d.prep.onTimePct, 90, 70)} hint="packed by the time they promised" cls="bg-[#DDF3E6]" />
               <Kpi label="Accepts orders" value={pct(d.offers.acceptRate)} valueCls={tone(d.offers.acceptRate, 90, 70)} hint={`${d.offers.accepted} of ${d.offers.offered} offers · avg ${secs(d.offers.avgAcceptSecs)}`} cls="bg-[#DFEAFB]" />
               <Kpi label="Your margin" value={inr(d.totals.margin)} hint={`on ${inr(d.totals.sales)} delivered`} cls="bg-[#E8E5FA]" />
             </div>
+            {d.storeType && d.storeType !== "meat" && onProducts && (
+              <button
+                onClick={() => onProducts({ id: d.id, name: d.name, storeType: d.storeType! })}
+                className="flex w-full items-center justify-between rounded-xl border border-line px-3 py-2.5 text-left text-[12.5px] hover:border-primary"
+              >
+                <span>
+                  <span className="font-extrabold">{d.products ?? 0} products listed</span>
+                  <span className="text-muted"> · {d.storeType === "bakery" ? "cakes, snacks and breads with the shop's prices" : "with the shop's prices"}</span>
+                </span>
+                <span className="font-bold text-primary">See products →</span>
+              </button>
+            )}
 
             <section className="rounded-xl border border-line p-3">
               <div className="mb-2 flex items-center justify-between gap-2">

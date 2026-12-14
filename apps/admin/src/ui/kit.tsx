@@ -186,7 +186,7 @@ export function Avatar({ name, size = 32, ring }: { name: string; size?: number;
 
 /** Centred dialog over the page (full screen on phones). Esc closes it. */
 /** `pad` gives the body the standard inset; leave it off when the children lay out their own sections. */
-export function Modal({ title, sub, onClose, children, wide, aside, pad }: { title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean; aside?: ReactNode; pad?: boolean }) {
+export function Modal({ title, sub, onClose, children, wide, xwide, aside, pad }: { title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean; /** Wider still, for a full table. */ xwide?: boolean; aside?: ReactNode; pad?: boolean }) {
   useEffect(() => {
     const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", h);
@@ -195,7 +195,7 @@ export function Modal({ title, sub, onClose, children, wide, aside, pad }: { tit
   return (
     <div className="fixed inset-0 z-40 flex items-end justify-center sm:items-center sm:p-6">
       <div className="absolute inset-0 bg-ink/40 backdrop-blur-[2px]" onClick={onClose} />
-      <div className={`relative flex max-h-full w-full flex-col overflow-hidden rounded-t-2xl bg-surface shadow-2xl sm:rounded-2xl ${wide ? "sm:max-w-4xl" : "sm:max-w-xl"}`}>
+      <div className={`relative flex max-h-full w-full flex-col overflow-hidden rounded-t-2xl bg-surface shadow-2xl sm:rounded-2xl ${xwide ? "sm:max-w-6xl" : wide ? "sm:max-w-4xl" : "sm:max-w-xl"}`}>
         <div className="flex items-start gap-3 border-b border-line px-5 py-3.5">
           <div className="min-w-0 flex-1">
             <div className="truncate text-[16px] font-extrabold">{title}</div>

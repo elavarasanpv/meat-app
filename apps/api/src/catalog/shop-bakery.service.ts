@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
-import { parseSize, sizeLabel, sizeOrder, type ShopBakeryPricesInput, type ShopBakeryProductInput, type ShopComboInput, type ShopFlavourInput } from "@thanjozmart/shared";
+import { CUSTOM_CAKE_PRODUCT_ID, parseSize, sizeLabel, sizeOrder, type ShopBakeryPricesInput, type ShopBakeryProductInput, type ShopComboInput, type ShopFlavourInput } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { CatalogExtrasService } from "./catalog-extras.service";
 import { CatalogService, LISTING_COLS, MASTER_COLS, readyToday, type Listing, type Master } from "./catalog.service";
@@ -159,6 +159,56 @@ export class ShopBakeryService {
     const { error } = await this.db.from("master_products").update({ is_active: false }).eq("id", comboId);
     if (error) throw new BadRequestException(error.message);
     return { ok: true };
+  }
+
+  /**
+   * The Thanjoz Mart bakery catalogue for the shop to choose from: every product the admin made for all
+   * bakeries (not another shop's own, not combos), one entry per product with its sizes, and how many of
+   * those sizes this shop already sells. Opening one shows the usual price form; a size given a price
+   * goes on sale at this shop, a size left empty is not sold here.
+   */
+  async catalogue(dealerId: string) {
+    const [{ data, error }, { data: mine }, { cats }] = await Promise.all([
+      this.db
+        .from("master_products")
+        .select("id, name, name_ta, image_path, category_id, food_type, pack_size, variant_group")
+        .eq("vertical_type", "bakery")
+        .eq("scope", "shared")
+        .eq("status", "approved")
+        .eq("is_active", true)
+        .eq("is_combo", false)
+        .neq("id", CUSTOM_CAKE_PRODUCT_ID),
+      this.db.from("store_products").select("master_product_id, is_active").eq("dealer_id", dealerId),
+      this.categoryPrep(),
+    ]);
+    if (error) throw new BadRequestException(error.message);
+    const selling = new Set((mine ?? []).filter((l) => l.is_active).map((l) => l.master_product_id as string));
+    type Row = { id: string; name: string; name_ta: string | null; image_path: string | null; category_id: string | null; food_type: string | null; pack_size: string | null; variant_group: string | null };
+    const groups = new Map<string, Row[]>();
+    for (const r of (data ?? []) as Row[]) groups.set(r.variant_group ?? r.id, [...(groups.get(r.variant_group ?? r.id) ?? []), r]);
+    const order = (r: Row) => {
+      const z = parseSize(r.pack_size);
+      return z ? sizeOrder(z) : 0;
+    };
+    const catName = new Map(cats.map((c) => [c.id as string, { name: c.name as string, name_ta: (c.name_ta as string | null) ?? null, sort: Number(c.sort ?? 0) }]));
+    return [...groups.values()]
+      .map((rows) => rows.sort((a, b) => order(a) - order(b)))
+      .map((rows) => {
+        const lead = rows[0];
+        const cat = lead.category_id ? catName.get(lead.category_id) : undefined;
+        return {
+          id: lead.id,
+          name: lead.name,
+          name_ta: lead.name_ta,
+          image_path: rows.map((r) => r.image_path).find(Boolean) ?? null,
+          food_type: lead.food_type,
+          category: cat ? { id: lead.category_id, ...cat } : null,
+          sizes: rows.map((r) => r.pack_size).filter((x): x is string => !!x),
+          selling: rows.filter((r) => selling.has(r.id)).length,
+          size_count: rows.length,
+        };
+      })
+      .sort((a, b) => (a.category?.sort ?? 999) - (b.category?.sort ?? 999) || a.name.localeCompare(b.name));
   }
 
   /** For the stock list: which of the shop's products are made to order, and how many of each are ready today. */

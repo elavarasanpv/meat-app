@@ -271,9 +271,15 @@ export class CatalogService {
     // how many shops already list each (bounded by the page)
     const ids = items.map((m) => m.id);
     const listedBy: Record<string, number> = {};
+    // …and which shops have it on sale now (not hidden there), by name
+    const listedAt: Record<string, string[]> = {};
     if (ids.length) {
-      const { data: lst } = await this.db.from("store_products").select("master_product_id").in("master_product_id", ids);
-      for (const l of lst ?? []) listedBy[l.master_product_id] = (listedBy[l.master_product_id] ?? 0) + 1;
+      const { data: lst } = await this.db.from("store_products").select("master_product_id, is_active, dealers(shop_name)").in("master_product_id", ids);
+      for (const l of lst ?? []) {
+        listedBy[l.master_product_id] = (listedBy[l.master_product_id] ?? 0) + 1;
+        const shop = (l.dealers as unknown as { shop_name: string } | null)?.shop_name;
+        if (l.is_active && shop) (listedAt[l.master_product_id] ??= []).push(shop);
+      }
     }
     const ownerIds = [...new Set(items.map((m) => m.owner_dealer_id).filter((v): v is string => !!v))];
     const owners: Record<string, string> = {};
@@ -312,6 +318,7 @@ export class CatalogService {
       items: items.map((m) => ({
         ...m,
         listed_by: listedBy[m.id] ?? 0,
+        listed_at: listedAt[m.id] ?? [],
         owner_shop: m.owner_dealer_id ? owners[m.owner_dealer_id] ?? null : null,
         tag_ids: tags[m.id] ?? [],
         ...(m.is_combo ? { parts: parts[m.id] ?? [], listing: comboListing[m.id] ?? null } : {}),

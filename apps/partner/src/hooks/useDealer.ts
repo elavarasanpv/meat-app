@@ -430,6 +430,24 @@ export function useBakeryProduct(id: string | undefined) {
   return useQuery<BakeryProductDoc>({ queryKey: ["dealer", "bakeryProduct", id], enabled: !!id, queryFn: () => api(`/dealer/catalog/bakery/${id}`) });
 }
 
+/** A Thanjozmart catalogue product a bakery can choose to sell: one entry per product, with its sizes. */
+export type CatalogueItem = {
+  id: string;
+  name: string;
+  name_ta: string | null;
+  image_path: string | null;
+  food_type: "veg" | "nonveg" | null;
+  category: { id: string; name: string; name_ta: string | null; sort: number } | null;
+  sizes: string[];
+  /** How many of its sizes this bakery sells now. */
+  selling: number;
+  size_count: number;
+};
+/** The Thanjozmart bakery catalogue: products the admin made for every bakery. */
+export function useBakeryCatalogue(enabled = true) {
+  return useQuery<CatalogueItem[]>({ queryKey: ["dealer", "bakeryCatalogue"], enabled, queryFn: () => api("/dealer/catalog/bakery/catalogue") });
+}
+
 export type ReadyRow = { master_product_id: string; made_to_order: boolean; ready_qty: number };
 /** Which of the bakery's products are made to order, and how many of each are ready on the shelf today. */
 export function useBakeryReady(enabled: boolean) {
@@ -496,7 +514,7 @@ export function useBakeryActions() {
     createCombo: (b: ComboBody) => api<{ id: string }>("/dealer/catalog/bakery/combos", { method: "POST", body: b }),
     updateCombo: (id: string, b: ComboBody) => api<{ id: string }>(`/dealer/catalog/bakery/combos/${id}`, { method: "PUT", body: b }),
     removeCombo: (id: string) => api(`/dealer/catalog/bakery/combos/${id}`, { method: "DELETE" }),
-    done: () => Promise.all(["stock", "catalog", "bakeryReady", "bakeryProduct", "bakeryCombos"].map((k) => qc.invalidateQueries({ queryKey: ["dealer", k] }))),
+    done: () => Promise.all(["stock", "catalog", "bakeryReady", "bakeryProduct", "bakeryCombos", "bakeryCatalogue"].map((k) => qc.invalidateQueries({ queryKey: ["dealer", k] }))),
   };
 }
 

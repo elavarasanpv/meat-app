@@ -146,7 +146,7 @@ export function Shops() {
       </div>
       {editing && <ShopForm id={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
       {stock && <ShopProducts id={stock.id} name={stock.name} bakery={stock.storeType === "bakery"} onClose={() => setStock(null)} />}
-      {viewing && <ShopDetail id={viewing} onClose={() => setViewing(null)} onEdit={() => (setViewing(null), setEditing(viewing))} />}
+      {viewing && <ShopDetail id={viewing} onClose={() => setViewing(null)} onEdit={() => (setViewing(null), setEditing(viewing))} onProducts={(shop) => (setViewing(null), setStock(shop))} />}
     </div>
   );
 }
