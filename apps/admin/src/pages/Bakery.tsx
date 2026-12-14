@@ -421,6 +421,24 @@ function SizesEditor({ sizes, onChange, offered, units = SIZE_UNITS as unknown a
   );
 }
 
+/** How two flavour names are compared: case, spaces and marks do not count (the server compares the same way). */
+const tagKey = (name: string) => name.toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, "");
+/** One or two letters apart ("choclate" / "chocolate"): likely the same word mistyped. */
+function closeWords(a: string, b: string) {
+  if (Math.abs(a.length - b.length) > 2) return false;
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cur = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return row[b.length] <= (Math.min(a.length, b.length) >= 6 ? 2 : 1);
+}
+
 /** A product is sold by one kind of size only: never grams next to litres or pieces. */
 type SizeKind = "weight" | "volume" | "count";
 const KIND_OF: Record<string, SizeKind> = { g: "weight", kg: "weight", ml: "volume", L: "volume", pcs: "count" };
@@ -1066,18 +1084,38 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
             </button>
           )}
         </div>
-        {kind === "taste" && newFlavour && (
+        {kind === "taste" && newFlavour && (() => {
+          const typed = tagKey(newFlavour.name);
+          // The same name, however typed: not added again; and a near spelling ("Choclate") is offered first.
+          const twin = typed ? flavours.find((f) => tagKey(f.name) === typed) : undefined;
+          const near = !twin && typed.length >= 4 ? flavours.find((f) => closeWords(tagKey(f.name), typed)) : undefined;
+          const tick = (id: string) => {
+            if (!d.tagIds.includes(id)) set({ tagIds: [...d.tagIds, id] });
+            setNewFlavour(null);
+          };
+          return (
           <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-xl bg-surface-2 p-2">
             <input autoFocus className={`${inputCls} !h-8 !w-44`} placeholder="Name, e.g. White Forest" value={newFlavour.name} onChange={(e) => setNewFlavour({ ...newFlavour, name: e.target.value })} onKeyDown={(e) => e.key === "Enter" && newFlavour.name.trim().length >= 2 && addFlavour.mutate(newFlavour)} aria-label="New flavour name" />
             <input className={`${inputCls} !h-8 !w-44`} placeholder="Tamil name (optional)" value={newFlavour.nameTa} onChange={(e) => setNewFlavour({ ...newFlavour, nameTa: e.target.value })} aria-label="New flavour Tamil name" />
-            <Btn kind="primary" busy={addFlavour.isPending} disabled={newFlavour.name.trim().length < 2} onClick={() => addFlavour.mutate(newFlavour)}>
-              Add and tick
-            </Btn>
+            {twin ? (
+              <Btn kind="primary" onClick={() => tick(twin.id)}>Tick {twin.name}</Btn>
+            ) : (
+              <Btn kind={near ? "ghost" : "primary"} busy={addFlavour.isPending} disabled={newFlavour.name.trim().length < 2} onClick={() => addFlavour.mutate(newFlavour)}>
+                {near ? "Add anyway" : "Add and tick"}
+              </Btn>
+            )}
+            {near && <Btn kind="primary" onClick={() => tick(near.id)}>Tick {near.name}</Btn>}
             <Btn onClick={() => setNewFlavour(null)}>Cancel</Btn>
-            {addFlavour.error && <span className="text-[11.5px] font-bold text-bad">{(addFlavour.error as Error).message}</span>}
+            {twin ? (
+              <span className="w-full text-[11.5px] font-bold text-warn">“{twin.name}” is already a flavour here. Tick it instead of adding it again.</span>
+            ) : near ? (
+              <span className="w-full text-[11.5px] font-bold text-warn">Did you mean “{near.name}”? It is already a flavour here.</span>
+            ) : null}
+            {addFlavour.error && <span className="w-full text-[11.5px] font-bold text-bad">{(addFlavour.error as Error).message}</span>}
             <span className="w-full text-[11px] text-muted">It becomes a flavour of this category for every product; give it a picture later under Flavours and occasions.</span>
           </div>
-        )}
+          );
+        })()}
       </div>
     );
   };

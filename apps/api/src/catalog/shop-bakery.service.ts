@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { CUSTOM_CAKE_PRODUCT_ID, parseSize, sizeLabel, sizeOrder, type ShopBakeryPricesInput, type ShopBakeryProductInput, type ShopComboInput, type ShopFlavourInput } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
-import { CatalogExtrasService } from "./catalog-extras.service";
+import { CatalogExtrasService, tagKey } from "./catalog-extras.service";
 import { CatalogService, LISTING_COLS, MASTER_COLS, readyToday, type Listing, type Master } from "./catalog.service";
 
 type Actor = { id: string };
@@ -61,7 +61,7 @@ export class ShopBakeryService {
     const list = (have ?? []) as { id: string; kind: string; category_id: string | null; name: string; name_ta: string | null; sort: number; is_active: boolean }[];
     if (!list.length) throw new BadRequestException("This category is not sorted by flavour");
     const out = (t: (typeof list)[number]) => ({ id: t.id, kind: t.kind, category_id: t.category_id, name: t.name, name_ta: t.name_ta, sort: t.sort });
-    const same = list.find((t) => t.name.trim().toLowerCase() === input.name.toLowerCase());
+    const same = list.find((t) => tagKey(t.name) === tagKey(input.name));
     if (same) {
       if (!same.is_active) await this.db.from("catalog_tags").update({ is_active: true }).eq("id", same.id);
       return out(same);

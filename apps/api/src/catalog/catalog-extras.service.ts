@@ -207,6 +207,13 @@ export class CatalogExtrasService {
   async createTag(input: CatalogTagInput) {
     const kind = input.kind ?? "occasion";
     if (kind === "taste" && !input.categoryId) throw new BadRequestException("Pick the category this flavour belongs to");
+    // One tile per name: "Chocolate", "chocolate" and "Choco late" are the same flavour.
+    let same = this.db.from("catalog_tags").select("name").eq("vertical_type", input.verticalType).eq("kind", kind);
+    if (kind === "taste") same = same.eq("category_id", input.categoryId!);
+    const { data: have } = await same;
+    const twin = (have ?? []).find((t) => tagKey(t.name as string) === tagKey(input.name));
+    if (twin) throw new ConflictException(`"${twin.name}" is already on the list`);
+    input = { ...input, name: tidyTagName(input.name) };
     const { data, error } = await this.db
       .from("catalog_tags")
       .insert({ vertical_type: input.verticalType, kind, category_id: kind === "taste" ? input.categoryId : null, search_words: input.searchWords || null, name: input.name, name_ta: input.nameTa ?? null, sort: input.sort ?? 0, is_active: input.isActive ?? true })
@@ -548,3 +555,12 @@ export class CatalogExtrasService {
     return this.catalog.getMaster(comboId);
   }
 }
+
+/** How two tile names are compared: case, spaces and marks do not count ("White-Forest" = "white forest"). */
+export const tagKey = (name: string) => name.toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, "");
+/** A tile name as saved: single spaces, each English word starting with a capital ("white forest" → "White Forest"). */
+export const tidyTagName = (name: string) =>
+  name
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/(^|\s)([a-z])/g, (_, sp: string, ch: string) => sp + ch.toUpperCase());
