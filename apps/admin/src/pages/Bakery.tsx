@@ -362,36 +362,68 @@ export function TimingEditor({ draft: d, onChange, base }: { draft: TimingDraft;
  * there is no `offered`: the chips are the list itself, a click takes one off.
  */
 function SizesEditor({ sizes, onChange, offered }: { sizes: ProductSize[]; onChange: (s: ProductSize[]) => void; offered?: ProductSize[] }) {
+  // Another size is optional: a chip like the others, which opens a small box (number + unit) only when wanted.
+  const [adding, setAdding] = useState(false);
   const [qty, setQty] = useState("");
   const [unit, setUnit] = useState<SizeUnit>("g");
   const on = new Set(sizes.map(sizeLabel));
   const all = tidySizes([...(offered ?? []), ...sizes]);
   const toggle = (x: ProductSize) => onChange(on.has(sizeLabel(x)) ? sizes.filter((y) => sizeLabel(y) !== sizeLabel(x)) : tidySizes([...sizes, x]));
   const n = Number(qty);
+  const ok = n > 0 && n <= 100000;
+  const add = () => {
+    if (!ok) return;
+    const x = { qty: n, unit };
+    if (!on.has(sizeLabel(x))) onChange(tidySizes([...sizes, x]));
+    setQty("");
+    setAdding(false);
+  };
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {all.map((x) => {
         const label = sizeLabel(x);
+        const picked = on.has(label);
         return (
-          <button key={label} type="button" aria-pressed={on.has(label)} onClick={() => toggle(x)} className={`rounded-lg border px-2.5 py-1 text-[12.5px] font-bold ${on.has(label) ? "border-primary bg-primary text-white" : "border-line text-muted hover:text-ink"}`}>
+          <button key={label} type="button" aria-pressed={picked} onClick={() => toggle(x)} className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[12.5px] font-bold ${picked ? "border-primary bg-primary text-white" : "border-line text-muted hover:text-ink"}`}>
+            {picked && <IconCheck size={12} />}
             {label}
           </button>
         );
       })}
-      <input className={`${inputCls} !w-20`} inputMode="decimal" placeholder="Other" value={qty} onChange={(e) => setQty(clean(e.target.value))} aria-label="Another size: the number" />
-      <div className="w-[84px]">
-        <Select label="Unit of the size" value={unit} onChange={setUnit} options={SIZE_UNITS.map((u) => ({ value: u, label: u }))} />
-      </div>
-      <Btn
-        disabled={!(n > 0 && n <= 100000)}
-        onClick={() => {
-          const x = { qty: n, unit };
-          if (!on.has(sizeLabel(x))) onChange(tidySizes([...sizes, x]));
-          setQty("");
-        }}
-      >
-        Add size
-      </Btn>
+      {!adding ? (
+        <button type="button" onClick={() => setAdding(true)} className="inline-flex h-8 items-center gap-1 rounded-lg border border-dashed border-primary/60 px-2.5 text-[12.5px] font-bold text-primary hover:bg-tint">
+          <IconPlus size={12} /> Other size
+        </button>
+      ) : (
+        <div className="inline-flex h-8 items-stretch overflow-hidden rounded-lg border border-primary bg-surface">
+          <input
+            autoFocus
+            className="w-16 bg-transparent px-2 text-right text-[12.5px] font-bold tabular-nums outline-none"
+            inputMode="decimal"
+            placeholder="750"
+            value={qty}
+            onChange={(e) => setQty(clean(e.target.value))}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") add();
+              if (e.key === "Escape") setAdding(false);
+            }}
+            aria-label="Another size: the number"
+          />
+          <div className="flex items-center gap-0.5 border-l border-line px-1">
+            {SIZE_UNITS.map((u) => (
+              <button key={u} type="button" aria-pressed={unit === u} onClick={() => setUnit(u)} className={`rounded px-1.5 py-0.5 text-[11.5px] font-bold ${unit === u ? "bg-primary text-white" : "text-muted hover:text-ink"}`}>
+                {u}
+              </button>
+            ))}
+          </div>
+          <button type="button" disabled={!ok} onClick={add} aria-label="Add this size" className="flex items-center gap-1 border-l border-line px-2.5 text-[12px] font-bold text-primary disabled:text-muted/50">
+            <IconCheck size={13} /> Add
+          </button>
+          <button type="button" onClick={() => (setAdding(false), setQty(""))} aria-label="Cancel" className="flex items-center border-l border-line px-2 text-muted hover:text-ink">
+            <IconX size={13} />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -905,6 +937,7 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
   const cats = useCats();
   const tags = useTags();
   const shops = useShops();
+  const qc = useQueryClient();
   const [d, setD] = useState<ProductDraft>(() => ({
     id: first?.id,
     name: first?.name ?? "",
@@ -988,6 +1021,16 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
       onClose();
     },
   });
+  // A flavour that is not in the list yet ("White Forest"): added to this category and ticked at once.
+  const [newFlavour, setNewFlavour] = useState<{ name: string; nameTa: string } | null>(null);
+  const addFlavour = useMutation({
+    mutationFn: (f: { name: string; nameTa: string }) => api<Tag>("/admin/catalog/tags", { method: "POST", body: { verticalType: V, kind: "taste", name: f.name.trim(), nameTa: f.nameTa.trim() || null, sort: flavours.length, searchWords: null, categoryId: d.categoryId } }),
+    onSuccess: (tg) => {
+      void qc.invalidateQueries({ queryKey: TAGS });
+      if (tg?.id) set({ tagIds: [...d.tagIds, tg.id] });
+      setNewFlavour(null);
+    },
+  });
   const tagRow = (kind: TagKind, title: string, none: string) => {
     const list = kind === "taste" ? flavours : (tags.data ?? []).filter((tg) => tg.kind === kind);
     return (
@@ -997,14 +1040,32 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
           {list.map((tg) => {
             const on = d.tagIds.includes(tg.id);
             return (
-              <button key={tg.id} type="button" aria-pressed={on} onClick={() => set({ tagIds: on ? d.tagIds.filter((x) => x !== tg.id) : [...d.tagIds, tg.id] })} className={`rounded-full border px-3 py-1 text-[12px] font-bold ${on ? "border-primary bg-tint text-primary" : "border-line text-muted hover:text-ink"} ${tg.is_active ? "" : "opacity-60"}`}>
+              <button key={tg.id} type="button" aria-pressed={on} onClick={() => set({ tagIds: on ? d.tagIds.filter((x) => x !== tg.id) : [...d.tagIds, tg.id] })} className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[12px] font-bold ${on ? "border-primary bg-tint text-primary" : "border-line text-muted hover:text-ink"} ${tg.is_active ? "" : "opacity-60"}`}>
+                {on && <IconCheck size={12} />}
                 {tg.name}
                 {!tg.is_active && " (off)"}
               </button>
             );
           })}
           {tags.data && !list.length && <span className="text-[12px] text-muted">{none}</span>}
+          {kind === "taste" && !newFlavour && (
+            <button type="button" onClick={() => setNewFlavour({ name: "", nameTa: "" })} className="inline-flex items-center gap-1 rounded-full border border-dashed border-primary/60 px-3 py-1 text-[12px] font-bold text-primary hover:bg-tint">
+              <IconPlus size={12} /> New flavour
+            </button>
+          )}
         </div>
+        {kind === "taste" && newFlavour && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-xl bg-surface-2 p-2">
+            <input autoFocus className={`${inputCls} !h-8 !w-44`} placeholder="Name, e.g. White Forest" value={newFlavour.name} onChange={(e) => setNewFlavour({ ...newFlavour, name: e.target.value })} onKeyDown={(e) => e.key === "Enter" && newFlavour.name.trim().length >= 2 && addFlavour.mutate(newFlavour)} aria-label="New flavour name" />
+            <input className={`${inputCls} !h-8 !w-44`} placeholder="Tamil name (optional)" value={newFlavour.nameTa} onChange={(e) => setNewFlavour({ ...newFlavour, nameTa: e.target.value })} aria-label="New flavour Tamil name" />
+            <Btn kind="primary" busy={addFlavour.isPending} disabled={newFlavour.name.trim().length < 2} onClick={() => addFlavour.mutate(newFlavour)}>
+              Add and tick
+            </Btn>
+            <Btn onClick={() => setNewFlavour(null)}>Cancel</Btn>
+            {addFlavour.error && <span className="text-[11.5px] font-bold text-bad">{(addFlavour.error as Error).message}</span>}
+            <span className="w-full text-[11px] text-muted">It becomes a flavour of this category for every product; give it a picture later under Flavours and occasions.</span>
+          </div>
+        )}
       </div>
     );
   };
@@ -1033,7 +1094,10 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
         {flavours.length > 0 && (
           <div className="rounded-xl border border-line p-3">
             <div className="text-[13px] font-extrabold">Flavour</div>
-            <div className="mb-2 mt-0.5 text-[11.5px] text-muted">Needed for every product of this category: the customer can open the flavours as picture tiles and pick one to see its products. Tick more than one when it truly is both (Chocolate and Strawberry).</div>
+            <div className="mb-2 mt-0.5 text-[11.5px] text-muted">
+              Needed for every product of this category; the customer finds it under each flavour ticked. Tick <b>every flavour the cake has</b>: a Duet cake of White Forest and Black Forest gets both.
+              {tagIds.filter((x) => flavours.some((f) => f.id === x)).length > 1 && <b className="text-primary"> {tagIds.filter((x) => flavours.some((f) => f.id === x)).length} picked.</b>}
+            </div>
             {tagRow("taste", "", "")}
           </div>
         )}
