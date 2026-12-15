@@ -10,10 +10,16 @@ export async function transcribe(uri: string): Promise<{ text: string; language:
   const { data } = await supabase.auth.getSession();
   const token = data.session?.access_token;
   const form = new FormData();
-  // React Native uploads a local file from { uri, name, type }.
-  // Android gives a bare path; the upload needs a file:// URI.
-  const fileUri = uri.startsWith("file://") || uri.startsWith("content://") ? uri : `file://${uri}`;
-  form.append("file", { uri: fileUri, name: "voice.m4a", type: "audio/mp4" } as unknown as Blob);
+  if (Platform.OS === "web") {
+    // Web app: the recording is a blob: URL (iPhone Safari records audio/mp4, Chrome audio/webm).
+    const blob = await (await fetch(uri)).blob();
+    form.append("file", blob, blob.type.includes("webm") ? "voice.webm" : blob.type.includes("ogg") ? "voice.ogg" : "voice.m4a");
+  } else {
+    // React Native uploads a local file from { uri, name, type }.
+    // Android gives a bare path; the upload needs a file:// URI.
+    const fileUri = uri.startsWith("file://") || uri.startsWith("content://") ? uri : `file://${uri}`;
+    form.append("file", { uri: fileUri, name: "voice.m4a", type: "audio/mp4" } as unknown as Blob);
+  }
   const res = await fetch(base() + "/voice/transcribe", { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: form });
   const json = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(json?.message ?? `HTTP ${res.status}`, res.status);

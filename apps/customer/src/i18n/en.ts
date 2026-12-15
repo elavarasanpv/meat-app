@@ -919,4 +919,13 @@ export const en = {
   ck_seeDesign: "See the design and the bakery's reply",
   ck_cancelCustom: "To cancel a custom cake, tap Get help. Once the cake is prepared the advance is not refunded.",
   ck_sent: "Sent to the bakery",
+  // web app (iPhone): Home Screen and notifications
+  webAddTitle: "Add Thanjozmart to your Home Screen",
+  webAddBody: "It opens like an app, and you get updates about your order.",
+  webAddSteps: "In Safari, tap Share (the square with an arrow; on newer iPhones it is under •••), then “Add to Home Screen”.",
+  webInstall: "Install app",
+  webPushTitle: "Get order updates",
+  webPushBody: "We will tell you when your order is accepted, packed and at your door.",
+  webPushOn: "Turn on",
+  webNotNow: "Not now",
 };

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Animated, Easing, Image, Pressable, ScrollView, TextInput, View, useWindowDimensions } from "react-native";
+import { Animated, Easing, Image, Platform, Pressable, ScrollView, TextInput, View, useWindowDimensions } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
@@ -124,7 +124,9 @@ export default function LoginScreen() {
                 ref={inputRef}
                 value={pretty}
                 onChangeText={(v) => {
-                  setPhone(v.replace(/[^\d]/g, "").slice(0, 10));
+                  // iPhone Safari fills in the saved number as "+91 98765 43210": keep the 10-digit number.
+                  const digits = v.replace(/[^\d]/g, "");
+                  setPhone((Platform.OS === "web" && digits.length > 10 ? digits.replace(/^(91|0)/, "") : digits).slice(0, 10));
                   setError(null);
                 }}
                 onFocus={() => setFocused(true)}
@@ -135,7 +137,7 @@ export default function LoginScreen() {
                 placeholder="98765 43210"
                 placeholderTextColor={c.muted}
                 accessibilityLabel={t("mobileNumber")}
-                maxLength={11}
+                maxLength={Platform.OS === "web" ? 16 : 11}
                 style={{ flex: 1, fontFamily: fonts.bodyExtra, fontSize: 19, color: c.ink, letterSpacing: 1.2 }}
                 onSubmitEditing={sendOtp}
                 returnKeyType="send"

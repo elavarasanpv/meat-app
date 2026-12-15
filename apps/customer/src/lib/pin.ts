@@ -1,4 +1,3 @@
-import * as Location from "expo-location";
 import { haversineKm } from "@thanjozmart/shared";
 import { create } from "zustand";
 
@@ -36,31 +35,9 @@ const uniq = (parts: (string | null | undefined)[]) => {
   return out;
 };
 
-/**
- * Name the spot under the pin ("Main Road · Chettikulam, Tirunelveli 627120").
- * Uses the phone's own geocoder (Google on Android), so no API key is needed.
- */
-export async function describePlace(p: LatLng): Promise<Place> {
-  const [r] = await Location.reverseGeocodeAsync({ latitude: p.lat, longitude: p.lng });
-  if (!r) return NO_PLACE;
-  // On rural roads `name` is often just the plus-code; prefer a street or village.
-  const useless = (s: string | null) => !s || /^[A-Z0-9]{4,}\+[A-Z0-9]{2,}/.test(s) || /unnamed road/i.test(s) || /^[\d\/-]+$/.test(s);
-  const street = (useless(r.name) ? null : r.name) ?? (useless(r.street) ? null : r.street) ?? null;
-  const parts = uniq([r.district, r.subregion, r.city, r.region]);
-  const pincode = r.postalCode && /^\d{6}$/.test(r.postalCode) ? r.postalCode : null;
-  const title = street ?? parts[0] ?? "";
-  return { title, subtitle: uniq([...parts, pincode]).filter((s) => s !== title).join(", "), pincode, street, parts };
-}
-
-/** Find a village / street by name, biased to our area. Returns null when nothing matched. */
-export async function findPlace(query: string): Promise<LatLng | null> {
-  const q = query.trim();
-  if (!q) return null;
-  const biased = /tamil nadu|india/i.test(q) ? q : `${q}, Tirunelveli, Tamil Nadu, India`;
-  let [r] = await Location.geocodeAsync(biased);
-  if (!r) [r] = await Location.geocodeAsync(q);
-  return r ? { lat: r.latitude, lng: r.longitude } : null;
-}
+// Naming a spot and finding a place by name: the phone's geocoder on Android
+// (geocode.ts), Mapbox in the web app (geocode.web.ts).
+export { describePlace, findPlace } from "./geocode";
 
 export type Zone = { pincode: string; lat: number | null; lng: number | null; area: string | null };
 

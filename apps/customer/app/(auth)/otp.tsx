@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Animated, Easing, Image, Pressable, ScrollView, TextInput, View, useWindowDimensions } from "react-native";
+import { Animated, Easing, Image, Platform, Pressable, ScrollView, TextInput, View, useWindowDimensions } from "react-native";
 import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -185,7 +185,8 @@ export default function OtpScreen() {
               }}
               keyboardType="number-pad"
               textContentType="oneTimeCode"
-              autoComplete="sms-otp"
+              // iPhone offers the code from Messages above the keyboard for "one-time-code"
+              autoComplete={Platform.OS === "web" ? "one-time-code" : "sms-otp"}
               autoFocus
               maxLength={OTP_LENGTH}
               caretHidden

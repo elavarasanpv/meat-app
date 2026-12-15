@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="%LANG_ISO_CODE%">
+  <head>
+    <meta charset="utf-8" />
+    <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
+    <!-- viewport-fit=cover: draw under the iPhone notch and home bar (the app keeps clear of them with safe areas).
+         maximum-scale=1: iPhone Safari stops zooming in when a text box is tapped; pinch-zoom still works. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <title>Thanjozmart</title>
+    <meta name="description" content="Meat and groceries from shops near you, at your door." />
+    <meta name="theme-color" content="#FBF7F3" />
+    <!-- Add to Home Screen: opens full screen, with our name and icon -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Thanjozmart" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <!-- The `react-native-web` recommended style reset: https://necolas.github.io/react-native-web/docs/setup/#root-element -->
+    <style id="expo-reset">
+      html,
+      body {
+        height: 100%;
+        background-color: #FBF7F3;
+      }
+      body {
+        overflow: hidden;
+        /* no rubber-band bounce of the whole page, no grey flash on taps, no font boosting on rotate */
+        overscroll-behavior: none;
+        -webkit-tap-highlight-color: transparent;
+        -webkit-text-size-adjust: 100%;
+        text-size-adjust: 100%;
+      }
+      /* the app draws its own focus state (a coloured border); no extra browser ring around text boxes */
+      input:focus,
+      textarea:focus {
+        outline: none;
+      }
+      /* a browser text box asks for ~20 characters of width; in a row it must shrink like on the phone */
+      input,
+      textarea {
+        min-width: 0;
+      }
+      #root {
+        display: flex;
+        height: 100%;
+        flex: 1;
+      }
+    </style>
+  </head>
+
+  <body>
+    <noscript>
+      You need to enable JavaScript to run Thanjozmart.
+    </noscript>
+    <div id="root"></div>
+  </body>
+</html>

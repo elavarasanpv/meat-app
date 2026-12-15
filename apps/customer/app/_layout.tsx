@@ -9,6 +9,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { CrashScreen, OfflineScreen } from "@/components/OfflineScreen";
 import { PushBridge } from "@/components/PushBridge";
+import { WebShell } from "@/components/WebShell";
 import { ExpandSheet } from "@/components/ExpandSheet";
 import { BrandSplash } from "@/components/BrandSplash";
 import { useSplashDone } from "@/store/splash";
@@ -111,6 +112,8 @@ export default function RootLayout() {
       <ExpandSheet />
       {/* no internet: the whole screen says so (over the sheet and the tab bar), until it is back */}
       <OfflineScreen />
+      {/* web app only (nothing on the phone): Home Screen / notifications card, browser dialogs */}
+      <WebShell signedIn={!!session} />
       {splash ? <BrandSplash onDone={() => { setSplash(false); useSplashDone.getState().finish(); }} /> : null}
     </PersistQueryClientProvider>
   );
