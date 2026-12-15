@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, View, useWindowDimensions } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -34,7 +34,29 @@ export default function BakeryCategoryScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const cardWidth = Math.floor((width - 40 - GAP) / 2);
-  const { id, tag } = useLocalSearchParams<{ id: string; tag?: string }>();
+  const params = useLocalSearchParams<{ id: string; tag?: string }>();
+  const tag = params.tag;
+  // The category switches in place: the chips keep where they were scrolled to, and the chosen one slides into view.
+  const [id, setId] = useState(params.id);
+  useEffect(() => setId(params.id), [params.id]);
+  const chips = useRef<ScrollView>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const list = useRef<any>(null);
+  const chipAt = useRef(new Map<string, { x: number; w: number }>());
+  const placed = useRef(false);
+  const showChip = (cid: string, animated: boolean) => {
+    const at = chipAt.current.get(cid);
+    if (!at) return;
+    chips.current?.scrollTo({ x: Math.max(0, at.x - (width - at.w) / 2), animated });
+  };
+  const pick = (cid: string) => {
+    setId(cid);
+    setFlavour(null);
+    router.setParams({ id: cid, tag: undefined });
+    // A new category starts at its first products.
+    list.current?.scrollToOffset?.({ offset: 0, animated: false });
+    showChip(cid, true);
+  };
   const pincode = useHomePincode();
   const cats = useBakeryCategories();
   const tags = useBakeryTags();
@@ -76,11 +98,21 @@ export default function BakeryCategoryScreen() {
         </View>
 
         {siblings.length > 1 && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingBottom: 10 }} style={{ flexGrow: 0 }}>
+          <ScrollView ref={chips} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingBottom: 10 }} style={{ flexGrow: 0 }}>
             {siblings.map((s) => {
               const sel = s.id === id;
               return (
-                <Pressable key={s.id} onPress={() => !sel && router.replace(`/bakery/category/${s.id}`)} accessibilityRole="button" accessibilityState={{ selected: sel }} style={{ height: 34, paddingHorizontal: 14, borderRadius: radius.pill, backgroundColor: sel ? c.tint : c.surface, borderWidth: 1.5, borderColor: sel ? c.primary : c.border, justifyContent: "center" }}>
+                <Pressable
+                  key={s.id}
+                  onLayout={(e) => {
+                    chipAt.current.set(s.id, { x: e.nativeEvent.layout.x, w: e.nativeEvent.layout.width });
+                    // Opened on a category further along: show its chip at once.
+                    if (sel && !placed.current) {
+                      placed.current = true;
+                      requestAnimationFrame(() => showChip(s.id, false));
+                    }
+                  }}
+                  onPress={() => !sel && pick(s.id)} accessibilityRole="button" accessibilityState={{ selected: sel }} style={{ height: 34, paddingHorizontal: 14, borderRadius: radius.pill, backgroundColor: sel ? c.tint : c.surface, borderWidth: 1.5, borderColor: sel ? c.primary : c.border, justifyContent: "center" }}>
                   <AppText variant="label" color={sel ? c.primary : c.ink} numberOfLines={1}>{localName(s)}</AppText>
                 </Pressable>
               );
@@ -121,6 +153,7 @@ export default function BakeryCategoryScreen() {
           </ScrollView>
         ) : (
           <FlashList
+            ref={list}
             data={rows}
             numColumns={2}
             keyExtractor={(p) => p.key}
