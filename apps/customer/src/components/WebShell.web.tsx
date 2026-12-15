@@ -5,6 +5,7 @@ import { AppText } from "./AppText";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
 import { enableWebPush, isIos, isStandalone, serviceWorker, webPushState } from "@/lib/push.web";
+import { selfHandled } from "@/hooks/useKeyboard.web";
 import { useSplashDone } from "@/store/splash";
 // Loaded at start so its first-tap unlock is in place before any order sound is needed.
 import "@/lib/sounds.web";
@@ -40,13 +41,15 @@ Alert.alert = (title: string, message?: string, buttons?: AlertButton[]) => {
 void serviceWorker();
 
 // ── Keyboard: iPhone Safari lays the keyboard over the page instead of shrinking it, which hides
-// bottom buttons ("Get OTP", "Confirm"). Fit the app to the space above the keyboard, as Android does.
+// bottom buttons ("Confirm", "Place order"). Fit the app to the space above the keyboard, as Android
+// does. Screens that make their own room (useKeyboardHeight: login, OTP, cake forms) keep the full
+// height and get the keyboard's height instead; doing both would take that room away twice.
 const viewport = window.visualViewport;
 if (viewport) {
   const root = document.getElementById("root");
   const fit = () => {
     if (!root || Math.abs(viewport.scale - 1) > 0.01) return; // pinch-zoomed: leave the layout alone
-    root.style.height = `${Math.round(viewport.height)}px`;
+    root.style.height = selfHandled() ? "" : `${Math.round(viewport.height)}px`;
     if (window.scrollY !== 0) window.scrollTo(0, 0); // Safari scrolls the page up to show the field; the app now fits
     // Keep the box being typed in visible inside the (now shorter) screen.
     const field = document.activeElement as HTMLElement | null;
@@ -54,10 +57,11 @@ if (viewport) {
       setTimeout(() => {
         field.scrollIntoView({ block: "center", behavior: "smooth" });
         window.scrollTo(0, 0);
-      }, 60);
+      }, 250); // after a screen's own keyboard animation (login folds its picture) has settled
     }
   };
   viewport.addEventListener("resize", fit);
+  viewport.addEventListener("scroll", () => window.scrollY !== 0 && window.scrollTo(0, 0));
   fit();
 }
 
