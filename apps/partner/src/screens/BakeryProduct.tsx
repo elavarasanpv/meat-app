@@ -51,6 +51,12 @@ export function Label({ text, optional }: { text: string; optional?: boolean }) 
 }
 
 /** A text box; `small` is the compact one used inside a row of several. */
+/**
+ * The open form's way to bring the box being typed in above the keyboard. Set while a form is open; a box
+ * calls it when it gets the cursor, so moving to the next box with the keyboard already up is covered too.
+ */
+let revealFocused: (() => void) | null = null;
+
 export function Box({ small, bad, style, ...input }: { small?: boolean; bad?: boolean } & React.ComponentProps<typeof TextInput>) {
   const c = useC();
   const off = input.editable === false;
@@ -59,6 +65,10 @@ export function Box({ small, bad, style, ...input }: { small?: boolean; bad?: bo
       allowFontScaling={false}
       placeholderTextColor={c.muted}
       {...input}
+      onFocus={(e) => {
+        input.onFocus?.(e);
+        revealFocused?.();
+      }}
       style={[
         { minHeight: small ? 46 : 52, paddingHorizontal: small ? 10 : 14, paddingVertical: small ? 8 : 12, borderRadius: 14, borderWidth: 1.5, borderColor: bad ? c.danger : c.border, backgroundColor: off ? c.surface2 : c.surface, fontFamily: "Manrope_500Medium", fontSize: small ? 15 : 16, color: c.ink },
         input.multiline ? { minHeight: 96, textAlignVertical: "top" } : null,
@@ -138,13 +148,41 @@ export function BakeryProductForm({ id }: { id: string }) {
   // begin, and the Save bar steps aside while typing so more of the form shows.
   const [keys, setKeys] = useState(0);
   const typing = keys > 0;
+  const scroll = useRef<ScrollView>(null);
+  const scrolledTo = useRef(0);
+  // Where the keys begin on the screen; 0 while the keyboard is down.
+  const keyTop = useRef(0);
+  // The box with the cursor, scrolled to sit a little above the keys (and below the header when it is hidden up there).
+  const reveal = () => {
+    const box = TextInput.State.currentlyFocusedInput() as unknown as { measureInWindow?: (cb: (x: number, y: number, w: number, h: number) => void) => void } | null;
+    if (!box?.measureInWindow || !keyTop.current) return;
+    box.measureInWindow((_x, y, _w, h) => {
+      const room = 20;
+      const below = y + h + room - keyTop.current;
+      const above = insets.top + 70 - y;
+      const by = below > 0 ? below : above > 0 ? -above : 0;
+      if (by) scroll.current?.scrollTo({ y: Math.max(0, scrolledTo.current + by), animated: true });
+    });
+  };
   useEffect(() => {
-    const up = Keyboard.addListener("keyboardDidShow", (e) => setKeys(e.endCoordinates.height));
-    const down = Keyboard.addListener("keyboardDidHide", () => setKeys(0));
+    // After the layout has made room for the keys, so the box is measured where it now is.
+    const later = () => setTimeout(reveal, 120);
+    const up = Keyboard.addListener("keyboardDidShow", (e) => {
+      keyTop.current = e.endCoordinates.screenY;
+      setKeys(e.endCoordinates.height);
+      later();
+    });
+    const down = Keyboard.addListener("keyboardDidHide", () => {
+      keyTop.current = 0;
+      setKeys(0);
+    });
+    revealFocused = later;
     return () => {
       up.remove();
       down.remove();
+      if (revealFocused === later) revealFocused = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const openFlavour = () => {
     setFlavourOpen(true);
@@ -345,7 +383,13 @@ export function BakeryProductForm({ id }: { id: string }) {
         <Txt muted style={{ textAlign: "center", margin: 32 }}>{t("stockNoMatch")}</Txt>
       ) : !loaded || !setup.data ? null : (
         <View style={{ flex: 1, paddingBottom: keys }}>
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 32 }} keyboardShouldPersistTaps="handled">
+          <ScrollView
+            ref={scroll}
+            onScroll={(e) => (scrolledTo.current = e.nativeEvent.contentOffset.y)}
+            scrollEventThrottle={32}
+            contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 32 }}
+            keyboardShouldPersistTaps="handled"
+          >
             {!own ? (
               <View style={{ padding: 14, borderRadius: 16, backgroundColor: c.infoBg }}>
                 <Txt size={14} color={c.info}>{t("bpPricesNote")}</Txt>
