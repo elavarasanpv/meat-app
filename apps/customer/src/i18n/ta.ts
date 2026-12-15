@@ -724,6 +724,7 @@ export const ta: Record<keyof typeof en, string> = {
   bk_onlyLeft: "இன்று {n} மட்டுமே உள்ளது",
   bk_soldOutToday: "இன்று விற்றுத் தீர்ந்தது",
   bk_soldOutTag: "தீர்ந்தது",
+  bk_noOrdersSub: "அருகிலுள்ள பேக்கரியின் புதிய கேக், பஃப், ரொட்டி உங்கள் வீட்டு வாசலுக்கு.",
   bk_cartLater: "இன்று விற்றுத் தீர்ந்தது · அடுத்த தயாரிப்பிலிருந்து வரும்",
   bk_orderTomorrow: "நாளைக்கு ஆர்டர் செய்யலாம்",
   bk_fromTomorrow: "நாளை முதல்",
