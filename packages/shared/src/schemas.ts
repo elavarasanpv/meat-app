@@ -584,14 +584,40 @@ export const masterBulkReviewSchema = z.object({
 });
 export const masterMergeSchema = z.object({ targetId: z.string().uuid() });
 
-/** Pieces of a size ready on the shop's shelf today: an order for the standard piece needs no time to make while some are left. Counts for today only. null or 0 = none. */
+/** Pieces of a size on the shop's shelf: an order for the standard piece needs no time to make while some are left. Kept from day to day; with "limited per day" on it is all that can be ordered for today. null or 0 = none. */
 export const readyQtySchema = z.number().int().min(0).max(999).nullable();
+/** A time of day, "07:00" (Indian time). */
+const hhmmSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Give the time as HH:MM");
+/**
+ * A size sold in a limited number per day (0078). mode: "manual" = the shop
+ * enters the count, "daily" = it is set to the usual number (limitDaily) each
+ * day at `time`. next: sold out, "tomorrow" = it can be ordered from the next
+ * batch, "stop" = not until the count is set again.
+ */
+export const stockLimitFields = {
+  limitOn: z.boolean().optional(),
+  limitMode: z.enum(["manual", "daily"]).optional(),
+  limitDaily: z.number().int().min(1).max(9999).nullable().optional(),
+  limitTime: hhmmSchema.optional(),
+  limitNext: z.enum(["tomorrow", "stop"]).optional(),
+};
+/** The same switch for a whole product in the shop app's form: it applies to every size; each size carries its own usual number. */
+export const stockLimitSchema = z.object({
+  on: z.boolean(),
+  mode: z.enum(["manual", "daily"]).optional(),
+  time: hhmmSchema.optional(),
+  next: z.enum(["tomorrow", "stop"]).optional(),
+});
+export type StockLimitInput = z.infer<typeof stockLimitSchema>;
 /** Bakery: the extra for eggless, and the price per piece from the bulk quantity up (customer price defaults to the shop's). null clears. */
 const bakeryListingFields = {
   egglessExtra: z.number().min(0).max(10_000).nullable().optional(),
   readyQty: readyQtySchema.optional(),
+  /** Change the count by this much (−1 sold at the shop, +1 added), on what it is at that moment: quick taps all count. */
+  readyStep: z.number().int().min(-999).max(999).optional(),
   bulkShopPrice: money.nullable().optional(),
   bulkSellingPrice: money.nullable().optional(),
+  ...stockLimitFields,
 };
 /** A shop listing a master product. selling defaults to shop (mode 'same'). */
 export const storeListingSchema = z.object({
@@ -712,8 +738,10 @@ export const shopBakerySizeSchema = z.object({
   price: money,
   /** Added for an eggless one, where the customer picks egg or eggless. */
   egglessExtra: z.number().min(0).max(10_000).nullable().optional(),
-  /** How many are ready on the shelf today. */
+  /** How many are on the shelf now. */
   readyQty: readyQtySchema.optional(),
+  /** With "limited per day" on and "same every day": the usual number of this size. */
+  limitDaily: z.number().int().min(1).max(9999).nullable().optional(),
 });
 export const shopBakeryProductSchema = z
   .object({
@@ -731,6 +759,8 @@ export const shopBakeryProductSchema = z
     sizes: z.array(shopBakerySizeSchema).min(1, "Add a price").max(12),
     /** Shown to customers or hidden. */
     isActive: z.boolean().optional(),
+    /** Sold in a limited number per day (left out = as it is). */
+    limit: stockLimitSchema.optional(),
   })
   .refine((p) => p.sizes.length === 1 || p.sizes.every((s) => s.size), { path: ["sizes"], message: "Give every size its weight or count" });
 export type ShopBakeryProductInput = z.infer<typeof shopBakeryProductSchema>;
@@ -746,9 +776,11 @@ export type ShopFlavourInput = z.infer<typeof shopFlavourSchema>;
 /** A bakery changing what it may on a product that is not its own (or a combo): its prices, the eggless extra, the ready count, shown or hidden. */
 export const shopBakeryPricesSchema = z.object({
   sizes: z
-    .array(z.object({ id: z.string().uuid(), price: money.optional(), egglessExtra: z.number().min(0).max(10_000).nullable().optional(), readyQty: readyQtySchema.optional() }))
+    .array(z.object({ id: z.string().uuid(), price: money.optional(), egglessExtra: z.number().min(0).max(10_000).nullable().optional(), readyQty: readyQtySchema.optional(), limitDaily: z.number().int().min(1).max(9999).nullable().optional() }))
     .max(12),
   isActive: z.boolean().optional(),
+  /** Sold in a limited number per day (left out = as it is). */
+  limit: stockLimitSchema.optional(),
 });
 export type ShopBakeryPricesInput = z.infer<typeof shopBakeryPricesSchema>;
 

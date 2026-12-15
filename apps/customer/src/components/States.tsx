@@ -4,6 +4,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { AppText } from "./AppText";
 import { Button } from "./Button";
 import { Icon, type IconName } from "./Icon";
+import { ErrorArt, OfflineArt } from "./NetArt";
 import { useIsOffline } from "@/lib/network";
 import { useT } from "@/i18n";
 import { radius, useTheme } from "@/theme";
@@ -57,15 +58,33 @@ export function ListSkeleton({ rows = 3, height = 76 }: { rows?: number; height?
 
 type StateProps = { title?: string; message?: string; icon?: IconName; onRetry?: () => void; compact?: boolean };
 
-/** Something failed: icon, message and Retry. Says "no internet" when that's the reason. */
-export function ErrorState({ title, message, icon = "bell", onRetry, compact }: StateProps) {
+/**
+ * Something failed: what is wrong and Retry. The plain case (nothing loaded:
+ * no internet, or the server could not be reached) gets the drawing; a page's
+ * own message (closed, no address, nothing here) keeps its icon card.
+ */
+export function ErrorState({ title, message, icon, onRetry, compact }: StateProps) {
   const { c } = useTheme();
   const t = useT();
   const offline = useIsOffline();
+  if (!title && !message && !icon && !compact) {
+    return (
+      <View style={{ alignItems: "center", paddingHorizontal: 24, paddingTop: 28, paddingBottom: 24 }}>
+        {offline ? <OfflineArt size={240} /> : <ErrorArt size={240} />}
+        <AppText variant="title" style={{ fontSize: 22, lineHeight: 28, textAlign: "center", marginTop: 16 }}>{offline ? t("offlineTitle") : t("errorTitle")}</AppText>
+        <AppText muted style={{ textAlign: "center", marginTop: 6 }}>{offline ? t("offlineError") : t("serverError")}</AppText>
+        {onRetry ? (
+          <View style={{ width: 220, marginTop: 18 }}>
+            <Button label={t("retry")} onPress={onRetry} />
+          </View>
+        ) : null}
+      </View>
+    );
+  }
   return (
     <View style={{ alignItems: "center", gap: 10, padding: compact ? 16 : 24, borderRadius: 22, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border }}>
       <View style={{ width: 56, height: 56, borderRadius: 20, backgroundColor: c.tint, alignItems: "center", justifyContent: "center" }}>
-        <Icon name={icon} color={c.primary} size={26} />
+        <Icon name={icon ?? "bell"} color={c.primary} size={26} />
       </View>
       <AppText variant="subtitle" numberOfLines={1}>{title ?? (offline ? t("offlineTitle") : t("errorTitle"))}</AppText>
       <AppText variant="caption" muted numberOfLines={3} style={{ textAlign: "center" }}>

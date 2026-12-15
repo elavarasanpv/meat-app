@@ -236,6 +236,8 @@ export class OrdersService {
       throw new BadRequestException(rpcError.message);
     }
 
+    // A cancelled order gives its pieces back to the shop's count (0078; before that migration there is nothing to give back).
+    if (to === "CANCELLED") void db.rpc("order_restock", { p_order: orderId }).then(({ error: e }) => e && e.code !== "PGRST202" && console.warn("[orders] restock", e.message));
     void this.notifyCustomer(orderId, to);
     void couponsAfterTransition(db, this.push, orderId, to);
     return { orderId, from, to };

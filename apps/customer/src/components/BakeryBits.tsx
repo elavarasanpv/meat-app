@@ -106,7 +106,12 @@ function Card({ product: p, width, basket, small }: { product: BakeryProduct; wi
   const img = groceryImage(r.image_path);
   const open = () => router.push(`/bakery/item/${r.master_product_id}`);
   const off = r.mrp && r.mrp > r.selling_price ? Math.round(((r.mrp - r.selling_price) / r.mrp) * 100) : 0;
-  const sub = !p.in_stock ? t("outOfStock") : p.sizes.length > 1 ? t("bk_nSizes", { n: p.sizes.length }) : r.pack_size ?? "";
+  const sub = !p.in_stock ? t(r.stock_left === 0 ? "bk_soldOutToday" : "outOfStock") : p.sizes.length > 1 ? t("bk_nSizes", { n: p.sizes.length }) : r.pack_size ?? "";
+  // Sold in a limited number per day: say when few are left, or that today's are gone.
+  const left = p.in_stock && p.sizes.length === 1 ? r.stock_left : null;
+  // Today's are gone in every size: the ribbon across the photo says so.
+  const soldOut = p.sizes.every((z) => z.stock_left === 0);
+  const stock = !p.in_stock ? null : r.stock_later && p.sizes.every((z) => z.stock_later || !z.in_stock) ? t("bk_orderTomorrow") : left != null && left > 0 && left <= 5 ? t("bk_onlyLeft", { n: left }) : null;
   const pad = small ? 7 : 8;
   const side = width - pad * 2;
   return (
@@ -114,6 +119,7 @@ function Card({ product: p, width, basket, small }: { product: BakeryProduct; wi
       <View style={{ width: side, height: Math.round(side * (small ? 0.86 : 0.9)), borderRadius: small ? 14 : 18, backgroundColor: c.tintSoft, alignItems: "center", justifyContent: "center" }}>
         <View style={{ width: "100%", height: "100%", borderRadius: small ? 14 : 18, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
           {img ? <ProductPhoto source={img} width={side} /> : <AppText variant="title" color={c.primary} style={{ fontSize: small ? 30 : 40, lineHeight: small ? 38 : 50, opacity: 0.55 }}>{r.name.charAt(0)}</AppText>}
+          {soldOut ? <SoldOutRibbon side={side} /> : null}
         </View>
         {offerBadge(r) ? (
           <View style={{ position: "absolute", top: 6, left: 6 }}><OfferBadge item={r} size={small ? "sm" : "md"} /></View>
@@ -126,13 +132,18 @@ function Card({ product: p, width, basket, small }: { product: BakeryProduct; wi
             <AppText variant="label" color="#FFFFFF" numberOfLines={1} style={{ fontSize: 10.5 }}>{t("bk_combo")}</AppText>
           </View>
         ) : null}
-        {r.food_type ? <View style={{ position: "absolute", top: 7, right: 7 }}><VegMark type={r.food_type} size={small ? 14 : 16} /></View> : null}
+        {/* The ribbon takes the top-right corner, so the veg mark moves down to the left. */}
+        {r.food_type ? <View style={soldOut ? { position: "absolute", left: 7, bottom: 7 } : { position: "absolute", top: 7, right: 7 }}><VegMark type={r.food_type} size={small ? 14 : 16} /></View> : null}
         <View style={{ position: "absolute", right: 6, bottom: 6 }}><AddControl p={p} basket={basket} onOpen={open} /></View>
       </View>
       <View style={{ paddingTop: small ? 8 : 10, paddingHorizontal: 2, alignItems: "center", gap: 3 }}>
         <AppText variant="bodyBold" numberOfLines={2} style={{ fontSize: small ? 12.5 : 13.5, lineHeight: small ? 16 : 18, minHeight: small ? 32 : 36, textAlign: "center" }}>{localName(r)}</AppText>
         <AppText variant="price" color={c.price} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={{ fontSize: small ? 14.5 : 16, lineHeight: small ? 18 : 20, textAlign: "center" }}>{priceLine(p)}</AppText>
-        <AppText variant="caption" muted numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, minHeight: 14, textAlign: "center" }}>{sub}</AppText>
+        {stock ? (
+          <AppText variant="label" color={c.price} numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, minHeight: 14, textAlign: "center" }}>{stock}</AppText>
+        ) : (
+          <AppText variant="caption" muted numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, minHeight: 14, textAlign: "center" }}>{sub}</AppText>
+        )}
       </View>
     </Pressable>
   );
@@ -141,6 +152,43 @@ function Card({ product: p, width, basket, small }: { product: BakeryProduct; wi
 /** 2-up product card of a category or list page. */
 export function BakeryCard(props: { product: BakeryProduct; width: number; basket: Basket }) {
   return <Card {...props} />;
+}
+
+/**
+ * "Sold out" over a photo: today's are gone. The photo is muted under a pale veil; on a card the
+ * whole top-right corner is filled, light grey edged in the bakery's brown, with the words along
+ * its edge; on a small photo (a cart line) a band across the bottom says it instead, where words
+ * that size can still be read. The box it sits in must clip (overflow hidden).
+ */
+export function SoldOutRibbon({ side }: { side: number }) {
+  const { c } = useTheme();
+  const t = useT();
+  const veil = <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: "rgba(246,241,236,0.45)" }} />;
+  if (side < 110) {
+    return (
+      <>
+        {veil}
+        <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 20, backgroundColor: "#E9E3DD", borderTopWidth: 1.5, borderTopColor: c.primary, alignItems: "center", justifyContent: "center" }}>
+          <AppText variant="bodyBold" color={c.primary} numberOfLines={1} style={{ fontSize: 9.5, lineHeight: 13, letterSpacing: 0.3 }}>{t("bk_soldOutTag")}</AppText>
+        </View>
+      </>
+    );
+  }
+  // The corner, filled: a block turned 45°, reaching from the corner itself to `depth` in along the diagonal.
+  const depth = Math.round(side * 0.42);
+  const mid = depth / (2 * Math.SQRT2);
+  const w = Math.round(side * 1.7);
+  return (
+    <>
+      {veil}
+      <View
+        pointerEvents="none"
+        style={{ position: "absolute", top: mid - depth / 2, right: mid - w / 2, width: w, height: depth, transform: [{ rotate: "45deg" }], backgroundColor: "#E9E3DD", borderBottomWidth: 2.5, borderBottomColor: c.primary, alignItems: "center", justifyContent: "flex-end", paddingBottom: 5, shadowColor: "#000", shadowOpacity: 0.18, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 3 }}
+      >
+        <AppText variant="bodyBold" color={c.primary} numberOfLines={1} style={{ fontSize: side >= 150 ? 13 : 11, lineHeight: side >= 150 ? 17 : 14, letterSpacing: 1 }}>{t("bk_soldOutTag")}</AppText>
+      </View>
+    </>
+  );
 }
 
 /** Small card for a sideways row: a shelf on bakery Home, "You might also need". */

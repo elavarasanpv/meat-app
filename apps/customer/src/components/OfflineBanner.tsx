@@ -4,15 +4,18 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "./AppText";
 import { Icon } from "./Icon";
 import { useIsOffline } from "@/lib/network";
+import { useOfflineView } from "@/store/offline";
 import { useT } from "@/i18n";
 import { useTheme } from "@/theme";
 
-/** Thin strip under the status bar while there is no internet. Slides in/out. */
+/** Thin strip under the status bar while there is no internet, once the customer put the full offline page aside. Slides in/out. */
 export function OfflineBanner() {
   const { c } = useTheme();
   const t = useT();
   const insets = useSafeAreaInsets();
-  const offline = useIsOffline();
+  const down = useIsOffline();
+  const kept = useOfflineView((s) => s.kept);
+  const offline = down && kept;
   const anim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {

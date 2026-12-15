@@ -77,6 +77,10 @@ export type BakeryItem = GroceryItem & {
   more_images: string[] | null;
   /** Pieces of this size ready on a bakery's shelf today (missing on an older server). */
   ready_qty?: number | null;
+  /** Sold in a limited number per day: how many are left today. null = not limited (missing on an older server). */
+  stock_left?: number | null;
+  /** Sold out for today, it can be ordered from the next batch. */
+  stock_later?: boolean | null;
 };
 
 const numOrNull = (v: unknown) => (v == null ? null : Number(v));
@@ -104,6 +108,8 @@ export function useBakeryCatalog(pincode?: string) {
         bulk_price: numOrNull(r.bulk_price),
         large_above_kg: numOrNull(r.large_above_kg),
         max_kg: numOrNull(r.max_kg),
+        stock_left: numOrNull(r.stock_left),
+        stock_later: !!r.stock_later,
       }));
     },
   });
@@ -231,6 +237,8 @@ export function priceOf(r: BakeryItem, qty: number, eggChoice?: "egg" | "eggless
  * with egg where both are offered. A combo is never taken from the shelf.
  */
 export function fromShelf(r: BakeryItem, qty: number, picks: BakeryPicks = {}): boolean {
+  // Sold in a limited number per day: any piece of today's count is on the shelf, however it is picked.
+  if (r.stock_left != null) return !r.is_combo && r.stock_left >= qty;
   if (r.is_combo || !(Number(r.ready_qty ?? 0) >= qty)) return false;
   if (r.options?.egg === "both" && picks.eggChoice === "eggless") return false;
   return choiceExtras(r, picks.choices).standard;
@@ -262,7 +270,11 @@ export function comboView(catalog: BakeryItem[] | undefined, combo: BakeryItem) 
 }
 
 /** The most of one size in one order: the limit the admin set, else 99. */
-export const maxQtyOf = (r: Pick<BakeryItem, "max_qty">) => (r.max_qty != null && r.max_qty > 0 ? r.max_qty : 99);
+export const maxQtyOf = (r: Pick<BakeryItem, "max_qty"> & { stock_left?: number | null }) => {
+  const most = r.max_qty != null && r.max_qty > 0 ? r.max_qty : 99;
+  // Sold in a limited number per day: no more than what is left today (sold out, the next batch has room again).
+  return r.stock_left != null && r.stock_left > 0 ? Math.min(most, r.stock_left) : most;
+};
 
 export type BakeryPicks = { choices?: Record<string, string>; eggChoice?: "egg" | "eggless"; cakeMessage?: string };
 
@@ -358,6 +370,8 @@ export type BasketTiming = {
   slowItem?: string | null;
   /** The lines a bakery gives from its shelf: ready now. */
   readyItems?: string[];
+  /** Lines sold out for today that come from the next batch, not before `at`. */
+  laterItems?: { masterProductId: string; at: string }[];
 };
 
 /**

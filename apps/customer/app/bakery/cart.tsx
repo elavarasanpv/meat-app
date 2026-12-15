@@ -3,7 +3,7 @@ import { Pressable, ScrollView, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AppText } from "@/components/AppText";
-import { BakeryRow } from "@/components/BakeryBits";
+import { BakeryRow, SoldOutRibbon } from "@/components/BakeryBits";
 import { BakerySlotCard } from "@/components/BakerySlotCard";
 import { useBill } from "@/components/BillSummary";
 import { Button } from "@/components/Button";
@@ -84,6 +84,8 @@ export default function BakeryCartScreen() {
   const box = { borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border } as const;
   const picks = (i: CartItem) => [i.packSize, ...(i.choiceLines ?? []).map((l) => localName({ name: l.choice, name_ta: l.choiceTa }) + (l.extra ? ` (+₹${l.extra})` : "")), i.eggChoice ? t(i.eggChoice === "eggless" ? "bk_eggless" : "bk_withEgg") : null].filter(Boolean).join(" · ");
   const ready = !!slot && !timing?.blocked;
+  // Lines that are sold out for today and come from the next batch.
+  const later = new Set((timing?.laterItems ?? []).map((l) => l.masterProductId));
 
   return (
     <Accent value="bakery">
@@ -108,12 +110,14 @@ export default function BakeryCartScreen() {
                 <View key={item.productId} style={{ flexDirection: "row", gap: 12, padding: 12, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: c.surface2 }}>
                   <Pressable onPress={() => router.push(`/bakery/item/${item.productId}`)} accessibilityRole="button" accessibilityLabel={item.name} style={{ width: 68, height: 68, borderRadius: 14, backgroundColor: c.tintSoft, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
                     {img ? <ProductPhoto source={img} width={68} /> : <AppText variant="title" color={c.primary}>{item.name.charAt(0)}</AppText>}
+                    {later.has(item.productId) ? <SoldOutRibbon side={68} /> : null}
                   </Pressable>
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                     <Pressable onPress={() => router.push(`/bakery/item/${item.productId}`)} accessibilityRole="button">
                       <AppText variant="bodyBold" numberOfLines={2} style={{ fontSize: 14, lineHeight: 18 }}>{localName({ name: item.name, name_ta: item.nameTa })}</AppText>
                       {picks(item) ? <AppText variant="caption" muted numberOfLines={2} style={{ lineHeight: 16 }}>{picks(item)}</AppText> : null}
                       {item.cakeMessage ? <AppText variant="caption" color={c.price} numberOfLines={1} style={{ lineHeight: 16 }}>{t("bk_messageOnCake")}: “{item.cakeMessage}”</AppText> : null}
+                      {later.has(item.productId) ? <AppText variant="caption" color={c.primary} numberOfLines={2} style={{ lineHeight: 16 }}>{t("bk_cartLater")}</AppText> : null}
                     </Pressable>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", height: 32, borderRadius: radius.pill, backgroundColor: c.primary }}>

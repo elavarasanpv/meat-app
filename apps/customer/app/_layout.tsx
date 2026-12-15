@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Stack } from "expo-router";
+import { Stack, type ErrorBoundaryProps } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
 import { QueryClient } from "@tanstack/react-query";
@@ -7,6 +7,7 @@ import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client
 import { createAsyncStoragePersister } from "@tanstack/query-async-storage-persister";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { OfflineBanner } from "@/components/OfflineBanner";
+import { CrashScreen, OfflineScreen } from "@/components/OfflineScreen";
 import { PushBridge } from "@/components/PushBridge";
 import { ExpandSheet } from "@/components/ExpandSheet";
 import { BrandSplash } from "@/components/BrandSplash";
@@ -108,7 +109,14 @@ export default function RootLayout() {
       </Stack>
       {/* the cart bar grows into this sheet; it lives here so it covers the tab bar too */}
       <ExpandSheet />
+      {/* no internet: the whole screen says so (over the sheet and the tab bar), until it is back */}
+      <OfflineScreen />
       {splash ? <BrandSplash onDone={() => { setSplash(false); useSplashDone.getState().finish(); }} /> : null}
     </PersistQueryClientProvider>
   );
+}
+
+/** A page that breaks while it is drawn shows this instead of closing the app. */
+export function ErrorBoundary({ retry }: ErrorBoundaryProps) {
+  return <CrashScreen onRetry={retry} />;
 }

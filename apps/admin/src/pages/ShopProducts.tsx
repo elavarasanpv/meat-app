@@ -21,6 +21,12 @@ type Listing = {
   // bakery only
   eggless_extra?: number | null;
   bulk_selling_price?: number | null;
+  /** Pieces on the shop's shelf; with limit_on it is all that can be ordered for today. */
+  ready_qty?: number | null;
+  limit_on?: boolean;
+  limit_mode?: "manual" | "daily";
+  limit_daily?: number | null;
+  limit_next?: "tomorrow" | "stop";
   product: Master & { owner_dealer_id: string | null } & Partial<Pick<BakeryMaster, "variant_group" | "weight_kg" | "food_type" | "is_combo" | "options">>;
 };
 
@@ -247,7 +253,7 @@ function BakeryList({
               <span className="text-[11.5px] text-muted">{list.length} product{list.length === 1 ? "" : "s"}</span>
             </div>
             <div className="overflow-x-auto rounded-xl border border-line">
-              <table className="w-full min-w-[860px] text-[12.5px]">
+              <table className="w-full min-w-[960px] text-[12.5px]">
                 <thead className="bg-surface-2 text-left">
                   <tr>
                     <th className={th}>Product</th>
@@ -256,6 +262,7 @@ function BakeryList({
                     <th className={`${th} text-right`}>Customer pays</th>
                     <th className={`${th} text-right`}>Eggless extra</th>
                     <th className={`${th} text-right`}>Your margin</th>
+                    <th className={th}>Count</th>
                     <th className={th}>Stock</th>
                     <th className={th} />
                   </tr>
@@ -288,6 +295,18 @@ function BakeryList({
                           <td className="whitespace-nowrap px-3 text-right font-extrabold tabular-nums">{money(x.selling_price)}</td>
                           <td className="whitespace-nowrap px-3 text-right tabular-nums text-muted">{x.eggless_extra ? `+${money(x.eggless_extra)}` : "—"}</td>
                           <td className={`whitespace-nowrap px-3 text-right tabular-nums ${x.platform_margin > 0 ? "font-bold text-ok" : "text-muted"}`}>{money(x.platform_margin)}</td>
+                          <td className="whitespace-nowrap px-3" title={x.limit_on ? "Sold in a limited number per day: only this many can be ordered for today. The bakery sets it in its app." : "Pieces ready on the bakery's shelf. It does not limit orders."}>
+                            {x.limit_on ? (
+                              <span className={`font-bold ${(x.ready_qty ?? 0) > 0 ? "text-ink" : "text-bad"}`}>
+                                {(x.ready_qty ?? 0) > 0 ? `${x.ready_qty} left` : "Sold out"}
+                                <span className="ml-1 rounded bg-[#FBEBD6] px-1.5 py-0.5 text-[10px] font-bold text-[#B4620A]">{x.limit_mode === "daily" && x.limit_daily ? `${x.limit_daily} a day` : "Limited"}</span>
+                              </span>
+                            ) : (x.ready_qty ?? 0) > 0 ? (
+                              <span className="text-muted">{x.ready_qty} on shelf</span>
+                            ) : (
+                              <span className="text-muted">—</span>
+                            )}
+                          </td>
                           <td className="whitespace-nowrap px-3">
                             <button title={inStock(x) ? "Mark out of stock" : "Mark in stock"} onClick={() => onStock(x)}>
                               {inStock(x) ? <Chip tone="ok">In stock</Chip> : <Chip tone="bad">Out of stock</Chip>}
@@ -318,7 +337,7 @@ function BakeryList({
           </section>
         );
       })}
-      <div className="text-[11.5px] text-muted">Tap a stock chip to switch it · your margin = customer pays − bakery gets</div>
+      <div className="text-[11.5px] text-muted">Tap a stock chip to switch it · your margin = customer pays − bakery gets · Count: what is on the bakery's shelf; "Limited" sizes sell only that many a day (the bakery sets this in its app)</div>
     </div>
   );
 }

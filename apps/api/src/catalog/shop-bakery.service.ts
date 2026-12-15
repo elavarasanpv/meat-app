@@ -2,10 +2,12 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { CUSTOM_CAKE_PRODUCT_ID, parseSize, sizeLabel, sizeOrder, type ShopBakeryPricesInput, type ShopBakeryProductInput, type ShopComboInput, type ShopFlavourInput } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { CatalogExtrasService, tagKey } from "./catalog-extras.service";
-import { CatalogService, LISTING_COLS, MASTER_COLS, readyToday, type Listing, type Master } from "./catalog.service";
+import { CatalogService, LIMIT_COLS, LISTING_COLS, MASTER_COLS, istToday, readyToday, type Listing, type Master, type StockLimit } from "./catalog.service";
 
 type Actor = { id: string };
-type SizeIn = { price?: number; egglessExtra?: number | null; readyQty?: number | null };
+type SizeIn = { price?: number; egglessExtra?: number | null; readyQty?: number | null; limitDaily?: number | null };
+/** "Limited per day" as the shop app's form sends it, for every size of the product. */
+type LimitIn = { on: boolean; mode?: "manual" | "daily"; time?: string; next?: "tomorrow" | "stop" } | undefined;
 
 /**
  * A bakery looking after its own products from the shop app: adding a
@@ -211,7 +213,11 @@ export class ShopBakeryService {
       .sort((a, b) => (a.category?.sort ?? 999) - (b.category?.sort ?? 999) || a.name.localeCompare(b.name));
   }
 
-  /** For the stock list: which of the shop's products are made to order, and how many of each are ready today. */
+  /**
+   * For the stock list, for every size the shop sells: whether it is made to order, how many are on the
+   * shelf, how many the app sold today, and (0078) whether it is sold in a limited number per day, with
+   * what is already ordered ahead from today's batch and from later ones.
+   */
   async readyList(dealerId: string) {
     const { data, error } = await this.db
       .from("store_products")
@@ -220,11 +226,49 @@ export class ShopBakeryService {
     if (error) throw new BadRequestException(error.message);
     const rows = (data ?? []) as unknown as { master_product_id: string; ready_qty: number | null; ready_day: string | null; master_products: { category_id: string | null; is_combo: boolean } | null }[];
     const ids = rows.map((r) => r.master_product_id);
-    const [{ prep }, own] = await Promise.all([this.categoryPrep(), ids.length ? this.db.from("catalog_timing").select("master_product_id, prep_minutes").in("master_product_id", ids) : Promise.resolve({ data: [] })]);
+    const today = istToday();
+    const day0 = new Date(`${today}T00:00:00+05:30`).toISOString();
+    const [{ prep }, own, limits, booked, sold] = await Promise.all([
+      this.categoryPrep(),
+      ids.length ? this.db.from("catalog_timing").select("master_product_id, prep_minutes").in("master_product_id", ids) : Promise.resolve({ data: [] }),
+      // The three below need migration 0078; before it they read as "nothing limited, nothing booked".
+      this.db.from("store_products").select(`master_product_id, ${LIMIT_COLS}`).eq("dealer_id", dealerId),
+      this.db.from("stock_bookings").select("master_product_id, day, qty").eq("dealer_id", dealerId).gte("day", today),
+      this.db.from("order_items").select("master_product_id, requested_kg, unavailable, booked_day, orders!inner(dealer_id, status, created_at)").eq("orders.dealer_id", dealerId).gte("orders.created_at", day0).not("orders.status", "in", "(CANCELLED,REFUNDED)"),
+    ]);
     const ownPrep = new Map(((own.data ?? []) as { master_product_id: string; prep_minutes: number | null }[]).map((r) => [r.master_product_id, r.prep_minutes]));
+    const limitOf = new Map(((limits.data ?? []) as unknown as ({ master_product_id: string } & StockLimit)[]).map((l) => [l.master_product_id, l]));
+    const soldToday = new Map<string, number>();
+    // Today's sales only: a line ordered from a later batch is counted in "ordered for the coming days".
+    for (const l of (sold.data ?? []) as unknown as { master_product_id: string | null; requested_kg: number; unavailable: boolean; booked_day?: string | null }[]) {
+      if (l.master_product_id && !l.unavailable && (!l.booked_day || l.booked_day === today)) soldToday.set(l.master_product_id, (soldToday.get(l.master_product_id) ?? 0) + Math.ceil(Number(l.requested_kg)));
+    }
+    const bookedToday = new Map<string, number>();
+    const bookedLater = new Map<string, number>();
+    for (const b of (booked.data ?? []) as { master_product_id: string; day: string; qty: number }[]) {
+      const into = b.day === today ? bookedToday : bookedLater;
+      into.set(b.master_product_id, (into.get(b.master_product_id) ?? 0) + Number(b.qty));
+    }
     return rows.map((r) => {
       const minutes = ownPrep.get(r.master_product_id) ?? (r.master_products?.category_id ? prep.get(r.master_products.category_id) : null) ?? 0;
-      return { master_product_id: r.master_product_id, made_to_order: !r.master_products?.is_combo && minutes > 0, ready_qty: readyToday(r).ready_qty ?? 0 };
+      const lim = limitOf.get(r.master_product_id);
+      const limited = !!lim?.limit_on;
+      return {
+        master_product_id: r.master_product_id,
+        // A limited size has a count too, so app builds from before 0078 show its count box as well.
+        made_to_order: limited || (!r.master_products?.is_combo && minutes > 0),
+        ready_qty: readyToday(r).ready_qty ?? 0,
+        sold_today: soldToday.get(r.master_product_id) ?? 0,
+        limited,
+        limit_mode: lim?.limit_mode ?? "manual",
+        limit_daily: lim?.limit_daily ?? null,
+        limit_time: (lim?.limit_time ?? "07:00").slice(0, 5),
+        limit_next: lim?.limit_next ?? "tomorrow",
+        /** "Same every day": today's count is not set yet (it is at limit_time, or when the shop enters it). */
+        count_pending: limited && lim?.limit_mode === "daily" && r.ready_day !== today,
+        booked_today: bookedToday.get(r.master_product_id) ?? 0,
+        booked_later: bookedLater.get(r.master_product_id) ?? 0,
+      };
     });
   }
 
@@ -247,13 +291,17 @@ export class ShopBakeryService {
     if (!lead || lead.vertical_type !== "bakery" || lead.status === "rejected") throw new NotFoundException("Product not found");
     if (lead.scope === "store" && lead.owner_dealer_id !== dealerId) throw new NotFoundException("Product not found");
     const rows = all.filter((r) => r.is_active || r.id === lead.id);
-    const [{ data: ls }, { data: tg }, timing, { prep }] = await Promise.all([
+    const [{ data: ls }, { data: lm }, { data: tg }, timing, { prep }] = await Promise.all([
       this.db.from("store_products").select(LISTING_COLS).eq("dealer_id", dealerId).in("master_product_id", rows.map((r) => r.id)),
+      this.db.from("store_products").select(`master_product_id, ${LIMIT_COLS}`).eq("dealer_id", dealerId).in("master_product_id", rows.map((r) => r.id)),
       this.db.from("master_product_tags").select("tag_id").eq("master_product_id", lead.id),
       this.extras.productTiming(lead.id),
       this.categoryPrep(),
     ]);
     const listings = new Map(((ls ?? []) as unknown as Listing[]).map((l) => [l.master_product_id, readyToday(l)]));
+    const limits = new Map(((lm ?? []) as unknown as ({ master_product_id: string } & StockLimit)[]).map((l) => [l.master_product_id, l]));
+    // The switch is one for the product: on when any size has it on.
+    const anyLimit = [...limits.values()].find((l) => l.limit_on) ?? [...limits.values()][0];
     const order = (r: Master) => {
       const s = parseSize(r.pack_size);
       return s ? sizeOrder(s) : 0;
@@ -275,6 +323,8 @@ export class ShopBakeryService {
       /** The product's own making time; null = it follows its category (category_prep_minutes). */
       prep_minutes: timing.own?.prepMinutes ?? null,
       category_prep_minutes: (lead.category_id ? prep.get(lead.category_id) : null) ?? null,
+      /** Sold in a limited number per day (0078). */
+      limit: { on: !!anyLimit?.limit_on, mode: anyLimit?.limit_mode ?? "manual", time: (anyLimit?.limit_time ?? "07:00").slice(0, 5), next: anyLimit?.limit_next ?? "tomorrow" },
       sizes: [...rows]
         .sort((a, b) => order(a) - order(b))
         .map((r) => {
@@ -283,6 +333,7 @@ export class ShopBakeryService {
             id: r.id,
             pack_size: r.pack_size,
             size: r.variant_group ? parseSize(r.pack_size) : null,
+            limit_daily: limits.get(r.id)?.limit_daily ?? null,
             listing: l
               ? { shop_price: Number(l.shop_price), selling_price: Number(l.selling_price), locked: l.selling_set_by === "admin", eggless_extra: l.eggless_extra == null ? null : Number(l.eggless_extra), ready_qty: l.ready_qty ?? 0, is_active: l.is_active, out_of_stock_until: l.out_of_stock_until }
               : null,
@@ -299,8 +350,14 @@ export class ShopBakeryService {
   }
 
   /** Set (or start) the shop's price of one size, with its eggless extra and ready count. */
-  private async price(dealerId: string, masterId: string, s: SizeIn, actor: Actor) {
-    const extra = { ...(s.egglessExtra !== undefined ? { egglessExtra: s.egglessExtra } : {}), ...(s.readyQty !== undefined ? { readyQty: s.readyQty } : {}) };
+  private async price(dealerId: string, masterId: string, s: SizeIn, actor: Actor, limit?: LimitIn) {
+    const extra = {
+      ...(s.egglessExtra !== undefined ? { egglessExtra: s.egglessExtra } : {}),
+      ...(s.readyQty !== undefined ? { readyQty: s.readyQty } : {}),
+      // "Limited per day" is one switch for the product; each size has its own usual number.
+      ...(limit ? { limitOn: limit.on, ...(limit.mode ? { limitMode: limit.mode } : {}), ...(limit.time ? { limitTime: limit.time } : {}), ...(limit.next ? { limitNext: limit.next } : {}) } : {}),
+      ...(s.limitDaily !== undefined ? { limitDaily: s.limitDaily } : {}),
+    };
     const { data: cur } = await this.db.from("store_products").select(LISTING_COLS).eq("dealer_id", dealerId).eq("master_product_id", masterId).maybeSingle();
     if (!cur) {
       if (s.price === undefined) return;
@@ -340,7 +397,7 @@ export class ShopBakeryService {
     const byLabel = new Map(rows.map((r) => [parseSize(r.pack_size) ? sizeLabel(parseSize(r.pack_size)!) : "", r]));
     for (const s of input.sizes) {
       const row = s.size ? byLabel.get(sizeLabel(s.size)) : rows.find((r) => r.id === keep);
-      if (row) await this.price(dealerId, row.id, s, actor);
+      if (row) await this.price(dealerId, row.id, s, actor, input.limit);
     }
     if (input.isActive !== undefined) await this.show(dealerId, rows.map((r) => r.id), input.isActive);
     return keep;
@@ -390,7 +447,7 @@ export class ShopBakeryService {
     const ids = new Set(all.map((r) => r.id));
     for (const s of input.sizes) {
       if (!ids.has(s.id)) throw new BadRequestException("That size is not of this product");
-      await this.price(dealerId, s.id, s, actor);
+      await this.price(dealerId, s.id, s, actor, input.limit);
     }
     if (input.isActive !== undefined) await this.show(dealerId, [...ids], input.isActive);
     return this.product(dealerId, masterId);

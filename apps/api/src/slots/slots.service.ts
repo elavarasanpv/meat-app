@@ -24,6 +24,8 @@ export type BasketTiming = {
   slowItem: string | null;
   /** The lines the shop gives from its shelf today: ready now. */
   readyItems: string[];
+  /** Lines that come from a later batch of a limited item (sold out for today), not before this time. */
+  laterItems?: { masterProductId: string; at: string }[];
 };
 /** A basket line as the timing needs it: the choices can add time to make. */
 export type TimedLine = { masterProductId: string; qty: number; choices?: Record<string, string>; eggChoice?: "egg" | "eggless" };
@@ -159,12 +161,17 @@ export class SlotsService {
     // With the address the shops are known, so a line a shop has ready on its shelf today is not made to wait
     // (the same question create_section_order() asks). Without it every line counts as made to order.
     const ready = new Set<string>();
+    // A limited item that is sold out for today comes from a later batch: not before this time (0078).
+    const laterAt = new Map<string, string>();
     if (address) {
       const { data: split, error } = await this.db.rpc("section_split", { p_vertical: vertical, p_pincode: address.pincode, p_lat: address.lat, p_lng: address.lng, p_items: lines });
       if (error) throw new BadRequestException(error.message);
-      for (const r of (split ?? []) as { master: string; ready: boolean | null }[]) if (r.ready) ready.add(r.master);
+      for (const r of (split ?? []) as { master: string; ready: boolean | null; later_at?: string | null }[]) {
+        if (r.ready) ready.add(r.master);
+        if (r.later_at) laterAt.set(r.master, r.later_at);
+      }
     }
-    const { data, error } = await this.db.rpc("section_basket_timing", { p_vertical: vertical, p_items: lines.map((l) => ({ ...l, ready: ready.has(l.master_product_id) })) });
+    const { data, error } = await this.db.rpc("section_basket_timing", { p_vertical: vertical, p_items: lines.map((l) => ({ ...l, ready: ready.has(l.master_product_id), later_at: laterAt.get(l.master_product_id) ?? null })) });
     if (error) throw new BadRequestException(error.message);
     const t = (Array.isArray(data) ? data[0] : data) as { earliest_at: string | null; last_day: string | null; day_from: string | null; day_until: string | null; prep_minutes: number | null; large: boolean; bulk: boolean; blocked: string | null; slow_item?: string | null } | null;
     return {
@@ -178,6 +185,7 @@ export class SlotsService {
       blocked: t?.blocked ?? null,
       slowItem: t?.slow_item ?? null,
       readyItems: [...ready],
+      laterItems: [...laterAt].map(([masterProductId, at]) => ({ masterProductId, at })),
     };
   }
 

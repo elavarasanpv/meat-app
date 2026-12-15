@@ -1,13 +1,13 @@
 import { useState } from "react";
-import { Image, Pressable, ScrollView, TextInput, View } from "react-native";
+import { Image, Pressable, ScrollView, Switch, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Icon } from "@/components/Icon";
-import { useBakeryCombos, useBakeryReady, useSetMarketPrice, useSetReady, useSetStock, useStock, type ShopCombo, type StockRow } from "@/hooks/useDealer";
+import { useBakeryCombos, useBakeryReady, useSetLimit, useSetMarketPrice, useSetReady, useSetStock, useStock, type LimitBody, type ReadyRow, type ShopCombo, type StockRow } from "@/hooks/useDealer";
 import { usePullRefresh } from "@/hooks/usePullRefresh";
 import { useLang, useT, type TKey } from "@/i18n";
 import { categoryImage, productImage, subcategoryImage } from "@/lib/images";
 import { parseSize, sizeOrder } from "@thanjozmart/shared";
-import { Btn, Txt, useC } from "@/ui";
+import { Btn, Chip, Txt, useC } from "@/ui";
 
 /** 12 h keeps "out today" true through the evening, back on by morning. */
 const OUT_TODAY_MS = 12 * 3600_000;
@@ -119,15 +119,33 @@ function MarketPrice({ row }: { row: StockRow }) {
   );
 }
 
-/** One size of a bakery product on its card: the size and price, its stock state, and how many are ready today. */
-function SizeLine({ row, first, ready, onReady, onChange }: { row: StockRow; first: boolean; ready?: number; onReady?: (n: number) => void; onChange: (s: State) => void }) {
+/**
+ * One size of a bakery product on its card: the size and price, its stock state, and its count.
+ * The count is what is on the shelf; for a size sold in a limited number per day it is all that
+ * can be ordered for today. The app takes its own orders off; what is sold at the counter the
+ * shop takes off here (−, or "1 sold at shop"), or sets the number outright with a tap on it.
+ */
+function SizeLine({ row, first, ready, info, onReady, onStep, onChange, onLimit }: { row: StockRow; first: boolean; ready?: number; info?: ReadyRow; onReady?: (n: number) => void; /** One sold (−1) or one added (+1). */ onStep?: (by: number) => void; onChange: (s: State) => void; /** Saves the daily limit of this size; missing on a product that cannot have one. */ onLimit?: (body: LimitBody) => Promise<unknown> }) {
   const c = useC();
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [typing, setTyping] = useState<string | null>(null);
   const state = stateOf(row.out_of_stock_until);
   const tone = state === "in" ? c.success : state === "today" ? c.warning : c.danger;
   const count = ready ?? 0;
-  const step = { width: 38, height: 40, alignItems: "center" as const, justifyContent: "center" as const };
+  const limited = !!info?.limited;
+  const sold = info?.sold_today ?? 0;
+  const out = limited && count <= 0;
+  const notes = [
+    sold > 0 ? t("stSoldApp").replace("{n}", String(sold)) : null,
+    limited && (info?.booked_today ?? 0) > 0 ? t("stBookedToday").replace("{n}", String(info!.booked_today)) : null,
+    limited && (info?.booked_later ?? 0) > 0 ? t("stBookedLater").replace("{n}", String(info!.booked_later)) : null,
+  ].filter(Boolean) as string[];
+  const save = () => {
+    const n = Math.min(999, Number((typing ?? "").replace(/[^0-9]/g, "")) || 0);
+    onReady?.(n);
+    setTyping(null);
+  };
   return (
     <View style={{ paddingVertical: 10, gap: 8, borderTopWidth: first ? 0 : 1, borderTopColor: c.border, opacity: row.hidden ? 0.7 : 1 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -137,37 +155,205 @@ function SizeLine({ row, first, ready, onReady, onChange }: { row: StockRow; fir
           {row.hidden ? <Txt bold size={11} color={c.danger} numberOfLines={1}>{t("pHidden")}</Txt> : null}
         </View>
         {/* The stock state; a tap opens the three choices under the line. */}
-        <Pressable onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={{ flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 6, height: 40, paddingHorizontal: 10, borderRadius: 20, borderWidth: 1.5, borderColor: state === "in" ? c.border : tone, backgroundColor: c.surface }}>
+        <Pressable onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={{ flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 6, height: 40, paddingHorizontal: 10, borderRadius: 20, borderWidth: 1.5, borderColor: c.border, backgroundColor: c.surface }}>
           <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: tone }} />
           <Txt bold size={12.5} color={tone} numberOfLines={1} style={{ flexShrink: 1 }}>{t(state === "in" ? "inStock" : state === "today" ? "outToday" : "stockOff")}</Txt>
           <Txt size={10} color={c.muted}>{open ? "▲" : "▼"}</Txt>
         </Pressable>
-        {onReady && state === "in" ? (
-          <View style={{ flexDirection: "row", alignItems: "center", borderRadius: 14, backgroundColor: count > 0 ? c.successBg : c.surface2 }}>
-            <Pressable onPress={() => onReady(Math.max(0, count - 1))} disabled={count <= 0} hitSlop={4} accessibilityRole="button" accessibilityLabel="Less" style={[step, { opacity: count <= 0 ? 0.3 : 1 }]}>
-              <Txt bold size={21} color={c.ink}>−</Txt>
-            </Pressable>
-            <View style={{ minWidth: 34, alignItems: "center" }}>
-              <Txt bold size={16} color={count > 0 ? c.success : c.ink} style={{ lineHeight: 19 }}>{count}</Txt>
-              <Txt size={9.5} color={count > 0 ? c.success : c.muted} numberOfLines={1} style={{ lineHeight: 12 }}>{t("bpReady")}</Txt>
-            </View>
-            <Pressable onPress={() => onReady(Math.min(999, count + 1))} hitSlop={4} accessibilityRole="button" accessibilityLabel="More" style={step}>
-              <Txt bold size={21} color={c.primary}>+</Txt>
-            </Pressable>
-          </View>
-        ) : null}
       </View>
       {open ? <StockSwitch value={state} onChange={(s) => { onChange(s); setOpen(false); }} /> : null}
+      {/* With the stock choices: whether this size is sold in a limited number per day. */}
+      {open && onLimit && info && info.limited !== undefined ? <LimitPanel info={info} onSave={onLimit} onDone={() => setOpen(false)} /> : null}
+      {/* The count, on a line of its own, in plain words: how many there are, one sold, one added. */}
+      {onReady && state === "in" && typing == null ? (
+        <View style={{ gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "stretch", gap: 8 }}>
+            <Pressable
+              onPress={() => (onStep ? onStep(-1) : onReady(Math.max(0, count - 1)))}
+              disabled={count <= 0}
+              accessibilityRole="button"
+              accessibilityLabel={t("stMinus")}
+              style={({ pressed }) => ({ flex: 1, minHeight: 56, borderRadius: 16, borderWidth: 1.5, borderColor: c.border, backgroundColor: pressed ? c.surface2 : c.surface, alignItems: "center", justifyContent: "center", opacity: count <= 0 ? 0.35 : 1 })}
+            >
+              <Txt bold size={22} color={c.ink} style={{ lineHeight: 24 }}>−</Txt>
+              <Txt bold size={12} color={c.ink} numberOfLines={1}>{t("stMinus")}</Txt>
+            </Pressable>
+            <Pressable
+              onPress={() => setTyping(String(count))}
+              accessibilityRole="button"
+              accessibilityLabel={t("stSetCount")}
+              style={{ flex: 1.3, minHeight: 56, borderRadius: 16, backgroundColor: out ? c.tint : count > 0 ? c.successBg : c.surface2, alignItems: "center", justifyContent: "center" }}
+            >
+              <Txt bold size={24} color={out ? c.danger : count > 0 ? c.success : c.ink} style={{ lineHeight: 28 }}>{count}</Txt>
+              <Txt bold size={11.5} color={out ? c.danger : count > 0 ? c.success : c.muted} numberOfLines={1}>{t(limited ? "stLeftToday" : "stOnShelf")}</Txt>
+            </Pressable>
+            <Pressable
+              onPress={() => (onStep ? onStep(1) : onReady(Math.min(999, count + 1)))}
+              accessibilityRole="button"
+              accessibilityLabel={t("stPlus")}
+              style={({ pressed }) => ({ flex: 1, minHeight: 56, borderRadius: 16, borderWidth: 1.5, borderColor: c.primary, backgroundColor: pressed ? c.tint : c.surface, alignItems: "center", justifyContent: "center" })}
+            >
+              <Txt bold size={22} color={c.primary} style={{ lineHeight: 24 }}>+</Txt>
+              <Txt bold size={12} color={c.primary} numberOfLines={1}>{t("stPlus")}</Txt>
+            </Pressable>
+          </View>
+          <Txt size={11.5} muted style={{ textAlign: "center" }}>{t("stTapType")}</Txt>
+        </View>
+      ) : null}
+      {/* Tapped the number: type how many there are now (0 if all are sold, 23 after a batch came in). */}
+      {onReady && state === "in" && typing != null ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Txt size={13} muted style={{ flex: 1 }}>{t(limited ? "stSetLeft" : "stSetShelf")}</Txt>
+          <TextInput
+            value={typing}
+            onChangeText={(v) => setTyping(v.replace(/[^0-9]/g, "").slice(0, 3))}
+            onSubmitEditing={save}
+            autoFocus
+            selectTextOnFocus
+            keyboardType="number-pad"
+            allowFontScaling={false}
+            style={{ width: 70, height: 44, borderRadius: 12, borderWidth: 1.5, borderColor: c.primary, backgroundColor: c.surface, textAlign: "center", fontFamily: "Manrope_700Bold", fontSize: 17, color: c.ink, padding: 0 }}
+          />
+          <Pressable onPress={save} accessibilityRole="button" style={{ height: 44, paddingHorizontal: 16, borderRadius: 22, backgroundColor: c.primary, alignItems: "center", justifyContent: "center" }}>
+            <Txt bold size={14} color="#FFFFFF">{t("save")}</Txt>
+          </Pressable>
+          <Pressable onPress={() => setTyping(null)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Cancel" style={{ width: 36, height: 44, alignItems: "center", justifyContent: "center" }}>
+            <Icon name="x" color={c.muted} size={18} />
+          </Pressable>
+        </View>
+      ) : null}
+      {limited && onReady && state === "in" ? (
+        <View style={{ gap: 6 }}>
+          {info?.count_pending ? (
+            <Txt size={12} color={c.info}>{t("stPending").replace("{t}", clock12(info.limit_time ?? "07:00"))}</Txt>
+          ) : out ? (
+            <Txt bold size={12} color={c.danger}>{t("stSoldOut")} · <Txt size={12} muted>{t(info?.limit_next === "stop" ? "stOutStop" : "stOutTomorrow")}</Txt></Txt>
+          ) : null}
+        </View>
+      ) : null}
+      {notes.length ? <Txt size={12} muted>{notes.join(" · ")}</Txt> : null}
     </View>
   );
 }
+
+/** "07:00" moved by minutes, kept inside the day. */
+const stepTime = (hhmm: string, by: number) => {
+  const [h, m] = hhmm.split(":").map(Number);
+  const at = (((h * 60 + m + by) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(at / 60)).padStart(2, "0")}:${String(at % 60).padStart(2, "0")}`;
+};
+
+/**
+ * "Limited quantity per day" for one size, with the stock choices (it is a stock setting, not part of
+ * the product's details). Off: always on sale. On: only the count can be ordered for today; the shop
+ * says whether it enters the count or it is the same every day, when the batch is ready, and what
+ * happens when it is sold out. Nothing is saved until Save.
+ */
+function LimitPanel({ info, onSave, onDone }: { info: ReadyRow; onSave: (body: LimitBody) => Promise<unknown>; onDone: () => void }) {
+  const c = useC();
+  const t = useT();
+  const [on, setOn] = useState(!!info.limited);
+  const [mode, setMode] = useState<"manual" | "daily">(info.limit_mode ?? "manual");
+  const [daily, setDaily] = useState(info.limit_daily ? String(info.limit_daily) : "");
+  const [time, setTime] = useState(info.limit_time ?? "07:00");
+  const [next, setNext] = useState<"tomorrow" | "stop">(info.limit_next ?? "tomorrow");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const n = Number(daily.replace(/[^0-9]/g, "")) || 0;
+  const needsNumber = on && mode === "daily" && !(n > 0);
+  const changed =
+    on !== !!info.limited ||
+    (on && (mode !== (info.limit_mode ?? "manual") || time !== (info.limit_time ?? "07:00") || next !== (info.limit_next ?? "tomorrow") || (mode === "daily" && n !== (info.limit_daily ?? 0))));
+  const save = async () => {
+    if (needsNumber) return setFailed(t("stErrDaily"));
+    setBusy(true);
+    setFailed(null);
+    try {
+      await onSave({ limitOn: on, limitMode: mode, limitDaily: mode === "daily" && n > 0 ? n : (info.limit_daily ?? null), limitTime: time, limitNext: next });
+      onDone();
+    } catch (e) {
+      setFailed(e instanceof Error && e.message ? e.message : t("error"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const step = { width: 40, height: 44, alignItems: "center" as const, justifyContent: "center" as const };
+  return (
+    <View style={{ gap: 12, padding: 12, borderRadius: 16, borderWidth: 1.5, borderColor: on ? c.primary : c.border, backgroundColor: c.surface }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <View style={{ flex: 1 }}>
+          <Txt bold size={14}>{t("stLimit")}</Txt>
+          <Txt size={12} muted>{t(on ? "stLimitOnHint" : "stLimitOffHint")}</Txt>
+        </View>
+        <Switch value={on} onValueChange={setOn} trackColor={{ true: c.success, false: c.border }} thumbColor="#FFFFFF" />
+      </View>
+      {on ? (
+        <>
+          <View style={{ gap: 6 }}>
+            <Txt bold size={13}>{t("stHowMany")}</Txt>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Chip label={t("stModeManual")} selected={mode === "manual"} onPress={() => setMode("manual")} />
+              <Chip label={t("stModeDaily")} selected={mode === "daily"} onPress={() => setMode("daily")} />
+            </View>
+            <Txt size={12} muted>{t(mode === "daily" ? "stModeDailyHint" : "stModeManualHint")}</Txt>
+          </View>
+          {mode === "daily" ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+              <Txt bold size={13} style={{ flex: 1 }}>{t("stEachDay")}</Txt>
+              <TextInput
+                value={daily}
+                onChangeText={(v) => setDaily(v.replace(/[^0-9]/g, "").slice(0, 4))}
+                keyboardType="number-pad"
+                placeholder="0"
+                placeholderTextColor={c.muted}
+                allowFontScaling={false}
+                style={{ width: 90, height: 44, borderRadius: 12, borderWidth: 1.5, borderColor: failed && needsNumber ? c.danger : c.border, backgroundColor: c.surface, textAlign: "center", fontFamily: "Manrope_700Bold", fontSize: 17, color: c.ink, padding: 0 }}
+              />
+            </View>
+          ) : null}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+            <View style={{ flex: 1 }}>
+              <Txt bold size={13}>{t("stReadyBy")}</Txt>
+              <Txt size={12} muted>{t(mode === "daily" ? "stReadyByDaily" : "stReadyByManual")}</Txt>
+            </View>
+            <View style={{ flexDirection: "row", alignItems: "center", borderRadius: 14, backgroundColor: c.surface2 }}>
+              <Pressable onPress={() => setTime(stepTime(time, -30))} hitSlop={4} accessibilityRole="button" accessibilityLabel="Earlier" style={step}>
+                <Txt bold size={21} color={c.ink}>−</Txt>
+              </Pressable>
+              <Txt bold size={14} style={{ minWidth: 74, textAlign: "center" }}>{clock12(time)}</Txt>
+              <Pressable onPress={() => setTime(stepTime(time, 30))} hitSlop={4} accessibilityRole="button" accessibilityLabel="Later" style={step}>
+                <Txt bold size={21} color={c.primary}>+</Txt>
+              </Pressable>
+            </View>
+          </View>
+          <View style={{ gap: 6 }}>
+            <Txt bold size={13}>{t("stWhenOut")}</Txt>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Chip label={t("stNextTomorrow")} selected={next === "tomorrow"} onPress={() => setNext("tomorrow")} />
+              <Chip label={t("stNextStop")} selected={next === "stop"} onPress={() => setNext("stop")} />
+            </View>
+            <Txt size={12} muted>{t(next === "tomorrow" ? "stNextTomorrowHint" : "stNextStopHint")}</Txt>
+          </View>
+        </>
+      ) : null}
+      {failed ? <Txt size={12} color={c.danger}>{failed}</Txt> : null}
+      {changed ? <Btn label={t("save")} kind="success" loading={busy} onPress={save} /> : null}
+    </View>
+  );
+}
+
+/** "07:00" as the shop reads it: 7:00 AM. */
+const clock12 = (hhmm: string) => {
+  const [h, m] = hhmm.split(":").map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+};
 
 /**
  * A bakery product on the stock list: its photo and name once, then every
  * size it is sold in on a line of its own (price, in stock or out, ready
  * today). A tap on the top opens the product to change it.
  */
-function BakeryProduct({ rows, readyOf, onChange, onReady, onOpen }: { rows: StockRow[]; readyOf: Map<string, number>; onChange: (row: StockRow, s: State) => void; onReady: (row: StockRow, n: number) => void; onOpen: () => void }) {
+function BakeryProduct({ rows, readyOf, infoOf, onChange, onReady, onStep, onLimit, onOpen }: { rows: StockRow[]; readyOf: Map<string, number>; infoOf: Map<string, ReadyRow>; onStep: (row: StockRow, by: number) => void; onLimit: (row: StockRow, body: LimitBody) => Promise<unknown>; onChange: (row: StockRow, s: State) => void; onReady: (row: StockRow, n: number) => void; onOpen: () => void }) {
   const c = useC();
   const t = useT();
   const lang = useLang((s) => s.lang);
@@ -178,6 +364,7 @@ function BakeryProduct({ rows, readyOf, onChange, onReady, onOpen }: { rows: Sto
   const inStock = rows.filter((r) => stateOf(r.out_of_stock_until) === "in").length;
   const readyNow = rows.reduce((n, r) => n + (stateOf(r.out_of_stock_until) === "in" ? (readyOf.get(r.product_id) ?? 0) : 0), 0);
   const toOrder = rows.some((r) => readyOf.has(r.product_id));
+  const limited = rows.some((r) => infoOf.get(r.product_id)?.limited);
   const sub = [sized ? t("bpSizes").replace("{v}", String(rows.length)) : null, inStock < rows.length ? t("bpInStockOf").replace("{v}", `${inStock}/${rows.length}`) : null].filter(Boolean).join(" · ");
   return (
     <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 2 }}>
@@ -188,12 +375,16 @@ function BakeryProduct({ rows, readyOf, onChange, onReady, onOpen }: { rows: Sto
         <View style={{ flex: 1, minWidth: 0 }}>
           <Txt bold size={16} numberOfLines={2}>{name}</Txt>
           {sub ? <Txt size={12} muted numberOfLines={1}>{sub}</Txt> : null}
-          {toOrder ? <Txt bold size={12} color={readyNow > 0 ? c.success : c.muted} numberOfLines={1}>{readyNow > 0 ? t("bpReadyCount").replace("{v}", String(readyNow)) : t("bpReadyOff")}</Txt> : null}
+          {limited ? (
+            <Txt bold size={12} color={readyNow > 0 ? c.success : c.danger} numberOfLines={1}>{t("stLimitTag")} · {readyNow > 0 ? t("stLeftCount").replace("{v}", String(readyNow)) : t("stSoldOut")}</Txt>
+          ) : toOrder ? (
+            <Txt bold size={12} color={readyNow > 0 ? c.success : c.muted} numberOfLines={1}>{readyNow > 0 ? t("bpReadyCount").replace("{v}", String(readyNow)) : t("bpReadyOff")}</Txt>
+          ) : null}
         </View>
         <Icon name="chevronRight" color={c.muted} size={20} />
       </Pressable>
       {rows.map((r) => (
-        <SizeLine key={r.product_id} row={r} first={false} ready={readyOf.get(r.product_id)} onReady={readyOf.has(r.product_id) ? (n) => onReady(r, n) : undefined} onChange={(st) => onChange(r, st)} />
+        <SizeLine key={r.product_id} row={r} first={false} ready={readyOf.get(r.product_id)} info={infoOf.get(r.product_id)} onLimit={(body) => onLimit(r, body)} onStep={(by) => onStep(r, by)} onReady={readyOf.has(r.product_id) ? (n) => onReady(r, n) : undefined} onChange={(st) => onChange(r, st)} />
       ))}
     </View>
   );
@@ -306,7 +497,9 @@ export function StockScreen({ dealerId, canEdit, bakery }: { dealerId: string; c
   // Bakery: the made-to-order items carry a "ready today" count.
   const readyRows = useBakeryReady(!!bakery);
   const setReady = useSetReady();
+  const setLimit = useSetLimit();
   const readyOf = new Map((readyRows.data ?? []).filter((r) => r.made_to_order).map((r) => [r.master_product_id, r.ready_qty]));
+  const infoOf = new Map((readyRows.data ?? []).map((r) => [r.master_product_id, r]));
   const local = (g: { name: string; name_ta: string | null }) => (lang === "ta" && g.name_ta ? g.name_ta : g.name);
 
   // category → sub-category (or "" for none) → rows, in catalogue order
@@ -341,7 +534,7 @@ export function StockScreen({ dealerId, canEdit, bakery }: { dealerId: string; c
       <View style={{ gap: 10 }}>
         {products(rows).map((list) => (
           <View key={list[0].group ?? list[0].product_id} style={{ borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, overflow: "hidden" }}>
-            <BakeryProduct rows={list} readyOf={readyOf} onChange={change} onReady={(row, n) => setReady.mutate({ productId: row.product_id, readyQty: n })} onOpen={() => router.push(`/product/${list[0].product_id}`)} />
+            <BakeryProduct rows={list} readyOf={readyOf} infoOf={infoOf} onStep={(row, by) => setReady.mutate({ productId: row.product_id, step: by })} onLimit={(row, body) => setLimit.mutateAsync({ productId: row.product_id, body })} onChange={change} onReady={(row, n) => setReady.mutate({ productId: row.product_id, readyQty: n })} onOpen={() => router.push(`/product/${list[0].product_id}`)} />
           </View>
         ))}
       </View>

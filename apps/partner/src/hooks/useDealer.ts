@@ -408,8 +408,18 @@ export type BakeryProductDoc = {
   sizes: {
     id: string; pack_size: string | null; size: { qty: number; unit: SizeUnit } | null;
     listing: { shop_price: number; selling_price: number; locked: boolean; eggless_extra: number | null; ready_qty: number; is_active: boolean; out_of_stock_until: string | null } | null;
+    /** "Same every day": the usual number of this size (sent by the API from December 2026). */
+    limit_daily?: number | null;
   }[];
+  /** Sold in a limited number per day (sent by the API from December 2026). */
+  limit?: StockLimit;
 };
+/**
+ * A product sold in a limited number per day. mode: "manual" = the shop enters the count,
+ * "daily" = it is set to the usual number each day at `time` ("07:00"). next: sold out,
+ * "tomorrow" = customers can order from the next batch, "stop" = not until the count is set again.
+ */
+export type StockLimit = { on: boolean; mode: "manual" | "daily"; time: string; next: "tomorrow" | "stop" };
 type SizeBody = { price: number; egglessExtra?: number | null; readyQty?: number | null };
 export type BakeryProductBody = {
   name: string; nameTa: string | null; description: string | null; descriptionTa: string | null;
@@ -448,10 +458,30 @@ export function useBakeryCatalogue(enabled = true) {
   return useQuery<CatalogueItem[]>({ queryKey: ["dealer", "bakeryCatalogue"], enabled, queryFn: () => api("/dealer/catalog/bakery/catalogue") });
 }
 
-export type ReadyRow = { master_product_id: string; made_to_order: boolean; ready_qty: number };
+export type ReadyRow = {
+  master_product_id: string;
+  /** It has a count: made to order, or sold in a limited number per day. */
+  made_to_order: boolean;
+  ready_qty: number;
+  // From December 2026 (older answers leave these out):
+  /** Pieces ordered in the app today. */
+  sold_today?: number;
+  /** Sold in a limited number per day: the count is all that can be ordered for today. */
+  limited?: boolean;
+  limit_mode?: "manual" | "daily";
+  limit_daily?: number | null;
+  limit_time?: string;
+  limit_next?: "tomorrow" | "stop";
+  /** "Same every day": today's count is not set yet. */
+  count_pending?: boolean;
+  /** Ordered ahead from today's batch, and from later ones. */
+  booked_today?: number;
+  booked_later?: number;
+};
 /** Which of the bakery's products are made to order, and how many of each are ready on the shelf today. */
 export function useBakeryReady(enabled: boolean) {
-  return useQuery<ReadyRow[]>({ queryKey: ["dealer", "bakeryReady"], enabled, queryFn: () => api("/dealer/catalog/bakery/ready") });
+  // App orders take pieces off on the server: read the counts again every half minute and whenever Stock opens.
+  return useQuery<ReadyRow[]>({ queryKey: ["dealer", "bakeryReady"], enabled, refetchInterval: 30_000, refetchOnMount: "always", queryFn: () => api("/dealer/catalog/bakery/ready") });
 }
 
 // ───────────── bakery: combos (items sold together at one price) ─────────────
@@ -479,19 +509,40 @@ export function useBakeryCombos(enabled: boolean) {
   return useQuery<{ combos: ShopCombo[]; parts: ComboChoice[] }>({ queryKey: ["dealer", "bakeryCombos"], enabled, queryFn: () => api("/dealer/catalog/bakery/combos") });
 }
 
-/** Set how many of a product are ready today. The list shows the new count at once. */
+/**
+ * Change a product's count: set it outright (readyQty, after counting the shelf), or step it
+ * (step −1 = one sold at the counter, +1 = one more made). Steps go to the server one after another
+ * and each counts from what the count is there, so quick taps are never lost. The list shows the
+ * new count at once.
+ */
 export function useSetReady() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (p: { productId: string; readyQty: number }) => api(`/dealer/catalog/${p.productId}`, { method: "PATCH", body: { readyQty: p.readyQty } }),
+    scope: { id: "stock-count" },
+    mutationFn: (p: { productId: string; readyQty?: number; step?: number }) =>
+      api(`/dealer/catalog/${p.productId}`, { method: "PATCH", body: p.step !== undefined ? { readyStep: p.step } : { readyQty: p.readyQty } }),
     onMutate: async (p) => {
       await qc.cancelQueries({ queryKey: ["dealer", "bakeryReady"] });
       const before = qc.getQueryData<ReadyRow[]>(["dealer", "bakeryReady"]);
-      qc.setQueryData<ReadyRow[]>(["dealer", "bakeryReady"], (rows) => rows?.map((r) => (r.master_product_id === p.productId ? { ...r, ready_qty: p.readyQty } : r)));
+      qc.setQueryData<ReadyRow[]>(["dealer", "bakeryReady"], (rows) =>
+        rows?.map((r) => (r.master_product_id === p.productId ? { ...r, ready_qty: p.step !== undefined ? Math.max(0, r.ready_qty + p.step) : (p.readyQty ?? 0) } : r)),
+      );
       return { before };
     },
     onError: (_e, _p, ctx) => qc.setQueryData(["dealer", "bakeryReady"], ctx?.before),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["dealer", "bakeryReady"] }),
+    // Read the counts back once the last tap is saved.
+    onSettled: () => (qc.isMutating({ mutationKey: undefined }) <= 1 ? qc.invalidateQueries({ queryKey: ["dealer", "bakeryReady"] }) : undefined),
+  });
+}
+
+/** "Limited quantity per day" for one size the shop sells, as the Stock screen saves it. */
+export type LimitBody = { limitOn: boolean; limitMode: "manual" | "daily"; limitDaily: number | null; limitTime: string; limitNext: "tomorrow" | "stop" };
+/** Switch the daily limit of a size on or off, or change how it works. It is a stock setting: nothing about the product itself changes. */
+export function useSetLimit() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (p: { productId: string; body: LimitBody }) => api(`/dealer/catalog/${p.productId}`, { method: "PATCH", body: p.body }),
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ["dealer", "bakeryReady"] }), qc.invalidateQueries({ queryKey: ["dealer", "stock"] })]),
   });
 }
 

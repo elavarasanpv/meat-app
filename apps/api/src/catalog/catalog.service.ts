@@ -118,17 +118,21 @@ export type Listing = {
   eggless_extra: number | null;
   bulk_shop_price: number | null;
   bulk_selling_price: number | null;
-  // ready on the shelf (0075): counts only on ready_day
+  // on the shelf (0075), kept from day to day (0078); ready_day = the day it was last set
   ready_qty: number | null;
   ready_day: string | null;
 };
-type BakeryListingInput = { egglessExtra?: number | null; bulkShopPrice?: number | null; bulkSellingPrice?: number | null; readyQty?: number | null };
+/** "Limited per day" on a listing (0078). Read apart from LISTING_COLS, so nothing else depends on the migration. */
+export type StockLimit = { limit_on: boolean; limit_mode: "manual" | "daily"; limit_daily: number | null; limit_time: string; limit_next: "tomorrow" | "stop" };
+export const LIMIT_COLS = "limit_on, limit_mode, limit_daily, limit_time, limit_next";
+type StockLimitInput = { limitOn?: boolean; limitMode?: "manual" | "daily"; limitDaily?: number | null; limitTime?: string; limitNext?: "tomorrow" | "stop" };
+type BakeryListingInput = { egglessExtra?: number | null; bulkShopPrice?: number | null; bulkSellingPrice?: number | null; readyQty?: number | null; readyStep?: number } & StockLimitInput;
 
-/** Today's date in India: the day a ready count is for. */
-const istToday = () => new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
-/** A listing as it reads today: a ready count set on an earlier day is no longer there. */
+/** Today's date in India: the day a count was set. */
+export const istToday = () => new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+/** A listing's count as it stands: kept from day to day since 0078 (it used to read as none the next day). */
 export function readyToday<T extends { ready_qty: number | null; ready_day: string | null }>(l: T): T {
-  return l.ready_day === istToday() && l.ready_qty ? l : { ...l, ready_qty: null, ready_day: null };
+  return l;
 }
 
 export const MASTER_COLS =
@@ -620,10 +624,22 @@ export class CatalogService {
       .eq("dealer_id", dealerId)
       .order("updated_at", { ascending: false });
     if (error) throw error;
+    // "Limited per day" (0078), read apart: before that migration every listing simply reads as not limited.
+    const { data: lim } = await this.db.from("store_products").select(`master_product_id, ${LIMIT_COLS}`).eq("dealer_id", dealerId);
+    const limits = new Map(((lim ?? []) as unknown as ({ master_product_id: string } & StockLimit)[]).map((l) => [l.master_product_id, l]));
     return (data ?? []).map((row) => {
       const { master_products, ...raw } = row as unknown as Listing & { master_products: Master };
       const listing = readyToday(raw);
-      return { ...listing, product: master_products, platform_margin: money(listing.selling_price - listing.shop_price) };
+      const l = limits.get(listing.master_product_id);
+      return {
+        ...listing,
+        product: master_products,
+        platform_margin: money(listing.selling_price - listing.shop_price),
+        limit_on: !!l?.limit_on,
+        limit_mode: l?.limit_mode ?? "manual",
+        limit_daily: l?.limit_daily ?? null,
+        limit_next: l?.limit_next ?? "tomorrow",
+      };
     });
   }
 
@@ -643,11 +659,22 @@ export class CatalogService {
   private bakeryListing(input: BakeryListingInput, prices: { shop: number; selling: number }, current?: Listing): Record<string, unknown> {
     const patch: Record<string, unknown> = {};
     if (input.egglessExtra !== undefined) patch.eggless_extra = input.egglessExtra;
-    // Ready on the shelf: the count is for today only.
-    if (input.readyQty !== undefined) {
-      patch.ready_qty = input.readyQty || null;
-      patch.ready_day = input.readyQty ? istToday() : null;
+    // On the shelf. Only a changed count is written: the day it was set tells the daily count
+    // ("same every day") that the shop has spoken for today, and a save that leaves it alone must not.
+    if (input.readyQty !== undefined && (input.readyQty ?? 0) !== (current?.ready_qty ?? 0)) {
+      patch.ready_qty = input.readyQty ?? 0;
+      patch.ready_day = istToday();
     }
+    // A step (sold one at the counter, added one) counts from what the count is now, not from what the app last showed.
+    if (input.readyStep !== undefined && input.readyStep !== 0) {
+      patch.ready_qty = Math.min(999, Math.max(0, (current?.ready_qty ?? 0) + input.readyStep));
+      patch.ready_day = istToday();
+    }
+    if (input.limitOn !== undefined) patch.limit_on = input.limitOn;
+    if (input.limitMode !== undefined) patch.limit_mode = input.limitMode;
+    if (input.limitDaily !== undefined) patch.limit_daily = input.limitDaily;
+    if (input.limitTime !== undefined) patch.limit_time = input.limitTime;
+    if (input.limitNext !== undefined) patch.limit_next = input.limitNext;
     const bulkShop = input.bulkShopPrice !== undefined ? input.bulkShopPrice : (current?.bulk_shop_price ?? null);
     if (input.bulkShopPrice !== undefined || input.bulkSellingPrice !== undefined || (current?.bulk_shop_price != null && current.selling_price !== prices.selling)) {
       if (bulkShop == null) {
@@ -670,6 +697,7 @@ export class CatalogService {
     if (m.scope === "store" && m.owner_dealer_id !== dealerId) throw new NotFoundException("Product not found");
     const { data: existing } = await this.db.from("store_products").select(LISTING_COLS).eq("dealer_id", dealerId).eq("master_product_id", m.id).maybeSingle();
     if (existing) throw new ConflictException("This shop already sells it");
+    if (input.limitOn && input.limitMode === "daily" && !input.limitDaily) throw new BadRequestException("Enter how many are made each day");
     const p = this.resolvePrices({ shop: input.shopPrice, selling: input.sellingPrice, mode: input.priceMode, mrp: m.mrp });
     const { data, error } = await this.db
       .from("store_products")
@@ -713,8 +741,17 @@ export class CatalogService {
       }
       patch.price_mode = p.mode;
       Object.assign(patch, this.bakeryListing(input, p, current));
-    } else if (input.egglessExtra !== undefined || input.bulkShopPrice !== undefined || input.bulkSellingPrice !== undefined || input.readyQty !== undefined) {
+    } else if (
+      input.egglessExtra !== undefined || input.bulkShopPrice !== undefined || input.bulkSellingPrice !== undefined || input.readyQty !== undefined || input.readyStep !== undefined ||
+      input.limitOn !== undefined || input.limitMode !== undefined || input.limitDaily !== undefined || input.limitTime !== undefined || input.limitNext !== undefined
+    ) {
       Object.assign(patch, this.bakeryListing(input, { shop: current.shop_price, selling: current.selling_price }, current));
+    }
+    // "Same every day" needs its number.
+    if (patch.limit_on !== undefined || patch.limit_mode !== undefined || patch.limit_daily !== undefined) {
+      const { data: lim } = await this.db.from("store_products").select(LIMIT_COLS).eq("dealer_id", dealerId).eq("master_product_id", masterId).maybeSingle();
+      const now = { ...(lim as unknown as StockLimit | null), ...patch } as Partial<StockLimit>;
+      if (now.limit_on && now.limit_mode === "daily" && !now.limit_daily) throw new BadRequestException("Enter how many are made each day");
     }
     if (input.outOfStockUntil !== undefined) patch.out_of_stock_until = input.outOfStockUntil;
     if (input.stockQty !== undefined) patch.stock_qty = input.stockQty;

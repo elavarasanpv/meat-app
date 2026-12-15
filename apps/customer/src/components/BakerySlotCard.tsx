@@ -39,6 +39,9 @@ export function BakerySlotCard({ slots, slot, timing, loading, onPick }: { slots
   const slowName = slow ? `${localName({ name: slow.name, name_ta: slow.nameTa })}${slowPicks ? ` (${slowPicks})` : ""}` : null;
   const first = slots?.[0];
   const fromShelf = !prep && (timing?.readyItems?.length ?? 0) > 0;
+  // A limited item that is sold out for today: the order comes from its next batch.
+  const laterLine = timing?.laterItems?.length ? items.find((i) => timing.laterItems!.some((l) => l.masterProductId === i.productId)) : undefined;
+  const laterName = laterLine ? localName({ name: laterLine.name, name_ta: laterLine.nameTa }) : null;
 
   return (
     <View style={{ borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, padding: 14, gap: 12 }}>
@@ -62,6 +65,17 @@ export function BakerySlotCard({ slots, slot, timing, loading, onPick }: { slots
             {t("bk_waitsFor", { name: slowName, time: prep })}
             {items.length > 1 ? ` ${t("bk_waitsOthers")}` : ""}
           </AppText>
+        </View>
+      ) : null}
+
+      {laterName && !timing?.blocked ? (
+        <View style={{ gap: 3, padding: 12, borderRadius: 14, backgroundColor: c.tintSoft, borderWidth: 1, borderColor: c.tint }}>
+          {first && !(prep && slowName) ? (
+            <AppText variant="bodyBold" style={{ fontSize: 13.5, lineHeight: 19 }}>
+              {t("bk_earliest")}: {dayLabel(first.startsAt, names)} · {slotWindow(first.startsAt, first.endsAt)}
+            </AppText>
+          ) : null}
+          <AppText variant="caption" muted style={{ lineHeight: 18 }}>{t("bk_laterLine", { name: laterName })}</AppText>
         </View>
       ) : null}
 

@@ -121,7 +121,10 @@ export default function BakeryItemScreen() {
   const combo = size.is_combo ? comboView(catalog.data, size) : null;
   const timed = combo ? { ...size, prep_minutes: combo.minutes } : size;
   const madeToOrder = (timed.prep_minutes ?? 0) > 0;
-  const shelf = madeToOrder && fromShelf(size, qty, { choices, eggChoice: egg });
+  // Sold in a limited number per day: what is left today, and whether today's are gone but the next batch can be ordered.
+  const left = size.stock_left ?? null;
+  const later = !!size.stock_later && size.in_stock;
+  const shelf = (madeToOrder || (left != null && left > 0)) && fromShelf(size, qty, { choices, eggChoice: egg });
   const makeMin = makeMinutes(timed, qty, { choices, eggChoice: egg });
   const onShelf = madeToOrder && !size.is_combo && Number(size.ready_qty ?? 0) > 0;
   const total = Math.round(each * qty);
@@ -241,13 +244,17 @@ export default function BakeryItemScreen() {
 
               {/* When it can be ready */}
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                {shelf ? <Pill icon="check" text={t("bk_readyNow")} bg={c.successBg} fg={c.successText} /> : makeMin > 0 ? <Pill icon="clock" text={t("bk_readyIn", { time: prepWords(makeMin, hourWords) })} bg={c.tint} fg={c.primary} /> : null}
+                {later ? <Pill text={t("bk_soldOutToday")} bg={c.tint} fg={c.primary} /> : null}
+                {later ? <Pill icon="clock" text={t("bk_orderTomorrow")} bg={c.surface2} fg={c.ink} /> : null}
+                {!later && left != null && left > 0 && left <= 10 ? <Pill text={t("bk_onlyLeft", { n: left })} bg={c.tint} fg={c.primary} /> : null}
+                {later ? null : shelf ? <Pill icon="check" text={t("bk_readyNow")} bg={c.successBg} fg={c.successText} /> : makeMin > 0 ? <Pill icon="clock" text={t("bk_readyIn", { time: prepWords(makeMin, hourWords) })} bg={c.tint} fg={c.primary} /> : null}
                 {!shelf && size.same_day_until && clock(size.same_day_until) ? <Pill text={t("bk_orderBy", { time: clock(size.same_day_until)! })} bg={c.surface2} fg={c.ink} /> : null}
                 {size.sell_from && size.sell_until ? <Pill text={t("bk_soldBetween", { from: clock(size.sell_from)!, until: clock(size.sell_until)! })} bg={c.surface2} fg={c.ink} /> : null}
                 {!shelf && days > 0 ? <Pill text={t(days === 1 ? "bk_noticeDay" : "bk_noticeDays", { n: days })} bg={c.surface2} fg={c.ink} /> : null}
               </View>
+              {later ? <AppText variant="caption" muted style={{ lineHeight: 17, marginTop: -8 }}>{t("bk_laterNote")}</AppText> : null}
               {/* Some are ready, but not the way this one is picked: say which one is, so the wait is no surprise. */}
-              {onShelf && !shelf ? (
+              {onShelf && !shelf && left == null ? (
                 <AppText variant="caption" muted style={{ lineHeight: 17, marginTop: -8 }}>
                   {Number(size.ready_qty) < qty
                     ? t("bk_readyOnlyN", { n: Number(size.ready_qty) })
@@ -440,7 +447,7 @@ export default function BakeryItemScreen() {
                 {same ? (
                   <Button label={`${t("viewCart")} · ₹ ${basketTotal}`} icon="cart" onPress={() => router.push("/bakery/cart")} />
                 ) : (
-                  <Button label={size.in_stock ? `${t(line ? "bk_updateCart" : "addToCart")} · ₹ ${total}` : t("outOfStock")} icon="cart" disabled={!size.in_stock} onPress={addToCart} />
+                  <Button label={size.in_stock ? `${t(line ? "bk_updateCart" : "addToCart")} · ₹ ${total}` : t(left === 0 ? "bk_soldOutToday" : "outOfStock")} icon="cart" disabled={!size.in_stock} onPress={addToCart} />
                 )}
               </View>
             </View>
