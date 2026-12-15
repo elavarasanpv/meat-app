@@ -5,7 +5,16 @@
     <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
     <!-- viewport-fit=cover: draw under the iPhone notch and home bar (the app keeps clear of them with safe areas).
          maximum-scale=1: iPhone Safari stops zooming in when a text box is tapped; pinch-zoom still works. -->
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <meta id="viewport" name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <script>
+      // viewport-fit=cover only when opened from the Home Screen (full screen, so the app must keep clear
+      // of the notch and home bar itself). In a Safari tab the toolbars already do that, but newer Safari
+      // still reports their size as safe-area insets, which the app would add as empty bands at top and bottom.
+      (function () {
+        var standalone = window.navigator.standalone === true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+        if (!standalone) document.getElementById("viewport").setAttribute("content", "width=device-width, initial-scale=1, maximum-scale=1");
+      })();
+    </script>
     <title>Thanjozmart</title>
     <meta name="description" content="Meat and groceries from shops near you, at your door." />
     <meta name="theme-color" content="#FBF7F3" />
