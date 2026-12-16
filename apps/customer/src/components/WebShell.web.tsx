@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { create } from "zustand";
 import { Alert, Pressable, View, type AlertButton } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "./AppText";
@@ -78,17 +79,34 @@ const SNOOZE_DAYS = 3;
 const snoozed = () => Number(localStorage.getItem(SNOOZE_KEY) ?? 0) > Date.now();
 const snooze = () => localStorage.setItem(SNOOZE_KEY, String(Date.now() + SNOOZE_DAYS * 86_400_000));
 
-type Card = "add-ios" | "install" | "push" | null;
+type Card = "add-ios" | "add-android" | "install" | "push" | null;
 
-function pickCard(): Card {
-  if (snoozed()) return null;
-  const push = webPushState();
-  if (!isStandalone()) {
-    if (isIos()) return "add-ios";
-    if (installEvent) return "install";
-  }
-  return push === "ask" ? "push" : null;
+/** Which browser's steps to show for "Add to Home Screen" on iPhone. */
+function iosBrowser(): "safari" | "chrome" | "other" {
+  const ua = navigator.userAgent;
+  if (/CriOS/.test(ua)) return "chrome";
+  if (/FxiOS|EdgiOS|OPiOS/.test(ua)) return "other";
+  return "safari";
 }
+
+const STEPS = { safari: "webAddSteps", chrome: "webAddStepsChrome", other: "webAddStepsOther" } as const;
+
+/** `asked`: the person tapped "Add to Home Screen" in Profile, so show it even if snoozed. */
+function pickCard(asked = false): Card {
+  if (!asked && snoozed()) return null;
+  if (!isStandalone()) {
+    if (installEvent) return "install";
+    if (isIos()) return "add-ios";
+    if (asked) return "add-android";
+  }
+  return webPushState() === "ask" ? "push" : null;
+}
+
+/** Profile's "Add to Home Screen" row opens the card through this. */
+const useCardRequest = create<{ n: number }>(() => ({ n: 0 }));
+export const openInstallCard = () => useCardRequest.setState((s) => ({ n: s.n + 1 }));
+/** Whether that row is worth showing: not already opened from the Home Screen. */
+export const canAddToHomeScreen = () => !isStandalone();
 
 export function WebShell({ signedIn }: { signedIn: boolean }) {
   const { c } = useTheme();
@@ -104,6 +122,12 @@ export function WebShell({ signedIn }: { signedIn: boolean }) {
     const id = setTimeout(() => setCard(pickCard()), 4000);
     return () => clearTimeout(id);
   }, [signedIn, splashDone]);
+
+  // Asked for from Profile: at once, snoozed or not.
+  const asked = useCardRequest((s) => s.n);
+  useEffect(() => {
+    if (asked) setCard(pickCard(true));
+  }, [asked]);
 
   if (!card) return null;
 
@@ -137,9 +161,11 @@ export function WebShell({ signedIn }: { signedIn: boolean }) {
           <AppText variant="title" style={{ flex: 1, fontSize: 18 }}>{title}</AppText>
         </View>
         <AppText variant="body" muted>{body}</AppText>
-        {card === "add-ios" ? (
+        {card === "add-ios" || card === "add-android" ? (
           <View style={{ padding: 12, borderRadius: 14, backgroundColor: c.tint }}>
-            <AppText variant="bodyBold">{t("webAddSteps")}</AppText>
+            <AppText variant="bodyBold">
+              {t(card === "add-android" ? "webAddStepsAndroid" : STEPS[iosBrowser()])}
+            </AppText>
           </View>
         ) : null}
         {card === "push" ? <Button label={t("webPushOn")} onPress={turnOn} loading={busy} /> : null}

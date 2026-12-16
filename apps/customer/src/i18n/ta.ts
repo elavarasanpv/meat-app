@@ -920,5 +920,10 @@ export const ta: Record<keyof typeof en, string> = {
   webPushTitle: "ஆர்டர் அறிவிப்புகளைப் பெறுக",
   webPushBody: "உங்கள் ஆர்டர் ஏற்கப்பட்டதும், பேக் ஆனதும், வாசலுக்கு வந்ததும் சொல்வோம்.",
   webPushOn: "இயக்கு",
+  webAddStepsChrome: "Chrome-ல் முகவரிப் பட்டையின் வலதுபுறம் உள்ள Share பொத்தானை (அம்புக்குறியுடன் கூடிய சதுரம்) தட்டவும், அல்லது ••• பிறகு Share; பிறகு “Add to Home Screen”.",
+  webAddStepsOther: "உங்கள் பிரவுசர் மெனுவில் Share-ஐத் தட்டி, “Add to Home Screen” என்பதைத் தேர்ந்தெடுக்கவும். அது இல்லையென்றால் இந்தப் பக்கத்தை Safari-யில் திறக்கவும்.",
+  webAddStepsAndroid: "உங்கள் பிரவுசர் மெனுவில் (⋮) “Add to Home screen” அல்லது “Install app”-ஐத் தட்டவும்.",
+  webAddRow: "முகப்புத் திரையில் சேர்க்கவும்",
+  webAddRowSub: "ஆப் போலவே திறக்கும், ஆர்டர் அறிவிப்புகளுடன்",
   webNotNow: "இப்போது வேண்டாம்",
 };

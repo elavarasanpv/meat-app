@@ -931,5 +931,10 @@ export const en = {
   webPushTitle: "Get order updates",
   webPushBody: "We will tell you when your order is accepted, packed and at your door.",
   webPushOn: "Turn on",
+  webAddStepsChrome: "In Chrome, tap Share (the square with an arrow) at the right of the address bar, or ••• then Share, then “Add to Home Screen”.",
+  webAddStepsOther: "Tap Share in your browser's menu, then “Add to Home Screen”. If you don't see it, open this page in Safari.",
+  webAddStepsAndroid: "In your browser's menu (⋮), tap “Add to Home screen” or “Install app”.",
+  webAddRow: "Add to Home Screen",
+  webAddRowSub: "Opens like an app, with order updates",
   webNotNow: "Not now",
 };
