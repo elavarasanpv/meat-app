@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Pressable, View } from "react-native";
 import { AppText } from "./AppText";
 import { Icon } from "./Icon";
-import { canAddToHomeScreen, openInstallCard } from "./WebShell.web";
+import { canAddToHomeScreen, explainPushResult, openInstallCard } from "./WebShell.web";
 import { enableWebPush, webPushState, type WebPushState } from "@/lib/push.web";
 import { useT } from "@/i18n";
 import { useTheme } from "@/theme";
@@ -29,8 +29,10 @@ export function WebInstallRow() {
 
   const turnOn = async () => {
     setBusy(true);
-    setPush(await enableWebPush());
+    const result = await enableWebPush();
+    setPush(result.state);
     setBusy(false);
+    explainPushResult(result, t);
   };
   const sub = push === "on" ? t("webPushRowOn") : push === "blocked" ? t("webPushRowBlocked") : t("webPushBody");
   return (

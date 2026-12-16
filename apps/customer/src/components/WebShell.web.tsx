@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "./AppText";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
-import { enableWebPush, isIos, isStandalone, serviceWorker, webPushState } from "@/lib/push.web";
+import { enableWebPush, type EnableResult, isIos, isStandalone, serviceWorker, webPushState } from "@/lib/push.web";
 import { selfHandled } from "@/hooks/useKeyboard.web";
 import { useSplashDone } from "@/store/splash";
 // Loaded at start so its first-tap unlock is in place before any order sound is needed.
@@ -102,6 +102,14 @@ function pickCard(asked = false): Card {
   return webPushState() === "ask" ? "push" : null;
 }
 
+/** After "Turn on": say plainly when it didn't work (closed popup, switched off in Settings, or a fault, with its detail for support). */
+export function explainPushResult(r: EnableResult, t: ReturnType<typeof useT>) {
+  if (r.state === "on" && !r.problem) return;
+  if (r.state === "blocked") window.alert(t("webPushRowBlocked"));
+  else if (r.problem === "dismissed") window.alert(t("webPushDismissed"));
+  else window.alert(`${t("webPushFailed")}\n\n(${r.problem ?? r.state})`);
+}
+
 /** Profile's "Add to Home Screen" row opens the card through this. */
 const useCardRequest = create<{ n: number }>(() => ({ n: 0 }));
 export const openInstallCard = () => useCardRequest.setState((s) => ({ n: s.n + 1 }));
@@ -137,9 +145,10 @@ export function WebShell({ signedIn }: { signedIn: boolean }) {
   };
   const turnOn = async () => {
     setBusy(true);
-    await enableWebPush();
+    const result = await enableWebPush();
     setBusy(false);
     setCard(null);
+    explainPushResult(result, t);
   };
   const install = async () => {
     await installEvent?.prompt().catch(() => {});

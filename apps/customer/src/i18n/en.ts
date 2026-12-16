@@ -938,5 +938,7 @@ export const en = {
   webAddRowSub: "Opens like an app, with order updates",
   webPushRowOn: "On. You get a notification at each step of your order.",
   webPushRowBlocked: "Turned off for this app. Switch on in iPhone Settings → Notifications → Thanjozmart.",
+  webPushDismissed: "Notifications are not on yet. Tap Turn on again and choose Allow.",
+  webPushFailed: "Couldn't turn on notifications. Please try again.",
   webNotNow: "Not now",
 };

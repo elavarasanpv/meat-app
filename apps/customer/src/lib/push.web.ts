@@ -69,10 +69,12 @@ async function subscription() {
 async function save(token: string) {
   const { data: session } = await supabase.auth.getSession();
   const uid = session.session?.user.id;
-  if (!uid) return;
+  if (!uid) throw new Error("not signed in");
   // This browser alerts only the account signed in on it; plain save if the database function isn't there.
   const { error } = await supabase.rpc("claim_push_token", { p_token: token, p_platform: "web" });
-  if (error) await supabase.from("push_tokens").upsert({ profile_id: uid, token, platform: "web", updated_at: new Date().toISOString() });
+  if (!error) return;
+  const { error: upsertError } = await supabase.from("push_tokens").upsert({ profile_id: uid, token, platform: "web", updated_at: new Date().toISOString() });
+  if (upsertError) throw new Error(`save: ${upsertError.message}`);
 }
 
 async function subscribeAndSave(): Promise<{ token: string | null; reason?: string }> {
@@ -94,16 +96,26 @@ export async function registerForPush(_channelName?: string): Promise<{ token: s
   }
 }
 
-/** From a tap ("Turn on"): asks for permission, then subscribes. */
-export async function enableWebPush(): Promise<WebPushState> {
+export type EnableResult = {
+  state: WebPushState;
+  /** Why it isn't on: "dismissed" (the popup was closed without Allow) or what failed while subscribing. */
+  problem?: string;
+};
+
+/** From a tap ("Turn on"): asks for permission, then subscribes. Says what went wrong, so the screen can tell the person. */
+export async function enableWebPush(): Promise<EnableResult> {
+  const before = webPushState();
+  if (before !== "ask" && before !== "on") return { state: before };
   try {
-    if (webPushState() !== "ask") return webPushState();
-    const answer = await Notification.requestPermission();
-    if (answer === "granted") await subscribeAndSave();
-  } catch {
-    /* fall through to the current state */
+    // Nothing may be awaited before this: iPhone shows the popup only straight from the tap.
+    const answer = before === "on" ? "granted" : await Notification.requestPermission();
+    if (answer === "default") return { state: webPushState(), problem: "dismissed" };
+    if (answer !== "granted") return { state: webPushState() };
+    const { token, reason } = await subscribeAndSave();
+    return token ? { state: webPushState() } : { state: webPushState(), problem: reason ?? "no subscription" };
+  } catch (e) {
+    return { state: webPushState(), problem: (e as Error)?.message || String(e) };
   }
-  return webPushState();
 }
 
 /** Signing out: this browser stops getting the leaving account's notifications. */
