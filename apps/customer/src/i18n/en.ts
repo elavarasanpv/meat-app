@@ -936,5 +936,7 @@ export const en = {
   webAddStepsAndroid: "In your browser's menu (⋮), tap “Add to Home screen” or “Install app”.",
   webAddRow: "Add to Home Screen",
   webAddRowSub: "Opens like an app, with order updates",
+  webPushRowOn: "On. You get a notification at each step of your order.",
+  webPushRowBlocked: "Turned off for this app. Switch on in iPhone Settings → Notifications → Thanjozmart.",
   webNotNow: "Not now",
 };

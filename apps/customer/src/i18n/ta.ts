@@ -925,5 +925,7 @@ export const ta: Record<keyof typeof en, string> = {
   webAddStepsAndroid: "உங்கள் பிரவுசர் மெனுவில் (⋮) “Add to Home screen” அல்லது “Install app”-ஐத் தட்டவும்.",
   webAddRow: "முகப்புத் திரையில் சேர்க்கவும்",
   webAddRowSub: "ஆப் போலவே திறக்கும், ஆர்டர் அறிவிப்புகளுடன்",
+  webPushRowOn: "இயக்கத்தில் உள்ளது. உங்கள் ஆர்டரின் ஒவ்வொரு படியிலும் அறிவிப்பு வரும்.",
+  webPushRowBlocked: "இந்த ஆப்பிற்கு அணைக்கப்பட்டுள்ளது. iPhone Settings → Notifications → Thanjozmart-ல் இயக்கவும்.",
   webNotNow: "இப்போது வேண்டாம்",
 };
