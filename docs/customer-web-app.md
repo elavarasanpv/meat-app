@@ -8,13 +8,13 @@ On the web the app loads these files instead of the phone versions. Android neve
 
 | File | What it does on the web |
 |---|---|
-| `apps/customer/src/web/maps.web.tsx` | Maps drawn with Mapbox, with India's official borders (worldview "IN"). The 3 map screens (set location, address form, order tracking) use it unchanged. |
-| `apps/customer/src/lib/geocode.web.ts` | Names the spot under the pin and finds a typed village, using Mapbox. The rule "near a served area's centre counts as that area" is shared with Android. |
+| `apps/customer/src/web/maps.web.tsx` | Maps drawn with Google Maps (JavaScript API), with India's official borders (`region=IN`). `src/web/google.web.ts` loads Google once, when first needed. The 3 map screens (set location, address form, order tracking) use it unchanged. |
+| `apps/customer/src/lib/geocode.web.ts` | Names the spot under the pin and finds a typed village, using Google's geocoder through the JavaScript API. The rule "near a served area's centre counts as that area" is shared with Android. |
 | `apps/customer/src/lib/push.web.ts` | Web Push. The browser's subscription is saved in `push_tokens` with `platform = "web"`. No database change was needed. |
 | `apps/customer/src/lib/sounds.web.ts` | Order sounds that iPhone Safari allows after the first tap. |
 | `apps/customer/src/components/WebShell.web.tsx` | Turns on the background helper (service worker). Makes pop-up messages work, fits the app above the keyboard, and shows the "Add to Home Screen" and "Turn on order updates" card. |
 | `apps/customer/public/` | Page settings: Home Screen name, icons and theme colour (`manifest.webmanifest`), iPhone settings (`index.html`) and the service worker (`sw.js`). |
-| `apps/customer/metro.config.js` | On web only, swaps in the Mapbox maps and a browser-safe copy of one library. |
+| `apps/customer/metro.config.js` | On web only, swaps in the Google web maps and a browser-safe copy of one library. |
 
 The API (`apps/api/src/push/push.service.ts`) sends to web subscriptions next to the Expo pushes. It sends only when the VAPID keys are set. The live API ignores web rows until this version is deployed.
 
@@ -22,7 +22,7 @@ The API (`apps/api/src/push/push.service.ts`) sends to web subscriptions next to
 
 1. Set these in `apps/customer/.env` (git ignores this file):
 
-   - `EXPO_PUBLIC_MAPBOX_TOKEN=pk.…`: your Mapbox public token.
+   - `EXPO_PUBLIC_GOOGLE_MAPS_WEB_KEY=…`: the Google browser key (see "Google Maps key" below).
    - `EXPO_PUBLIC_VAPID_PUBLIC_KEY=…`: the public key from `apps/api/.env`.
 
 2. Set the push keys in `apps/api/.env`: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`. To make a pair:
@@ -87,9 +87,10 @@ If you refresh while on an inner page (for example an order), the local server s
 
 ## Going live later (not done)
 
-1. **Mapbox**
-   1. Make a public token.
-   2. Under "URL restrictions", allow only the web app's address, for example `https://app.thanjozmart.com`.
+1. **Google Maps key** (Google Cloud, the same project as the Android key)
+   1. Enable **Maps JavaScript API** and **Geocoding API**.
+   2. Create a new API key, `Thanjozmart web`. Application restrictions: **Websites**, `https://app.thanjozmart.com/*` and `http://localhost:8081/*`. API restrictions: those two APIs.
+   3. The Android key can't be reused: it is limited to the Android app.
 2. **Push keys**
    1. Make one VAPID pair, as above.
    2. On Render, add `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` (`mailto:` plus your email, or the website address).
@@ -108,7 +109,7 @@ If you refresh while on an inner page (for example an order), the local server s
      - `EXPO_PUBLIC_SUPABASE_ANON_KEY`
      - `EXPO_PUBLIC_API_URL=https://api.thanjozmart.com`
      - `EXPO_PUBLIC_IMAGE_CDN`
-     - `EXPO_PUBLIC_MAPBOX_TOKEN`
+     - `EXPO_PUBLIC_GOOGLE_MAPS_WEB_KEY`
      - `EXPO_PUBLIC_VAPID_PUBLIC_KEY`
    - **Rewrite:** every path that isn't a file goes to `/index.html`, so links to inner pages open.
    - **Header:** `/sw.js` gets `Cache-Control: no-cache`, so phones pick up a new version.

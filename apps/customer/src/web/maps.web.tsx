@@ -1,13 +1,13 @@
+/// <reference types="google.maps" />
 /**
  * The web app's maps: the parts of react-native-maps our screens use
  * (MapView, Marker, MarkerAnimated, Polyline, AnimatedRegion), drawn with
- * Mapbox GL. metro.config.js hands this file out for "react-native-maps" on
- * web only, so the three map screens run unchanged and Android keeps Google Maps.
+ * Google Maps' JavaScript API, the same maps as the Android app.
+ * metro.config.js hands this file out for "react-native-maps" on web only,
+ * so the three map screens run unchanged and Android is untouched.
  *
- * Borders follow India's official map (worldview "IN"). Zoom levels are given
- * and taken in Google's numbers (Mapbox's are one lower), so screen code that
- * steps or clamps the zoom behaves as it does on Android.
- * Mapbox itself (~450 KB) loads only when a map first opens.
+ * Borders follow India's official map (loaded with region=IN, see google.web.ts).
+ * Google loads only when a map first opens.
  */
 import {
   createContext,
@@ -22,26 +22,10 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Image, Text, View, type ImageSourcePropType, type StyleProp, type ViewStyle } from "react-native";
-import type { GeoJSONSource, LngLatBoundsLike, Map as MbMap, Marker as MbMarker } from "mapbox-gl";
-import "mapbox-gl/dist/mapbox-gl.css";
+import { GOOGLE_KEY, loadGoogle, onAuthFailure } from "./google.web";
 
-type MapboxModule = typeof import("mapbox-gl");
-
-const TOKEN = process.env.EXPO_PUBLIC_MAPBOX_TOKEN ?? "";
-const STYLES = {
-  standard: "mapbox://styles/mapbox/streets-v12",
-  hybrid: "mapbox://styles/mapbox/satellite-streets-v12",
-} as const;
-/** Mapbox draws 512 px tiles where Google draws 256 px ones: the same view is one zoom level lower. */
-const ZOOM_SHIFT = 1;
-
-let loading: Promise<MapboxModule> | null = null;
-function loadMapbox() {
-  loading ??= import("mapbox-gl").then((m) => {
-    return ((m as unknown as { default?: MapboxModule }).default ?? m) as MapboxModule;
-  });
-  return loading;
-}
+type Maps = typeof google.maps;
+type GMap = google.maps.Map;
 
 export const PROVIDER_GOOGLE = "google";
 export const PROVIDER_DEFAULT = undefined;
@@ -51,90 +35,37 @@ export type Region = LatLng & { latitudeDelta: number; longitudeDelta: number };
 type Camera = { center: LatLng; zoom: number; heading: number; pitch: number; altitude?: number };
 type EdgePadding = { top: number; right: number; bottom: number; left: number };
 
-const toLngLat = (p: LatLng): [number, number] => [p.longitude, p.latitude];
+const toGoogle = (p: LatLng) => ({ lat: p.latitude, lng: p.longitude });
+/** Where the map starts when a screen gives no place: Chettikulam. */
+const HOME = { lat: 8.2426, lng: 77.6759 };
 
-function regionBounds(r: Region): LngLatBoundsLike {
-  return [
-    [r.longitude - r.longitudeDelta / 2, r.latitude - r.latitudeDelta / 2],
-    [r.longitude + r.longitudeDelta / 2, r.latitude + r.latitudeDelta / 2],
-  ];
-}
-
-function regionOf(map: MbMap): Region {
-  const c = map.getCenter();
-  const b = map.getBounds();
+function regionBounds(r: Region): google.maps.LatLngBoundsLiteral {
   return {
-    latitude: c.lat,
-    longitude: c.lng,
-    latitudeDelta: b ? b.getNorth() - b.getSouth() : 0,
-    longitudeDelta: b ? b.getEast() - b.getWest() : 0,
+    south: r.latitude - r.latitudeDelta / 2,
+    north: r.latitude + r.latitudeDelta / 2,
+    west: r.longitude - r.longitudeDelta / 2,
+    east: r.longitude + r.longitudeDelta / 2,
   };
 }
 
-/** "#E4461F40" (8-digit hex, as react-native-maps takes it) → rgba(), which Mapbox understands. */
-function cssColor(color: string) {
-  const m = /^#([0-9a-f]{6})([0-9a-f]{2})$/i.exec(color);
-  if (!m) return color;
-  const n = parseInt(m[1], 16);
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${(parseInt(m[2], 16) / 255).toFixed(3)})`;
+function regionOf(map: GMap): Region {
+  const c = map.getCenter();
+  const b = map.getBounds();
+  return {
+    latitude: c?.lat() ?? 0,
+    longitude: c?.lng() ?? 0,
+    latitudeDelta: b ? b.getNorthEast().lat() - b.getSouthWest().lat() : 0,
+    longitudeDelta: b ? b.getNorthEast().lng() - b.getSouthWest().lng() : 0,
+  };
 }
 
-// ───────────────────────── lines (Polyline) ─────────────────────────
-
-type LineSpec = { coords: LatLng[]; color: string; width: number; dash?: number[]; z: number; cap: "round" | "butt" | "square"; join: "round" | "bevel" | "miter" };
-
-/** Lines live in the map's style, which a Map ⇄ Satellite switch throws away: keep them here and redraw. */
-class Lines {
-  private specs = new Map<string, LineSpec>();
-  /** Our own flag: Mapbox's isStyleLoaded() also waits for tiles, which would skip drawing. */
-  private ready = false;
-  constructor(private map: MbMap) {}
-
-  styleLoaded() {
-    this.ready = true;
-    this.draw();
-  }
-  styleChanging() {
-    this.ready = false;
-  }
-  /** The map is being taken down (leaving the screen): lines unmount after it, so they must not touch it. */
-  destroy() {
-    this.ready = false;
-    this.specs.clear();
-  }
-
-  set(id: string, spec: LineSpec) {
-    this.specs.set(id, spec);
-    this.draw();
-  }
-  remove(id: string) {
-    this.specs.delete(id);
-    if (!this.ready) return;
-    if (this.map.getLayer(id)) this.map.removeLayer(id);
-    if (this.map.getSource(id)) this.map.removeSource(id);
-  }
-  draw() {
-    if (!this.ready) return;
-    const ordered = [...this.specs.entries()].sort((a, b) => a[1].z - b[1].z);
-    for (const [id, s] of ordered) {
-      const data = { type: "Feature" as const, properties: {}, geometry: { type: "LineString" as const, coordinates: s.coords.map(toLngLat) } };
-      const src = this.map.getSource(id) as GeoJSONSource | undefined;
-      if (src) src.setData(data);
-      else this.map.addSource(id, { type: "geojson", data });
-      if (!this.map.getLayer(id)) {
-        this.map.addLayer({ id, type: "line", source: id, layout: { "line-cap": s.cap, "line-join": s.join }, paint: { "line-color": cssColor(s.color), "line-width": s.width } });
-      } else {
-        this.map.setPaintProperty(id, "line-color", cssColor(s.color));
-        this.map.setPaintProperty(id, "line-width", s.width);
-      }
-      // react-native-maps dashes are in pixels; Mapbox's are in line widths.
-      this.map.setPaintProperty(id, "line-dasharray", s.dash?.length ? s.dash.map((d) => d / Math.max(1, s.width)) : undefined);
-      this.map.moveLayer(id); // in z order, on top of the base map
-    }
-  }
+/** "#E4461F40" (8-digit hex, as react-native-maps takes it) → colour + opacity, as Google takes them. */
+function splitColor(color: string): { color: string; opacity: number } {
+  const m = /^(#[0-9a-f]{6})([0-9a-f]{2})$/i.exec(color);
+  return m ? { color: m[1], opacity: parseInt(m[2], 16) / 255 } : { color, opacity: 1 };
 }
 
-type Ctx = { map: MbMap; mb: MapboxModule; lines: Lines } | null;
+type Ctx = { map: GMap; maps: Maps; Overlay: OverlayClass } | null;
 const MapCtx = createContext<Ctx>(null);
 
 // ───────────────────────── MapView ─────────────────────────
@@ -167,147 +98,136 @@ const MapView = forwardRef<MapViewRef, MapViewProps>(function MapView(props, ref
   const { style, children, initialRegion, region, mapType = "standard", mapPadding, scrollEnabled = true, zoomEnabled = true, showsUserLocation } = props;
   const box = useRef<HTMLDivElement | null>(null);
   /** The map itself, for camera calls: set as soon as it exists, so onMapReady can already move it. */
-  const live = useRef<MbMap | null>(null);
+  const live = useRef<GMap | null>(null);
   const [ctx, setCtx] = useState<Ctx>(null);
   const [failed, setFailed] = useState(false);
-  /** How far down the map starts on screen: decides where Mapbox's logo can sit (see the style below). */
-  const [mapTop, setMapTop] = useState(0);
   const scope = "map-" + useId().replace(/[^a-zA-Z0-9]/g, "");
   const latest = useRef(props);
   latest.current = props;
-  const styleName = mapType === "hybrid" || mapType === "satellite" ? "hybrid" : "standard";
-  const padding = { top: mapPadding?.top ?? 0, right: mapPadding?.right ?? 0, bottom: mapPadding?.bottom ?? 0, left: mapPadding?.left ?? 0 };
+  const typeId = mapType === "hybrid" || mapType === "satellite" ? "hybrid" : "roadmap";
+  const pad = { top: mapPadding?.top ?? 0, right: mapPadding?.right ?? 0, bottom: mapPadding?.bottom ?? 0, left: mapPadding?.left ?? 0 };
 
   // Create the map once.
   useEffect(() => {
-    if (!TOKEN) return;
-    let map: MbMap | null = null;
-    let lines: Lines | null = null;
+    if (!GOOGLE_KEY) return;
     let gone = false;
-    loadMapbox()
-      .then((mb) => {
+    const listeners: google.maps.MapsEventListener[] = [];
+    const stopAuth = onAuthFailure(() => setFailed(true));
+    loadGoogle()
+      .then((maps) => {
         if (gone || !box.current) return;
         const start = region ?? initialRegion;
-        map = new mb.Map({
-          container: box.current,
-          accessToken: TOKEN,
-          style: STYLES[styleName],
-          worldview: "IN",
-          ...(start ? { bounds: regionBounds(start) } : { center: [77.6759, 8.2426], zoom: 13 }),
-          dragRotate: false,
-          pitchWithRotate: false,
-          touchPitch: false,
-          interactive: scrollEnabled || zoomEnabled,
-          attributionControl: false,
-          logoPosition: "top-right",
-          cooperativeGestures: false,
+        const map = new maps.Map(box.current, {
+          center: start ? toGoogle(start) : HOME,
+          zoom: 13,
+          mapTypeId: typeId,
+          disableDefaultUI: true,
+          keyboardShortcuts: false,
+          clickableIcons: false,
+          rotateControl: false,
+          tilt: 0,
+          // One finger moves the map, as in the phone app (no "use two fingers" notice).
+          gestureHandling: scrollEnabled || zoomEnabled ? "greedy" : "none",
+          ...(scrollEnabled ? {} : { draggable: false }),
+          ...(zoomEnabled ? {} : { scrollwheel: false, disableDoubleClickZoom: true }),
         });
+        if (start) map.fitBounds(regionBounds(start), 0);
         live.current = map;
-        setMapTop(box.current.getBoundingClientRect().top);
-        map.setPadding(padding);
-        map.touchZoomRotate.disableRotation();
-        if (!scrollEnabled) map.dragPan.disable();
-        if (!zoomEnabled) {
-          map.scrollZoom.disable();
-          map.touchZoomRotate.disable();
-          map.doubleClickZoom.disable();
-        }
-        map.addControl(new mb.AttributionControl({ compact: true }), "top-right");
-        lines = new Lines(map);
-        const m = map;
-        const l = lines;
-        m.on("style.load", () => l.styleLoaded());
-        m.on("load", () => {
-          if (gone) return;
-          setCtx({ map: m, mb, lines: l });
-          latest.current.onMapReady?.();
-          // Google Maps reports where it settled once it is up; screens wait for that to name the spot.
-          latest.current.onRegionChangeComplete?.(regionOf(m));
-        });
-        m.on("dragstart", () => latest.current.onPanDrag?.());
-        m.on("move", () => latest.current.onRegionChange?.(regionOf(m)));
-        m.on("moveend", () => latest.current.onRegionChangeComplete?.(regionOf(m)));
-        m.on("error", (e) => console.warn("[map]", e.error?.message));
+        const Overlay = overlayClass(maps);
+        let first = true;
+        listeners.push(
+          map.addListener("dragstart", () => latest.current.onPanDrag?.()),
+          map.addListener("bounds_changed", () => !first && latest.current.onRegionChange?.(regionOf(map))),
+          // "idle": the map has settled, after the first draw and after every move.
+          map.addListener("idle", () => {
+            if (gone) return;
+            if (first) {
+              first = false;
+              setCtx({ map, maps, Overlay });
+              latest.current.onMapReady?.();
+            }
+            latest.current.onRegionChangeComplete?.(regionOf(map));
+          }),
+        );
       })
-      .catch(() => setFailed(true));
+      .catch(() => !gone && setFailed(true));
     return () => {
       gone = true;
+      stopAuth();
+      listeners.forEach((l) => l.remove());
       live.current = null;
-      lines?.destroy();
-      map?.remove();
     };
   }, []);
 
   // Map ⇄ Satellite.
-  const shownStyle = useRef(styleName);
   useEffect(() => {
-    if (!ctx || shownStyle.current === styleName) return;
-    shownStyle.current = styleName;
-    ctx.lines.styleChanging();
-    // A full reload (no in-place diff), so "style.load" fires and our lines are drawn again.
-    ctx.map.setStyle(STYLES[styleName], { diff: false } as Parameters<MbMap["setStyle"]>[1]);
-  }, [ctx, styleName]);
-
-  useEffect(() => {
-    ctx?.map.setPadding(padding);
-  }, [ctx, padding.top, padding.right, padding.bottom, padding.left]);
+    ctx?.map.setMapTypeId(typeId);
+  }, [ctx, typeId]);
 
   // A controlled `region` (the small map on the address form) follows its prop.
   useEffect(() => {
-    if (ctx && region) ctx.map.fitBounds(regionBounds(region), { duration: 0 });
+    if (ctx && region) ctx.map.fitBounds(regionBounds(region), 0);
   }, [ctx, region?.latitude, region?.longitude, region?.latitudeDelta, region?.longitudeDelta]);
 
   useImperativeHandle(
     ref,
     () => ({
-      animateToRegion(r, ms = 500) {
-        live.current?.fitBounds(regionBounds(r), { duration: ms });
+      animateToRegion(r) {
+        live.current?.fitBounds(regionBounds(r), 0);
       },
       async getCamera() {
         const m = live.current;
         const c = m?.getCenter();
-        return { center: { latitude: c?.lat ?? 0, longitude: c?.lng ?? 0 }, zoom: (m?.getZoom() ?? 0) + ZOOM_SHIFT, heading: 0, pitch: 0 };
+        return { center: { latitude: c?.lat() ?? 0, longitude: c?.lng() ?? 0 }, zoom: m?.getZoom() ?? 0, heading: 0, pitch: 0 };
       },
-      animateCamera(cam, opts) {
-        live.current?.easeTo({
-          ...(cam.center ? { center: toLngLat(cam.center) } : {}),
-          ...(cam.zoom != null ? { zoom: cam.zoom - ZOOM_SHIFT } : {}),
-          duration: opts?.duration ?? 500,
-        });
+      animateCamera(cam) {
+        const m = live.current;
+        if (!m) return;
+        if (cam.center) m.panTo(toGoogle(cam.center));
+        if (cam.zoom != null) m.setZoom(Math.round(cam.zoom));
       },
       fitToCoordinates(pts, opts) {
         const m = live.current;
         if (!m || !pts.length) return;
-        const lngs = pts.map((p) => p.longitude);
         const lats = pts.map((p) => p.latitude);
+        const lngs = pts.map((p) => p.longitude);
         const e = opts?.edgePadding ?? {};
         m.fitBounds(
-          [
-            [Math.min(...lngs), Math.min(...lats)],
-            [Math.max(...lngs), Math.max(...lats)],
-          ],
-          { padding: { top: e.top ?? 0, right: e.right ?? 0, bottom: e.bottom ?? 0, left: e.left ?? 0 }, duration: opts?.animated === false ? 0 : 600, maxZoom: 18 },
+          { south: Math.min(...lats), north: Math.max(...lats), west: Math.min(...lngs), east: Math.max(...lngs) },
+          { top: e.top ?? 0, right: e.right ?? 0, bottom: e.bottom ?? 0, left: e.left ?? 0 },
         );
+        // A single point (or two very close) would zoom in to the last level; stop at street level as on the phone.
+        google.maps.event.addListenerOnce(m, "idle", () => (m.getZoom() ?? 0) > 18 && m.setZoom(18));
       },
     }),
     [],
   );
 
-  if (!TOKEN || failed) {
+  if (!GOOGLE_KEY || failed) {
     return (
       <View style={[style, { backgroundColor: "#EBE4DA", alignItems: "center", justifyContent: "center", padding: 16 }]}>
-        <Text style={{ color: "#4A403A", textAlign: "center" }}>{TOKEN ? "The map could not load. Check your internet and try again." : "Map is not set up (EXPO_PUBLIC_MAPBOX_TOKEN is missing)."}</Text>
+        <Text style={{ color: "#4A403A", textAlign: "center" }}>
+          {GOOGLE_KEY ? "The map could not load. Check your internet and try again." : "Map is not set up (EXPO_PUBLIC_GOOGLE_MAPS_WEB_KEY is missing)."}
+        </Text>
       </View>
     );
   }
 
+  // mapPadding: Google's web map has no padding, so the map is made taller (or wider) on the
+  // padded side's opposite edge, putting its centre where the phone app's padded centre is.
+  const inset = {
+    top: Math.min(0, pad.top - pad.bottom),
+    bottom: Math.min(0, pad.bottom - pad.top),
+    left: Math.min(0, pad.left - pad.right),
+    right: Math.min(0, pad.right - pad.left),
+  };
   return (
     <View style={[{ overflow: "hidden" }, style]}>
-      <div ref={box} className={scope} style={{ position: "absolute", inset: 0 }} />
-      {/* Mapbox's logo and credit must stay visible. Our screens put their own buttons in the bottom
-          corners and the top-left, so they go top-right; a map that starts at the very top of the screen
-          (the order screen) has a floating header there, so they drop just below it. */}
-      <style>{`.${scope} .mapboxgl-ctrl-top-right{top:max(0px, calc(env(safe-area-inset-top, 0px) + 56px - ${Math.round(mapTop)}px))}`}</style>
+      <div ref={box} className={scope} style={{ position: "absolute", ...inset }} />
+      {/* Google's logo and terms must stay visible: lift them above a padded bottom (a sheet's lip). */}
+      {pad.bottom > 0 ? (
+        <style>{`.${scope} .gm-style > div:has(> a[href*="maps.google"]), .${scope} .gm-style .gm-style-cc { transform: translateY(-${Math.round(pad.bottom)}px) }`}</style>
+      ) : null}
       <MapCtx.Provider value={ctx}>
         {ctx ? children : null}
         {ctx && showsUserLocation ? <UserDot /> : null}
@@ -319,6 +239,43 @@ const MapView = forwardRef<MapViewRef, MapViewProps>(function MapView(props, ref
 export default MapView;
 
 // ───────────────────────── markers ─────────────────────────
+
+/** A DOM element pinned to a map position: Google's OverlayView, made once Google has loaded. */
+type DomOverlay = google.maps.OverlayView & { moveTo(p: LatLng): void };
+type OverlayClass = new (el: HTMLDivElement, at: LatLng) => DomOverlay;
+
+const overlayClasses = new WeakMap<Maps, OverlayClass>();
+function overlayClass(maps: Maps): OverlayClass {
+  const made = overlayClasses.get(maps);
+  if (made) return made;
+  class Overlay extends maps.OverlayView {
+    constructor(
+      private el: HTMLDivElement,
+      private at: LatLng,
+    ) {
+      super();
+      el.style.position = "absolute";
+    }
+    onAdd() {
+      this.getPanes()?.overlayMouseTarget.appendChild(this.el);
+    }
+    draw() {
+      const px = this.getProjection()?.fromLatLngToDivPixel(new maps.LatLng(this.at.latitude, this.at.longitude));
+      if (!px) return;
+      this.el.style.left = `${px.x}px`;
+      this.el.style.top = `${px.y}px`;
+    }
+    onRemove() {
+      this.el.remove();
+    }
+    moveTo(p: LatLng) {
+      this.at = p;
+      this.draw();
+    }
+  }
+  overlayClasses.set(maps, Overlay);
+  return Overlay;
+}
 
 type MarkerProps = {
   coordinate: LatLng;
@@ -337,12 +294,14 @@ function useDomMarker(start: LatLng, anchor: { x: number; y: number }, zIndex: n
     d.style.height = "0";
     return d;
   });
-  const marker = useRef<MbMarker | null>(null);
+  const marker = useRef<DomOverlay | null>(null);
   useEffect(() => {
     if (!ctx) return;
-    marker.current = new ctx.mb.Marker({ element: el, anchor: "top-left" }).setLngLat(toLngLat(start)).addTo(ctx.map);
+    const o = new ctx.Overlay(el, start);
+    o.setMap(ctx.map);
+    marker.current = o;
     return () => {
-      marker.current?.remove();
+      o.setMap(null);
       marker.current = null;
     };
   }, [ctx]);
@@ -358,7 +317,7 @@ function useDomMarker(start: LatLng, anchor: { x: number; y: number }, zIndex: n
 export function Marker({ coordinate, anchor = { x: 0.5, y: 1 }, image, zIndex = 1, children }: MarkerProps) {
   const { marker, inner } = useDomMarker(coordinate, anchor, zIndex);
   useEffect(() => {
-    marker.current?.setLngLat(toLngLat(coordinate));
+    marker.current?.moveTo(coordinate);
   }, [coordinate.latitude, coordinate.longitude]);
   return inner(image ? <Image source={image} /> : children);
 }
@@ -405,10 +364,10 @@ export function MarkerAnimated({ coordinate, anchor = { x: 0.5, y: 1 }, image, z
   const { marker, inner } = useDomMarker(start, anchor, zIndex);
   useEffect(() => {
     if (!(coordinate instanceof AnimatedRegion)) {
-      marker.current?.setLngLat(toLngLat(coordinate));
+      marker.current?.moveTo(coordinate);
       return;
     }
-    return coordinate.subscribe((p) => marker.current?.setLngLat(toLngLat(p)));
+    return coordinate.subscribe((p) => marker.current?.moveTo(p));
   }, [coordinate, coordinate.latitude, coordinate.longitude]);
   return inner(image ? <Image source={image} /> : children);
 }
@@ -420,19 +379,43 @@ type PolylineProps = {
   strokeColor?: string;
   strokeWidth?: number;
   lineDashPattern?: number[];
-  lineCap?: LineSpec["cap"];
-  lineJoin?: LineSpec["join"];
+  lineCap?: "round" | "butt" | "square";
+  lineJoin?: "round" | "bevel" | "miter";
   zIndex?: number;
 };
 
-export function Polyline({ coordinates, strokeColor = "#000000", strokeWidth = 1, lineDashPattern, lineCap = "round", lineJoin = "round", zIndex = 0 }: PolylineProps) {
+export function Polyline({ coordinates, strokeColor = "#000000", strokeWidth = 1, lineDashPattern, zIndex = 0 }: PolylineProps) {
   const ctx = useContext(MapCtx);
-  const id = "line-" + useId().replace(/[^a-zA-Z0-9]/g, "");
+  const line = useRef<google.maps.Polyline | null>(null);
   const key = coordinates.map((p) => `${p.latitude},${p.longitude}`).join(";");
+
   useEffect(() => {
-    ctx?.lines.set(id, { coords: coordinates, color: strokeColor, width: strokeWidth, dash: lineDashPattern, z: zIndex, cap: lineCap, join: lineJoin });
+    if (!ctx) return;
+    const l = new ctx.maps.Polyline({ map: ctx.map, clickable: false });
+    line.current = l;
+    return () => {
+      l.setMap(null);
+      line.current = null;
+    };
+  }, [ctx]);
+
+  useEffect(() => {
+    const l = line.current;
+    if (!l) return;
+    const { color, opacity } = splitColor(strokeColor);
+    const [dash, gap = dash] = lineDashPattern ?? [];
+    l.setOptions({
+      path: coordinates.map(toGoogle),
+      zIndex,
+      strokeColor: color,
+      strokeWeight: strokeWidth,
+      // Google draws dashes as a repeated short stroke on an invisible line.
+      strokeOpacity: dash ? 0 : opacity,
+      icons: dash
+        ? [{ icon: { path: "M 0,-1 0,1", strokeColor: color, strokeOpacity: opacity, strokeWeight: strokeWidth, scale: dash / 2 }, offset: "0", repeat: `${dash + gap}px` }]
+        : [],
+    });
   }, [ctx, key, strokeColor, strokeWidth, lineDashPattern?.join(","), zIndex]);
-  useEffect(() => () => ctx?.lines.remove(id), [ctx]);
   return null;
 }
 

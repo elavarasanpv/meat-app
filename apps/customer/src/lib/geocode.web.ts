@@ -1,17 +1,17 @@
 import type { LatLng, Place } from "./pin";
+import { loadGoogle } from "@/web/google.web";
 
 /**
  * Web app geocoder: browsers have no built-in one (expo-location's is phone
- * only), so names come from Mapbox, with India's worldview. Same answers as
- * geocode.ts: a Place for the spot under the pin, a point for a typed name.
- * Rural pincodes are often missing or coarse here too; pin.ts' near-centre
- * rule (zoneFor) still decides the delivery area.
+ * only), so names come from Google, the same source Android's geocoder uses,
+ * through the Maps JavaScript API (a browser key cannot call Google's web
+ * service directly). Same answers as geocode.ts: a Place for the spot under
+ * the pin, a point for a typed name. Rural pincodes are often missing or
+ * coarse; pin.ts' near-centre rule (zoneFor) still decides the delivery area.
  */
 
-const TOKEN = process.env.EXPO_PUBLIC_MAPBOX_TOKEN ?? "";
-const API = "https://api.mapbox.com/search/geocode/v6";
 /** Chettikulam: searches prefer places near our area. */
-const NEAR = "77.6759,8.2426";
+const NEAR = { lat: 8.2426, lng: 77.6759 };
 
 const NO_PLACE: Place = { title: "", subtitle: "", pincode: null, street: null, parts: [] };
 
@@ -21,40 +21,34 @@ const uniq = (parts: (string | null | undefined)[]) => {
   return out;
 };
 
-type Named = { name?: string } | undefined;
-type Feature = {
-  geometry?: { coordinates?: [number, number] };
-  properties?: {
-    feature_type?: string;
-    name?: string;
-    coordinates?: { longitude: number; latitude: number };
-    context?: { address?: Named; street?: Named; neighborhood?: Named; postcode?: Named; locality?: Named; place?: Named; district?: Named; region?: Named };
-  };
-};
-
-async function get(path: string, params: Record<string, string>): Promise<Feature[]> {
-  if (!TOKEN) return [];
-  const q = new URLSearchParams({ ...params, language: "en", worldview: "in", access_token: TOKEN });
-  const res = await fetch(`${API}/${path}?${q}`);
-  if (!res.ok) throw new Error(`geocoder ${res.status}`);
-  const json = (await res.json()) as { features?: Feature[] };
-  return json.features ?? [];
-}
-
 /** Plus-codes, "Unnamed Road" and bare numbers are not names a person would recognise. */
 const useless = (s: string | null | undefined) => !s || /^[A-Z0-9]{4,}\+[A-Z0-9]{2,}/.test(s) || /unnamed road/i.test(s) || /^[\d\/-]+$/.test(s);
 
+async function geocode(request: google.maps.GeocoderRequest) {
+  const maps = await loadGoogle();
+  try {
+    const { results } = await new maps.Geocoder().geocode(request);
+    return results;
+  } catch (e) {
+    // ZERO_RESULTS comes back as an error; it just means "nothing here".
+    if ((e as { code?: string }).code === "ZERO_RESULTS") return [];
+    throw e;
+  }
+}
+
 export async function describePlace(p: LatLng): Promise<Place> {
-  const [f] = await get("reverse", { longitude: String(p.lng), latitude: String(p.lat), limit: "1" });
-  const props = f?.properties;
-  if (!props) return NO_PLACE;
-  const kind = props.feature_type ?? "";
-  const ctx = props.context ?? {};
-  const own = (types: string[]) => (types.includes(kind) ? props.name : undefined);
-  const streetName = own(["address", "street"]) ?? ctx.street?.name;
-  const street = useless(streetName) ? null : streetName!;
-  const parts = uniq([own(["neighborhood", "locality"]) ?? ctx.neighborhood?.name, ctx.locality?.name, own(["place"]) ?? ctx.place?.name, own(["district"]) ?? ctx.district?.name, ctx.region?.name]);
-  const code = own(["postcode"]) ?? ctx.postcode?.name;
+  const results = await geocode({ location: p });
+  // The first answer is often only a plus-code; the first real address carries the names.
+  const best = results.find((r) => !r.types.includes("plus_code")) ?? results[0];
+  if (!best) return NO_PLACE;
+  const pick = (type: string, from = best) => from.address_components.find((c) => c.types.includes(type))?.long_name ?? null;
+  const any = (type: string) => results.map((r) => pick(type, r)).find(Boolean) ?? null;
+
+  const streetName = pick("premise") ?? pick("route");
+  const street = useless(streetName) ? null : streetName;
+  // As Android names them: area, district, town, state.
+  const parts = uniq([pick("sublocality_level_1") ?? pick("neighborhood"), pick("administrative_area_level_3") ?? pick("administrative_area_level_2"), pick("locality"), pick("administrative_area_level_1")]);
+  const code = pick("postal_code") ?? any("postal_code");
   const pincode = code && /^\d{6}$/.test(code) ? code : null;
   const title = street ?? parts[0] ?? "";
   return { title, subtitle: uniq([...parts, pincode]).filter((s) => s !== title).join(", "), pincode, street, parts };
@@ -63,9 +57,8 @@ export async function describePlace(p: LatLng): Promise<Place> {
 export async function findPlace(query: string): Promise<LatLng | null> {
   const q = query.trim();
   if (!q) return null;
-  const [f] = await get("forward", { q, country: "in", proximity: NEAR, limit: "1" });
-  const c = f?.properties?.coordinates;
-  if (c) return { lat: c.latitude, lng: c.longitude };
-  const g = f?.geometry?.coordinates;
-  return g ? { lat: g[1], lng: g[0] } : null;
+  const near = { south: NEAR.lat - 0.5, north: NEAR.lat + 0.5, west: NEAR.lng - 0.5, east: NEAR.lng + 0.5 };
+  const [r] = await geocode({ address: q, bounds: near, componentRestrictions: { country: "IN" } });
+  const at = r?.geometry.location;
+  return at ? { lat: at.lat(), lng: at.lng() } : null;
 }

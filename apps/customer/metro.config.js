@@ -11,7 +11,7 @@ config.resolver.useWatchman = false;
 /**
  * Web only (the iPhone web app). Android and iOS resolve exactly as before.
  *  • react-native-maps is native only: on web the same components come from
- *    our Mapbox version, so the map screens need no web copies of their own.
+ *    our Google Maps (JavaScript API) version, so the map screens need no web copies of their own.
  *  • zustand's ES-module build reads `import.meta`, which a web bundle cannot
  *    run (blank page); its CommonJS build is the same code without it.
  */

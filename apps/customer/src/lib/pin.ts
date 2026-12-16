@@ -36,7 +36,7 @@ const uniq = (parts: (string | null | undefined)[]) => {
 };
 
 // Naming a spot and finding a place by name: the phone's geocoder on Android
-// (geocode.ts), Mapbox in the web app (geocode.web.ts).
+// (geocode.ts), Google's JavaScript API in the web app (geocode.web.ts).
 export { describePlace, findPlace } from "./geocode";
 
 export type Zone = { pincode: string; lat: number | null; lng: number | null; area: string | null };
