@@ -19,9 +19,13 @@ const WEB_ONLY = {
   "react-native-maps": path.resolve(__dirname, "src/web/maps.web.tsx"),
   "zustand/middleware": require.resolve("zustand/middleware", { paths: [__dirname] }).replace(/\.mjs$/, ".js"),
 };
+// Also web only: the safe-area package through our wrapper, which fixes its web SafeAreaView
+// (see the file). The wrapper itself must reach the real package, so it is let through.
+const SAFE_AREA = path.resolve(__dirname, "src/web/safe-area.web.tsx");
 const baseResolve = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (platform === "web" && WEB_ONLY[moduleName]) return { type: "sourceFile", filePath: WEB_ONLY[moduleName] };
+  if (platform === "web" && moduleName === "react-native-safe-area-context" && context.originModulePath !== SAFE_AREA) return { type: "sourceFile", filePath: SAFE_AREA };
   return (baseResolve ?? context.resolveRequest)(context, moduleName, platform);
 };
 
