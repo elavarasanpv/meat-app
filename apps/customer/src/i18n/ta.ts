@@ -132,6 +132,7 @@ export const ta: Record<keyof typeof en, string> = {
   useMyLocation: "என் இருப்பிடம்",
   moveMapHint: "குறி உங்கள் வீடு அல்லது வாசலில் இருக்கும்படி வரைபடத்தை நகர்த்தவும்",
   locationDenied: "இருப்பிட அனுமதி மறுக்கப்பட்டது — வரைபடத்தை கையால் நகர்த்தவும்",
+  locationDeniedWeb: "Thanjozmart-க்கு இருப்பிடம் அணைக்கப்பட்டுள்ளது. இயக்க: iPhone Settings → Privacy & Security → Location Services → Safari Websites → While Using the App. அல்லது வரைபடத்தைக் கையால் நகர்த்தவும்.",
   locationFailed: "இருப்பிடம் கிடைக்கவில்லை — வரைபடத்தை கையால் நகர்த்தவும்",
   locationOff: "உங்கள் போனில் இருப்பிடம் (Location) அணைக்கப்பட்டுள்ளது. அதை இயக்கி இருப்பிட பொத்தானை அழுத்தவும், அல்லது வரைபடத்தை கையால் நகர்த்தவும்.",
   pinIsCentre: "இது ஊரின் மையம், உங்கள் இடம் அல்ல. வரைபடத்தை உங்கள் வீட்டிற்கு நகர்த்தவும்.",

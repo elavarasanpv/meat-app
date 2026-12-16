@@ -137,6 +137,7 @@ export const en = {
   useMyLocation: "Use my location",
   moveMapHint: "Move the map so the pin is on your house or gate",
   locationDenied: "Location permission was refused — move the map by hand instead",
+  locationDeniedWeb: "Location is off for Thanjozmart. To allow it: iPhone Settings → Privacy & Security → Location Services → Safari Websites → While Using the App. Or move the map by hand.",
   locationFailed: "Couldn't get your location — move the map by hand instead",
   locationOff: "Your phone's location is switched off. Turn it on and tap the location button, or move the map by hand.",
   pinIsCentre: "This is the town centre, not your location. Move the map to your house.",
