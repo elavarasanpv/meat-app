@@ -735,6 +735,7 @@ export const en = {
   bk_onlyLeft: "Only {n} left today",
   bk_soldOutToday: "Sold out today",
   bk_soldOutTag: "SOLD OUT",
+  bk_noOrdersSub: "Fresh cakes, puffs and breads from the bakery near you, brought to your door.",
   bk_cartLater: "Sold out today · comes from the next batch",
   bk_orderTomorrow: "Order for tomorrow",
   bk_fromTomorrow: "From tomorrow",

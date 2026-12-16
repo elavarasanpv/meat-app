@@ -22,6 +22,7 @@ import { Star } from "@/components/Stars";
 
 const HANDOFF = require("@thanjozmart/assets/images/doodle-handoff.webp");
 const HANDOFF_GROCERY = require("@thanjozmart/assets/images/doodle-handoff-grocery.webp");
+const HANDOFF_BAKERY = require("@thanjozmart/assets/images/doodle-handoff-bakery.webp");
 const CLOSED = ["DELIVERED", "CANCELLED", "DELIVERY_FAILED", "RETURNED", "REFUNDED"];
 const THUMBS = 4;
 const STATUS_ICON = { done: "check", problem: "close", moving: "scooter", waiting: "clock" } as const;
@@ -139,16 +140,16 @@ function OrderCard({ o }: { o: OrderSummary }) {
 }
 
 /** "No orders yet", in the colours, picture and words of the section the customer is in. */
-function NoOrders({ grocery }: { grocery: boolean }) {
+function NoOrders({ grocery, bakery }: { grocery: boolean; bakery?: boolean }) {
   const { c } = useTheme();
   const t = useT();
   const router = useRouter();
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: c.ground }}>
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 24 }}>
-        <Photo source={grocery ? HANDOFF_GROCERY : HANDOFF} style={grocery ? { width: 240, height: 260 } : { width: 260, height: 240 }} />
+        <Photo source={bakery ? HANDOFF_BAKERY : grocery ? HANDOFF_GROCERY : HANDOFF} style={bakery ? { width: 290, height: 195 } : grocery ? { width: 240, height: 260 } : { width: 260, height: 240 }} />
         <AppText variant="title" style={{ textAlign: "center" }}>{t("noOrders")}</AppText>
-        <AppText muted style={{ textAlign: "center", maxWidth: 280 }}>{t(grocery ? "noOrdersSubGrocery" : "noOrdersSub")}</AppText>
+        <AppText muted style={{ textAlign: "center", maxWidth: 280 }}>{t(bakery ? "bk_noOrdersSub" : grocery ? "noOrdersSubGrocery" : "noOrdersSub")}</AppText>
         <View style={{ width: 220, marginTop: 4 }}>
           <Button label={t("browseProducts")} size="sm" onPress={() => router.push("/(tabs)")} />
         </View>
@@ -167,7 +168,7 @@ export default function OrdersScreen() {
   const st = queryState(orders);
   const list = orders.data?.pages.flatMap((p) => p.rows) ?? [];
 
-  if (orders.data && list.length === 0) return <Accent value={vertical}><NoOrders grocery={vertical === "grocery"} /></Accent>;
+  if (orders.data && list.length === 0) return <Accent value={vertical}><NoOrders grocery={vertical === "grocery"} bakery={vertical === "bakery"} /></Accent>;
 
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: c.ground }}>
