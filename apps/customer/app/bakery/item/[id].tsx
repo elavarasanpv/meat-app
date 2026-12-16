@@ -266,22 +266,31 @@ export default function BakeryItemScreen() {
               {combo && combo.parts.length ? (
                 <View style={{ gap: 10, padding: 12, borderRadius: 16, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border }}>
                   <AppText variant="subtitle">{t("bk_comboHas")}</AppText>
-                  {combo.parts.map((part) => {
-                    const img = groceryImage(part.image_path);
-                    return (
-                      <View key={part.master_product_id} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                        <View style={{ width: 46, height: 46, borderRadius: 12, backgroundColor: c.tintSoft, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
-                          {img ? <Photo source={img} width={46} contentFit="cover" style={{ width: "100%", height: "100%" }} /> : <AppText variant="bodyBold" color={c.primary} style={{ opacity: 0.6 }}>{part.name.charAt(0)}</AppText>}
+                  {/* Each item as a tile: its photo, big, with how many on a badge, then its name and size. */}
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                    {combo.parts.map((part) => {
+                      const img = groceryImage(part.image_path);
+                      // Two to a row: the page and box padding, their borders and the gap between, with a little to spare.
+                      const tile = Math.floor((width - 32 - 26 - 10 - 4) / 2);
+                      return (
+                        <View key={part.master_product_id} style={{ width: tile, borderRadius: 14, backgroundColor: c.ground, borderWidth: 1, borderColor: c.border, overflow: "hidden" }}>
+                          <View style={{ width: tile, height: Math.round(tile * 0.66), backgroundColor: c.tintSoft, alignItems: "center", justifyContent: "center" }}>
+                            {img ? <Photo source={img} width={tile} contentFit="cover" style={{ width: "100%", height: "100%" }} /> : <AppText variant="title" color={c.primary} style={{ fontSize: 30, lineHeight: 36, opacity: 0.6 }}>{part.name.charAt(0)}</AppText>}
+                            <View style={{ position: "absolute", left: 8, top: 8, minWidth: 34, height: 24, paddingHorizontal: 8, borderRadius: 12, backgroundColor: c.primary, alignItems: "center", justifyContent: "center" }}>
+                              <AppText variant="label" color="#FFFFFF" style={{ fontSize: 12.5 }}>{part.qty} ×</AppText>
+                            </View>
+                          </View>
+                          <View style={{ padding: 8, gap: 1 }}>
+                            <AppText variant="bodyBold" numberOfLines={2} style={{ fontSize: 13, lineHeight: 17 }}>{localName(part)}</AppText>
+                            <View style={{ flexDirection: "row", alignItems: "center" }}>
+                              <AppText variant="caption" muted numberOfLines={1} style={{ flex: 1 }}>{part.pack_size ?? ""}</AppText>
+                              {part.price != null ? <AppText variant="caption" muted>₹{Math.round(part.price * part.qty * 100) / 100}</AppText> : null}
+                            </View>
+                          </View>
                         </View>
-                        <AppText variant="bodyBold" style={{ minWidth: 30 }}>{part.qty} ×</AppText>
-                        <View style={{ flex: 1 }}>
-                          <AppText variant="body" numberOfLines={2}>{localName(part)}</AppText>
-                          {part.pack_size ? <AppText variant="caption" muted>{part.pack_size}</AppText> : null}
-                        </View>
-                        {part.price != null ? <AppText variant="caption" muted>₹{Math.round(part.price * part.qty * 100) / 100}</AppText> : null}
-                      </View>
-                    );
-                  })}
+                      );
+                    })}
+                  </View>
                   {combo.saves > 0 ? (
                     <View style={{ gap: 6, paddingTop: 10, borderTopWidth: 1, borderTopColor: c.border }}>
                       <View style={{ flexDirection: "row", alignItems: "center" }}>

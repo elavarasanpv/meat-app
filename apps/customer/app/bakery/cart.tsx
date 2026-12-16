@@ -195,6 +195,12 @@ export default function BakeryCartScreen() {
 
         <GlassDock onHeight={setDockH}>
           <DeliverTo address={address} onChange={() => router.push("/checkout")} color={c.primary} />
+          {/* Why the button is grey, said right above it. */}
+          {bill.belowMin ? (
+            <AppText variant="label" color={c.danger} style={{ textAlign: "center", fontSize: 12.5 }}>{t("addMoreToOrder", { n: bill.minOrder - bill.itemTotal, min: bill.minOrder })}</AppText>
+          ) : !ready && !timing?.blocked ? (
+            <AppText variant="label" color={c.danger} style={{ textAlign: "center", fontSize: 12.5 }}>{t("bk_pickTime")}</AppText>
+          ) : null}
           <Button label={`${t("bk_continue")} · ₹ ${bill.toPay}`} onPress={() => router.push("/checkout")} disabled={bill.belowMin || !ready} />
         </GlassDock>
       </SafeAreaView>
