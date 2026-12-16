@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Pressable, ScrollView, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -9,8 +9,8 @@ import { Icon } from "@/components/Icon";
 import { Photo } from "@/components/Photo";
 import { offerBadge, offerIsMany, useGroceryOffers, type GroceryItem, type GroceryOffer, type GroceryQuote } from "@/hooks/useGrocery";
 import { useLang, useLocalName, useT } from "@/i18n";
-import { groceryThumb } from "@/lib/images";
-import { useTheme } from "@/theme";
+import { groceryImage, groceryThumb } from "@/lib/images";
+import { AccentContext, useTheme } from "@/theme";
 
 /** The colours one offer wears: the one it chose, else its kind's. */
 export function offerLook(o: Pick<GroceryOffer, "kind" | "color">) {
@@ -244,15 +244,29 @@ export function FreeLines({ quote }: { quote?: GroceryQuote }) {
   const { c } = useTheme();
   const t = useT();
   const localName = useLocalName();
+  // Bakery photos are full photos (grocery ones are cut-outs): in bakery the photo fills its box, as on the other lines.
+  const bakery = useContext(AccentContext) === "bakery";
   if (!quote?.free.length) return null;
   return (
     <>
       {quote.free.map((f) => {
-        const img = groceryThumb(f.imagePath);
+        const img = bakery ? groceryImage(f.imagePath) : groceryThumb(f.imagePath);
         return (
           <View key={`${f.reason}:${f.masterProductId}`} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 12, paddingBottom: 12 }}>
-            <View style={{ width: 64, height: 64, borderRadius: 14, backgroundColor: c.successBg, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
-              {img ? <Photo source={img} style={{ width: 56, height: 56 }} /> : <AppText style={{ fontSize: 24, lineHeight: 30 }}>🎁</AppText>}
+            <View style={{ width: bakery ? 68 : 64, height: bakery ? 68 : 64 }}>
+              <View style={{ width: "100%", height: "100%", borderRadius: 14, backgroundColor: bakery ? c.tintSoft : c.successBg, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
+                {img ? (
+                  bakery ? <Photo source={img} width={68} contentFit="cover" style={{ width: "100%", height: "100%" }} /> : <Photo source={img} style={{ width: 56, height: 56 }} />
+                ) : (
+                  <AppText style={{ fontSize: 24, lineHeight: 30 }}>🎁</AppText>
+                )}
+              </View>
+              {/* a small gift tag on the corner says it is free */}
+              {bakery && img ? (
+                <View style={{ position: "absolute", right: -5, top: -5, width: 24, height: 24, borderRadius: 12, backgroundColor: c.success, borderWidth: 2, borderColor: c.surface, alignItems: "center", justifyContent: "center" }}>
+                  <AppText style={{ fontSize: 11, lineHeight: 14 }}>🎁</AppText>
+                </View>
+              ) : null}
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
               <AppText variant="bodyBold" style={{ fontSize: 14, lineHeight: 18 }}>{localName({ name: f.name, name_ta: f.nameTa })}</AppText>

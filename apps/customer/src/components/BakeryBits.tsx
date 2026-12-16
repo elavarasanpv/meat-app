@@ -200,6 +200,21 @@ export function BakeryMini(props: { product: BakeryProduct; width: number; baske
 // white product cards and the cream offer cards while staying in the bakery's browns. The same in light and dark.
 const COMBO = { top: "#7A4424", bottom: "#3A1C0C", cream: "#FFF6EA", soft: "rgba(255,246,234,0.74)", faint: "rgba(255,246,234,0.5)", gold: "#F6C97A", goldInk: "#3A1C0C", ring: "#FFF6EA" } as const;
 
+/** The combo banner's light look: cream to peach, a caramel stage behind the plates, brown words and button. */
+const COMBO_LIGHT = {
+  bg: ["#FFF8EE", "#FBE6CF"],
+  stage: "#F1CFA9",
+  ring: "#F7DFC3",
+  ink: "#3B2114",
+  sub: "#7B6657",
+  accent: "#B8692F",
+  save: "#1E7A44",
+  saveBg: "#DDF3E6",
+  button: "#6B3A1E",
+  buttonPressed: "#55301A",
+  sprinkle: ["#E4461F", "#F2B84B", "#C77DA0"],
+} as const;
+
 /** A four-point sparkle. */
 function Spark({ size, color, style }: { size: number; color: string; style?: ViewStyle }) {
   return (
@@ -292,89 +307,98 @@ function ComboPlates({ item, parts, size }: { item: BakeryItem; parts: { name: s
 }
 
 /**
- * A combo on bakery Home, drawn as a chocolate "hamper ticket": the items as
- * round plates, the name and what is inside in cream, a torn-ticket line, then
- * the one price beside what the items cost one by one, and a cream Add button.
+ * A combo on bakery Home, as a dark chocolate banner: "Our combo" and the name in big cream letters with
+ * the saving and the one price on the left, and what is in it on the right: each item's photo on a round
+ * plate, the biggest one raised in the middle, with "×6" where there is more than one. Tapping it opens the
+ * combo, where every item is listed; the gold button adds it to the cart.
  */
 function ComboCard({ product: p, width, catalog, basket }: { product: BakeryProduct; width: number; catalog: BakeryItem[] | undefined; basket: Basket }) {
-  const { c } = useTheme();
   const t = useT();
   const localName = useLocalName();
   const router = useRouter();
   const r = p.lead;
   const v = comboView(catalog, r);
   const open = () => router.push(`/bakery/item/${r.master_product_id}`);
-  const lines = v.parts.slice(0, v.parts.length > 4 ? 3 : 4);
   const choose = needsChoosing(p);
   const qty = choose ? basket.qtyOfProduct(p) : basket.qtyOf(r.master_product_id);
-  const plates = 116;
-  const dashes = Math.floor((width - 44) / 11);
+  const H = 136;
+  const L = COMBO_LIGHT;
+  // What is in it, on plates: the items with a photo first (the dearest first), up to three; else the combo's own photo.
+  const withPhoto = v.parts.filter((x) => !!x.image_path);
+  const plates = (withPhoto.length ? withPhoto : [{ master_product_id: r.master_product_id, image_path: r.image_path, qty: 1, name: r.name }]).slice(0, 3);
+  const others = v.parts.length - Math.min(withPhoto.length, 3);
+  const artW = Math.round(width * 0.5);
+  const big = Math.min(84, Math.round(artW * 0.5));
+  const side = Math.round(big * 0.74);
+  // The middle plate (the dearest item) is raised; the others sit lower on either side.
+  const order = plates.length === 3 ? [plates[1], plates[0], plates[2]] : plates;
+  const spot = (i: number, n: number) =>
+    n === 1 ? { size: big + 14, left: (artW - big - 14) / 2, top: (H - big - 14) / 2 }
+    : n === 2 ? (i === 0 ? { size: big, left: artW * 0.08, top: H * 0.16 } : { size: side + 6, left: artW - side - 18, top: H * 0.42 })
+    : i === 1 ? { size: big, left: (artW - big) / 2, top: H * 0.12 }
+    : { size: side, left: i === 0 ? 4 : artW - side - 6, top: H * 0.44 };
   return (
-    // The outer view carries the shadow; the inner one clips the gradient and the ticket notches.
-    <View style={{ width, borderRadius: 26, backgroundColor: COMBO.bottom, shadowColor: "#3A1C0C", shadowOpacity: 0.28, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 5 }}>
-      <Pressable onPress={open} accessibilityRole="button" accessibilityLabel={r.name} style={({ pressed }) => ({ borderRadius: 26, overflow: "hidden", opacity: pressed ? 0.94 : 1 })}>
-        <LinearGradient colors={[COMBO.top, COMBO.bottom]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}>
-          {/* A soft glow behind the plates and a few sparkles */}
-          <View pointerEvents="none" style={{ position: "absolute", left: -46, top: -52, width: 210, height: 210, borderRadius: 105, backgroundColor: "rgba(255,214,160,0.10)" }} />
-          <View pointerEvents="none" style={{ position: "absolute", right: -60, bottom: -70, width: 190, height: 190, borderRadius: 95, backgroundColor: "rgba(255,214,160,0.06)" }} />
-          <Spark size={12} color={COMBO.gold} style={{ position: "absolute", right: 18, top: 44, opacity: 0.55 }} />
-          <Spark size={7} color={COMBO.cream} style={{ position: "absolute", right: 38, top: 62, opacity: 0.45 }} />
+    <View style={{ width, height: H, borderRadius: 24, backgroundColor: L.bg[0], shadowColor: "#6B3A1E", shadowOpacity: 0.16, shadowRadius: 12, shadowOffset: { width: 0, height: 5 }, elevation: 3 }}>
+      <Pressable onPress={open} accessibilityRole="button" accessibilityLabel={r.name} style={({ pressed }) => ({ flex: 1, borderRadius: 24, overflow: "hidden", opacity: pressed ? 0.95 : 1 })}>
+        <LinearGradient colors={[...L.bg]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ flex: 1, flexDirection: "row", borderRadius: 24, borderWidth: 1, borderColor: "rgba(107,58,30,0.08)" }}>
+          {/* a big caramel stage the plates stand on, a paler ring round it, dots like sprinkles and a few sparkles */}
+          <View pointerEvents="none" style={{ position: "absolute", right: -artW * 0.22, top: -H * 0.18, width: artW * 1.3, height: artW * 1.3, borderRadius: artW * 0.65, backgroundColor: L.ring }} />
+          <View pointerEvents="none" style={{ position: "absolute", right: -artW * 0.1, top: -H * 0.02, width: artW * 1.06, height: artW * 1.06, borderRadius: artW * 0.53, backgroundColor: L.stage }} />
+          {[[0.07, 0.86, 5, L.sprinkle[0]], [0.16, 0.93, 3.5, L.sprinkle[1]], [0.33, 0.9, 4, L.sprinkle[2]], [0.41, 0.08, 3.5, L.sprinkle[0]], [0.28, 0.05, 2.5, L.sprinkle[1]]].map(([x, y, rr, col], k) => (
+            <View key={k} pointerEvents="none" style={{ position: "absolute", left: width * (x as number), top: H * (y as number), width: (rr as number) * 2, height: (rr as number) * 2, borderRadius: rr as number, backgroundColor: col as string, opacity: 0.7 }} />
+          ))}
+          <Spark size={13} color={L.accent} style={{ position: "absolute", left: width * 0.46, top: 16, opacity: 0.75 }} />
+          <Spark size={8} color={L.accent} style={{ position: "absolute", right: 14, bottom: 34, opacity: 0.6 }} />
 
-          <View style={{ flexDirection: "row", gap: 12, paddingHorizontal: 14, paddingTop: 14, paddingBottom: 12 }}>
-            <View>
-              <ComboPlates item={r} parts={v.parts} size={plates} />
-              {r.food_type ? <View style={{ position: "absolute", left: 0, bottom: 0 }}><VegMark type={r.food_type} size={15} /></View> : null}
-            </View>
-            <View style={{ flex: 1, gap: 5 }}>
+          {/* the words */}
+          <View style={{ flex: 1, paddingLeft: 14, paddingRight: 4, paddingTop: 12, paddingBottom: 16, justifyContent: "space-between" }}>
+            <View style={{ gap: 2 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                <Spark size={11} color={COMBO.gold} />
-                <AppText variant="label" color={COMBO.gold} numberOfLines={1} style={{ flex: 1, fontSize: 11, lineHeight: 15, letterSpacing: 1.4, textTransform: "uppercase" }}>{t("bk_combo")}</AppText>
+                <Spark size={10} color={L.accent} />
+                <AppText variant="label" color={L.accent} numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, letterSpacing: 1.6, textTransform: "uppercase" }}>{t("bk_combo")}</AppText>
+                <Spark size={10} color={L.accent} />
+              </View>
+              <AppText variant="title" color={L.ink} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={{ fontSize: 18, lineHeight: 22, letterSpacing: 0.3 }}>{localName(r).toUpperCase()}</AppText>
+            </View>
+            <View style={{ gap: 6 }}>
+              <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
+                <AppText variant="price" color={L.ink} style={{ fontSize: 18, lineHeight: 22 }}>₹{r.selling_price}</AppText>
+                {v.saves > 0 ? <AppText variant="caption" color={L.sub} style={{ fontSize: 12, textDecorationLine: "line-through" }}>₹{v.apart}</AppText> : null}
                 {v.saves > 0 ? (
-                  <View style={{ paddingHorizontal: 9, height: 22, borderRadius: 11, backgroundColor: COMBO.gold, justifyContent: "center" }}>
-                    <AppText variant="label" color={COMBO.goldInk} numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 15 }}>{t("bk_save", { n: v.saves })}</AppText>
+                  <View style={{ paddingHorizontal: 7, height: 19, borderRadius: 10, backgroundColor: L.saveBg, justifyContent: "center" }}>
+                    <AppText variant="label" color={L.save} numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 13 }}>{t("bk_save", { n: v.saves })}</AppText>
                   </View>
                 ) : null}
               </View>
-              <AppText variant="title" color={COMBO.cream} numberOfLines={2} style={{ fontSize: 18, lineHeight: 23 }}>{localName(r)}</AppText>
-              <View style={{ gap: 2 }}>
-                {lines.map((part) => (
-                  <AppText key={part.master_product_id} variant="caption" color={COMBO.soft} numberOfLines={1} style={{ fontSize: 12, lineHeight: 16.5 }}>
-                    <AppText variant="label" color={COMBO.gold} style={{ fontSize: 12 }}>{part.qty} × </AppText>
-                    {localName(part)}{part.pack_size ? ` · ${part.pack_size}` : ""}
-                  </AppText>
-                ))}
-                {v.parts.length > lines.length ? <AppText variant="label" color={COMBO.gold} style={{ fontSize: 12, lineHeight: 16.5 }}>{t("bk_comboMore", { n: v.parts.length - lines.length })}</AppText> : null}
-              </View>
-            </View>
-          </View>
-
-          {/* The tear line of a ticket: a notch cut into each side, dashes between them */}
-          <View style={{ height: 18, justifyContent: "center" }}>
-            <View style={{ flexDirection: "row", justifyContent: "center", gap: 5 }}>
-              {Array.from({ length: dashes }, (_, i) => <View key={i} style={{ width: 6, height: 1.5, borderRadius: 1, backgroundColor: "rgba(255,246,234,0.3)" }} />)}
-            </View>
-            <View pointerEvents="none" style={{ position: "absolute", left: -9, top: 0, width: 18, height: 18, borderRadius: 9, backgroundColor: c.ground }} />
-            <View pointerEvents="none" style={{ position: "absolute", right: -9, top: 0, width: 18, height: 18, borderRadius: 9, backgroundColor: c.ground }} />
-          </View>
-
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 14 }}>
-            <AppText variant="price" color={COMBO.cream} style={{ fontSize: 23, lineHeight: 28 }}>₹{r.selling_price}</AppText>
-            {v.saves > 0 ? <AppText variant="caption" color={COMBO.faint} style={{ fontSize: 13.5, textDecorationLine: "line-through" }}>₹{v.apart}</AppText> : null}
-            <View style={{ flex: 1 }} />
-            {!choose && qty > 0 ? (
-              <View style={{ flexDirection: "row", alignItems: "center", height: 38, borderRadius: 19, backgroundColor: COMBO.cream }}>
-                <Pressable onPress={() => basket.step(r.master_product_id, -1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="Less" style={{ width: 36, height: 38, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color={COMBO.goldInk} style={{ fontSize: 18, lineHeight: 20 }}>−</AppText></Pressable>
-                <AppText variant="bodyBold" color={COMBO.goldInk} numberOfLines={1} style={{ fontSize: 14, minWidth: 18, textAlign: "center" }}>{qty}</AppText>
-                <Pressable onPress={() => basket.step(r.master_product_id, 1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="More" style={{ width: 36, height: 38, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color={COMBO.goldInk} style={{ fontSize: 18, lineHeight: 20 }}>+</AppText></Pressable>
-              </View>
-            ) : (
-              <Pressable onPress={choose ? open : () => basket.add(r)} hitSlop={6} accessibilityRole="button" accessibilityLabel={`${t("add")} ${r.name}`} style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 6, height: 38, paddingLeft: 16, paddingRight: 12, borderRadius: 19, backgroundColor: pressed ? "#F3E3D1" : COMBO.cream })}>
-                <AppText variant="bodyBold" color={COMBO.goldInk} style={{ fontSize: 14, lineHeight: 18 }}>{t("add")}</AppText>
-                <View style={{ minWidth: 20, height: 20, paddingHorizontal: 4, borderRadius: 10, backgroundColor: COMBO.goldInk, alignItems: "center", justifyContent: "center" }}>
-                  <AppText variant="label" color={COMBO.cream} style={{ fontSize: choose && qty > 0 ? 11 : 15, lineHeight: choose && qty > 0 ? 14 : 17 }}>{choose && qty > 0 ? qty : "+"}</AppText>
+              {!choose && qty > 0 ? (
+                <View style={{ alignSelf: "flex-start", flexDirection: "row", alignItems: "center", height: 32, borderRadius: 16, backgroundColor: L.button }}>
+                  <Pressable onPress={() => basket.step(r.master_product_id, -1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="Less" style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 18, lineHeight: 20 }}>−</AppText></Pressable>
+                  <AppText variant="bodyBold" color="#FFFFFF" numberOfLines={1} style={{ fontSize: 14, minWidth: 18, textAlign: "center" }}>{qty}</AppText>
+                  <Pressable onPress={() => basket.step(r.master_product_id, 1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="More" style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 18, lineHeight: 20 }}>+</AppText></Pressable>
                 </View>
-              </Pressable>
-            )}
+              ) : (
+                <Pressable onPress={choose ? open : () => basket.add(r)} hitSlop={6} accessibilityRole="button" accessibilityLabel={`${t("add")} ${r.name}`} style={({ pressed }) => ({ alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 6, height: 32, paddingLeft: 14, paddingRight: 8, borderRadius: 16, backgroundColor: pressed ? L.buttonPressed : L.button })}>
+                  <AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 13.5, lineHeight: 17 }}>{t("bk_addCombo")}</AppText>
+                  <View style={{ minWidth: 20, height: 20, paddingHorizontal: 4, borderRadius: 10, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center" }}>
+                    <AppText variant="label" color={L.button} style={{ fontSize: choose && qty > 0 ? 11 : 15, lineHeight: choose && qty > 0 ? 14 : 17 }}>{choose && qty > 0 ? qty : "+"}</AppText>
+                  </View>
+                </Pressable>
+              )}
+            </View>
+          </View>
+
+          {/* what is in it */}
+          <View style={{ width: artW, height: H }}>
+            {order.map((x, i) => {
+              const at = spot(i, order.length);
+              return <Plate key={x.master_product_id} source={groceryImage(x.image_path)} letter={x.name.charAt(0)} size={at.size} qty={x.qty} style={{ left: at.left, top: at.top }} />;
+            })}
+            {others > 0 ? (
+              <View style={{ position: "absolute", right: 10, bottom: 12, height: 22, paddingHorizontal: 9, borderRadius: 11, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: L.ring, justifyContent: "center" }}>
+                <AppText variant="label" color={L.ink} numberOfLines={1} style={{ fontSize: 11 }}>{t("bk_comboMore", { n: others })}</AppText>
+              </View>
+            ) : null}
+            {r.food_type ? <View style={{ position: "absolute", left: 6, bottom: 10 }}><VegMark type={r.food_type} size={15} /></View> : null}
           </View>
         </LinearGradient>
       </Pressable>

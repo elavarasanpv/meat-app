@@ -258,10 +258,13 @@ export function makeMinutes(r: BakeryItem, qty: number, picks: BakeryPicks = {})
  */
 export function comboView(catalog: BakeryItem[] | undefined, combo: BakeryItem) {
   const by = new Map((catalog ?? []).map((r) => [r.master_product_id, r]));
+  // A size without a photo of its own (1 kg) shows the photo of another size of the same product (500 g).
+  const groupPhoto = new Map<string, string>();
+  for (const r of catalog ?? []) if (r.variant_group && r.image_path && !groupPhoto.has(r.variant_group)) groupPhoto.set(r.variant_group, r.image_path);
   const parts = (combo.combo_parts ?? [])
     .map((p) => {
       const r = by.get(p.master_product_id);
-      return { ...p, qty: Number(p.qty), image_path: r?.image_path ?? null, price: r ? Number(r.selling_price) : null, prep_minutes: Number(r?.prep_minutes ?? 0) };
+      return { ...p, qty: Number(p.qty), image_path: r?.image_path ?? (r?.variant_group ? groupPhoto.get(r.variant_group) ?? null : null), price: r ? Number(r.selling_price) : null, prep_minutes: Number(r?.prep_minutes ?? 0) };
     })
     .sort((a, b) => (b.price ?? 0) * b.qty - (a.price ?? 0) * a.qty);
   const apart = parts.length > 0 && parts.every((p) => p.price != null) ? Math.round(parts.reduce((n, p) => n + (p.price as number) * p.qty, 0) * 100) / 100 : null;
