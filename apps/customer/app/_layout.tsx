@@ -9,6 +9,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { CrashScreen, OfflineScreen } from "@/components/OfflineScreen";
 import { PushBridge } from "@/components/PushBridge";
+import { WebShell } from "@/components/WebShell";
+import { WebSafeArea } from "@/components/WebSafeArea";
 import { ExpandSheet } from "@/components/ExpandSheet";
 import { BrandSplash } from "@/components/BrandSplash";
 import { useSplashDone } from "@/store/splash";
@@ -77,6 +79,8 @@ export default function RootLayout() {
       // Opened from closed: the saved copy shows at once, and everything is fetched fresh behind it.
       onSuccess={() => queryClient.invalidateQueries()}
     >
+      {/* web app only: a slimmer home-bar gap at the bottom (the phone app passes straight through) */}
+      <WebSafeArea>
       <StatusBar style={scheme === "dark" ? "light" : "dark"} />
       <OfflineBanner />
       {session ? <PushBridge /> : null}
@@ -111,7 +115,10 @@ export default function RootLayout() {
       <ExpandSheet />
       {/* no internet: the whole screen says so (over the sheet and the tab bar), until it is back */}
       <OfflineScreen />
+      {/* web app only (nothing on the phone): Home Screen / notifications card, browser dialogs */}
+      <WebShell signedIn={!!session} />
       {splash ? <BrandSplash onDone={() => { setSplash(false); useSplashDone.getState().finish(); }} /> : null}
+      </WebSafeArea>
     </PersistQueryClientProvider>
   );
 }

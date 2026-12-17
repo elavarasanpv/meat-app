@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import webpush from "web-push";
 import { SupabaseService } from "../supabase.service";
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
@@ -19,10 +20,18 @@ export type PushMessage = {
 
 /**
  * Sends notifications through Expo's push service (which relays to Google's
- * FCM on Android). Fire-and-forget: a push failure never blocks an order.
- * Tokens Expo reports as no longer registered are deleted. Android only for
- * now: iOS is on hold and has no Apple push key, so iOS tokens are skipped.
+ * FCM on Android), and to the customer web app (iPhone Home Screen app,
+ * browsers) with standard Web Push. Fire-and-forget: a push failure never
+ * blocks an order. Tokens Expo reports as no longer registered, and web
+ * subscriptions the browser has dropped, are deleted. The native iOS app is
+ * on hold and has no Apple push key, so "ios" tokens are skipped.
+ *
+ * Web rows: push_tokens.platform = "web", token = the browser's subscription
+ * as JSON. Sent only when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are set.
  */
+type Row = { token: string; platform?: string; profiles: unknown };
+const NONE = { sent: 0, failed: 0 };
+
 @Injectable()
 export class PushService {
   constructor(private readonly supabase: SupabaseService) {}
@@ -30,30 +39,79 @@ export class PushService {
   async toProfiles(profileIds: string[], msg: PushMessage): Promise<{ sent: number; failed: number }> {
     const ids = [...new Set(profileIds)].filter(Boolean);
     if (!ids.length) return { sent: 0, failed: 0 };
-    const { data: rows } = await this.supabase.admin.from("push_tokens").select("token, profiles(lang)").in("profile_id", ids).eq("platform", "android");
-    return this.split((rows ?? []) as { token: string; profiles: unknown }[], msg);
+    const { data: rows } = await this.supabase.admin.from("push_tokens").select("token, platform, profiles(lang)").in("profile_id", ids).in("platform", ["android", "web"]);
+    return this.split((rows ?? []) as Row[], msg);
   }
 
   /** Everyone with a given role (promos): tokens are read straight off the role, no id list needed. */
   async toRoles(roles: string[], msg: PushMessage): Promise<{ sent: number; failed: number }> {
-    const { data: rows } = await this.supabase.admin.from("push_tokens").select("token, profiles!inner(lang, role)").in("profiles.role", roles).eq("platform", "android");
-    return this.split(rows ?? [], msg);
+    const { data: rows } = await this.supabase.admin.from("push_tokens").select("token, platform, profiles!inner(lang, role)").in("profiles.role", roles).in("platform", ["android", "web"]);
+    return this.split((rows ?? []) as Row[], msg);
   }
 
-  /** Sends English or Tamil to each token by its profile language. */
-  private async split(rows: { token: string; profiles: unknown }[], msg: PushMessage) {
+  /** Sends English or Tamil to each token by its profile language: Expo tokens to Expo, web subscriptions by Web Push. */
+  private async split(rows: Row[], msg: PushMessage) {
     const seen = new Set<string>();
     const en: string[] = [];
     const ta: string[] = [];
+    const webEn: string[] = [];
+    const webTa: string[] = [];
     for (const r of rows) {
       const token = r.token;
-      if (!token.startsWith("ExponentPushToken[") || seen.has(token)) continue;
+      if (seen.has(token)) continue;
+      const web = r.platform === "web";
+      if (!web && !token.startsWith("ExponentPushToken[")) continue;
       seen.add(token);
-      const lang = (r.profiles as { lang?: string } | null)?.lang;
-      (lang === "ta" && msg.ta ? ta : en).push(token);
+      const tamil = (r.profiles as { lang?: string } | null)?.lang === "ta" && !!msg.ta;
+      (web ? (tamil ? webTa : webEn) : tamil ? ta : en).push(token);
     }
-    const [a, b] = await Promise.all([this.toTokens(en, msg), ta.length ? this.toTokens(ta, { ...msg, title: msg.ta!.title, body: msg.ta!.body }) : { sent: 0, failed: 0 }]);
-    return { sent: a.sent + b.sent, failed: a.failed + b.failed };
+    const inTamil = msg.ta ? { ...msg, title: msg.ta.title, body: msg.ta.body } : msg;
+    const results = await Promise.all([
+      this.toTokens(en, msg),
+      ta.length ? this.toTokens(ta, inTamil) : NONE,
+      webEn.length ? this.toWeb(webEn, msg) : NONE,
+      webTa.length ? this.toWeb(webTa, inTamil) : NONE,
+    ]);
+    return results.reduce((s, r) => ({ sent: s.sent + r.sent, failed: s.failed + r.failed }), NONE);
+  }
+
+  private vapid: boolean | null = null;
+  /** Web Push needs our VAPID key pair (see .env.example); without it web rows are skipped. */
+  private webReady() {
+    if (this.vapid !== null) return this.vapid;
+    const pub = process.env.VAPID_PUBLIC_KEY;
+    const priv = process.env.VAPID_PRIVATE_KEY;
+    this.vapid = !!(pub && priv);
+    if (this.vapid) webpush.setVapidDetails(process.env.VAPID_SUBJECT || "https://thanjozmart.com", pub!, priv!);
+    else console.warn("[push] VAPID keys not set: web app notifications are off");
+    return this.vapid;
+  }
+
+  /** Web app notifications. public/sw.js in the customer app shows { title, body, data }. */
+  async toWeb(tokens: string[], msg: PushMessage): Promise<{ sent: number; failed: number }> {
+    if (!tokens.length || !this.webReady()) return NONE;
+    const payload = JSON.stringify({ title: msg.title, body: msg.body, data: msg.data ?? {} });
+    const ttl = msg.channelId === "offers" ? 6 * 3600 : 300; // as on Android: an order alert is useless after 5 minutes
+    let sent = 0;
+    let failed = 0;
+    const dead: string[] = [];
+    await Promise.all(
+      tokens.map(async (token) => {
+        try {
+          const sub = JSON.parse(token) as webpush.PushSubscription;
+          await webpush.sendNotification(sub, payload, { TTL: ttl, urgency: msg.channelId === "offers" ? "normal" : "high" });
+          sent += 1;
+        } catch (e) {
+          failed += 1;
+          const status = (e as { statusCode?: number }).statusCode;
+          // 404/410: the browser dropped this subscription (app removed, permission taken back).
+          if (status === 404 || status === 410 || e instanceof SyntaxError) dead.push(token);
+          else console.warn("[push] web", status ?? "", (e as Error).message);
+        }
+      }),
+    );
+    if (dead.length) await this.supabase.admin.from("push_tokens").delete().in("token", dead);
+    return { sent, failed };
   }
 
   async toTokens(tokens: string[], msg: PushMessage): Promise<{ sent: number; failed: number }> {

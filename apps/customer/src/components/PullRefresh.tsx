@@ -1,11 +1,16 @@
 import { useRef, useState, type ReactNode, type RefObject } from "react";
-import { ActivityIndicator, Animated, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { ActivityIndicator, Animated, Platform, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import * as Haptics from "expo-haptics";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon } from "./Icon";
 
-/** Empty space above the page that a pull-down scrolls into. The page rests just below it. */
-export const PULL_ZONE = 230;
+/**
+ * Empty space above the page that a pull-down scrolls into. The page rests just below it.
+ * None in the web app: a browser can't open the page scrolled past it (it ignores the start
+ * offset and snap point this needs), so the space would show as an empty band. With no space
+ * a pull never arms, and the browser's own reload refreshes instead.
+ */
+export const PULL_ZONE = Platform.OS === "web" ? 0 : 230;
 /** How far into that space the finger must pull before letting go refreshes. */
 const TRIGGER = 140;
 /** The first part of a pull shows nothing: a small slip at the top of the page is not a pull. */

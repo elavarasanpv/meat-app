@@ -8,6 +8,7 @@ import { Button } from "@/components/Button";
 import { ConfirmSheet } from "@/components/ConfirmSheet";
 import { Icon, type IconName } from "@/components/Icon";
 import { LangToggle } from "@/components/LangToggle";
+import { WebInstallRow } from "@/components/WebInstallRow";
 import { useSelectedAddress } from "@/hooks/useOrders";
 import { useProfile, useUpdateName } from "@/hooks/useProfile";
 import { useWallet } from "@/hooks/useSupport";
@@ -141,6 +142,8 @@ export default function ProfileScreen() {
               <AppText variant="subtitle" style={{ flex: 1 }}>{t("profileLanguage")}</AppText>
               <LangToggle />
             </View>
+            {/* web app only: nothing on the phone */}
+            <WebInstallRow />
           </View>
         </View>
 

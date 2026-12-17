@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Animated, Easing, Image, Pressable, ScrollView, TextInput, View, useWindowDimensions } from "react-native";
+import { Animated, Easing, Image, Platform, Pressable, ScrollView, TextInput, View, useWindowDimensions } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
@@ -40,6 +40,8 @@ export default function LoginScreen() {
   // The picture folds away while the keyboard is up, so the number box and the button stay in view.
   const keyboardH = useKeyboardHeight();
   const typing = keyboardH > 0;
+  // Web app (iPhone): the keyboard leaves less room than on Android, so the top card shrinks to a thin bar too.
+  const compact = Platform.OS === "web" && typing;
   const fold = useRef(new Animated.Value(1)).current;
   useEffect(() => {
     Animated.timing(fold, { toValue: typing ? 0 : 1, duration: 180, easing: Easing.out(Easing.quad), useNativeDriver: false }).start();
@@ -75,19 +77,19 @@ export default function LoginScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: c.ground }}>
       {/* hero: peach gradient, faint doodles, a winding road with what we deliver along it */}
-      <LinearGradient colors={[...tone.header]} start={{ x: 0, y: 0 }} end={{ x: 0.8, y: 1 }} style={{ paddingTop: insets.top + 8, paddingHorizontal: 20, paddingBottom: 6, borderBottomLeftRadius: 34, borderBottomRightRadius: 34, overflow: "hidden" }}>
+      <LinearGradient colors={[...tone.header]} start={{ x: 0, y: 0 }} end={{ x: 0.8, y: 1 }} style={{ paddingTop: insets.top + (compact ? 6 : 8), paddingHorizontal: 20, paddingBottom: compact ? 10 : 6, borderBottomLeftRadius: compact ? 22 : 34, borderBottomRightRadius: compact ? 22 : 34, overflow: "hidden" }}>
         <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
           <Image source={PATTERN} resizeMode="cover" style={{ width: "100%", height: "100%", opacity: 0.18 }} />
         </View>
         <View pointerEvents="none" style={{ position: "absolute", right: -60, top: -80, width: 220, height: 220, borderRadius: 110, backgroundColor: glow(0.35) }} />
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <View style={{ width: 40, height: 40, borderRadius: 14, backgroundColor: c.primary, alignItems: "center", justifyContent: "center" }}>
-              <Logo bag="#FFFFFF" mark={c.primary} size={27} />
+            <View style={{ width: compact ? 28 : 40, height: compact ? 28 : 40, borderRadius: compact ? 9 : 14, backgroundColor: c.primary, alignItems: "center", justifyContent: "center" }}>
+              <Logo bag="#FFFFFF" mark={c.primary} size={compact ? 19 : 27} />
             </View>
-            <AppText variant="title" style={{ fontSize: 22 }}>Thanjoz Mart</AppText>
+            <AppText variant="title" style={{ fontSize: compact ? 17 : 22 }}>Thanjoz Mart</AppText>
           </View>
-          <LangToggle />
+          {compact ? null : <LangToggle />}
         </View>
         <Animated.View style={{ height: fold.interpolate({ inputRange: [0, 1], outputRange: [0, HERO_H + 10] }), opacity: fold, marginHorizontal: -20, overflow: "hidden" }}>
           <PathHero />
@@ -124,7 +126,9 @@ export default function LoginScreen() {
                 ref={inputRef}
                 value={pretty}
                 onChangeText={(v) => {
-                  setPhone(v.replace(/[^\d]/g, "").slice(0, 10));
+                  // iPhone Safari fills in the saved number as "+91 98765 43210": keep the 10-digit number.
+                  const digits = v.replace(/[^\d]/g, "");
+                  setPhone((Platform.OS === "web" && digits.length > 10 ? digits.replace(/^(91|0)/, "") : digits).slice(0, 10));
                   setError(null);
                 }}
                 onFocus={() => setFocused(true)}
@@ -135,7 +139,7 @@ export default function LoginScreen() {
                 placeholder="98765 43210"
                 placeholderTextColor={c.muted}
                 accessibilityLabel={t("mobileNumber")}
-                maxLength={11}
+                maxLength={Platform.OS === "web" ? 16 : 11}
                 style={{ flex: 1, fontFamily: fonts.bodyExtra, fontSize: 19, color: c.ink, letterSpacing: 1.2 }}
                 onSubmitEditing={sendOtp}
                 returnKeyType="send"

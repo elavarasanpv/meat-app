@@ -4,6 +4,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import MapView, { PROVIDER_GOOGLE, type Region } from "react-native-maps";
 import * as Location from "expo-location";
+import { askLocation, WATCH_EXTRA } from "@/lib/askLocation";
 import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
 import { Icon } from "@/components/Icon";
@@ -125,9 +126,9 @@ export default function SelectLocationScreen() {
     setLocating(true);
     setError(null);
     try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
+      const status = await askLocation();
       if (status !== "granted") {
-        setError(t("locationDenied"));
+        setError(t(Platform.OS === "web" ? "locationDeniedWeb" : "locationDenied"));
         return;
       }
       // Phone location switched off: Android offers to turn it on; if they say no, tell them why the pin did not move.
@@ -159,7 +160,7 @@ export default function SelectLocationScreen() {
           clearTimeout(timer);
           resolve();
         };
-        Location.watchPositionAsync({ accuracy: Location.Accuracy.Highest, timeInterval: 1000, distanceInterval: 0 }, (pos) => {
+        Location.watchPositionAsync({ accuracy: Location.Accuracy.Highest, timeInterval: 1000, distanceInterval: 0, ...WATCH_EXTRA }, (pos) => {
           take(pos);
           if ((pos.coords.accuracy ?? 9999) <= GOOD_GPS_M) done();
         }).then((x) => {
