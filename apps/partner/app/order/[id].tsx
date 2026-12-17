@@ -4,6 +4,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { BakeryLineInfo } from "@/components/BakeryLineInfo";
 import { Icon } from "@/components/Icon";
 import { OrderCard, clock } from "@/components/OrderCard";
+import { useCakeRequest } from "@/hooks/useCake";
 import { useDealerMe, useDealerOrders, type DealerOrderItem } from "@/hooks/useDealer";
 import { useLang, useT, type TKey } from "@/i18n";
 import { productImage } from "@/lib/images";
@@ -16,7 +17,7 @@ function dayClock(iso: string) {
 }
 
 /** One line of the order: picture, full name, pack, quantity and the shop's amount. */
-function Line({ it }: { it: DealerOrderItem }) {
+function Line({ it, design }: { it: DealerOrderItem; /** A custom cake: the customer's design photo, shown in place of a product picture. */ design?: string | null }) {
   const c = useC();
   const t = useT();
   const lang = useLang((s) => s.lang);
@@ -28,7 +29,14 @@ function Line({ it }: { it: DealerOrderItem }) {
   return (
     <View style={{ flexDirection: "row", gap: 12, padding: 12, opacity: it.unavailable ? 0.55 : 1 }}>
       <View style={{ width: 72, height: 72, borderRadius: 16, backgroundColor: c.tintSoft, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
-        {img ? <Image source={img} resizeMode="contain" style={{ width: 64, height: 64 }} /> : <Icon name="box" color={c.muted} size={28} />}
+        {design ? (
+          <>
+            <Image source={{ uri: design }} resizeMode="cover" style={{ width: "100%", height: "100%" }} />
+            <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 16, backgroundColor: "#C2416A", alignItems: "center", justifyContent: "center" }}>
+              <Txt bold size={9} color="#FFFFFF">{t("ckCustom")}</Txt>
+            </View>
+          </>
+        ) : img ? <Image source={img} resizeMode="contain" style={{ width: 64, height: 64 }} /> : <Icon name="box" color={c.muted} size={28} />}
       </View>
       <View style={{ flex: 1, gap: 3 }}>
         <Txt bold size={16}>{name}</Txt>
@@ -62,6 +70,9 @@ export default function OrderDetails() {
   const me = useDealerMe();
   const orders = useDealerOrders(me.data?.id);
   const o = orders.data?.find((x) => x.id === id);
+  // A custom cake order: its line shows the design the customer sent.
+  const cake = useCakeRequest(o?.cake_request_id ?? undefined);
+  const design = cake.data?.photos?.[0] ?? null;
   const back = () => (router.canGoBack() ? router.back() : router.replace("/"));
   // Other new orders still waiting for Accept or Reject.
   const waiting = (orders.data ?? []).filter((x) => x.status === "DEALER_ASSIGNED" && x.id !== id);
@@ -119,7 +130,7 @@ export default function OrderDetails() {
               {o.order_items.map((it, i) => (
                 <View key={it.id}>
                   {i > 0 ? <View style={{ height: 1, backgroundColor: c.border, marginHorizontal: 12 }} /> : null}
-                  <Line it={it} />
+                  <Line it={it} design={o.cake_request_id && !productImage(it.products.name, it.products.image_path ?? null) ? design : null} />
                 </View>
               ))}
             </View>

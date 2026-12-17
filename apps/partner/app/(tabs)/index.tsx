@@ -1,3 +1,4 @@
+import { CakeHomeCard } from "@/screens/CakeRequests";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Switch, View } from "react-native";
 import { useRouter } from "expo-router";
@@ -134,6 +135,9 @@ export default function HomeScreen() {
             </View>
           </View>
         ) : null}
+
+        {/* A bakery's custom cake requests: apart from orders, as they are talked over before they become one */}
+        <CakeHomeCard />
 
         {/* Stage counts */}
         <View style={{ flexDirection: "row", gap: 10 }}>

@@ -28,6 +28,8 @@ export type OrderSummary = {
   id: string;
   display_id: string;
   status: OrderStatus;
+  /** Set when the order is a custom cake (it came from a request). */
+  cake_request_id?: string | null;
   vertical_type: "meat" | "grocery" | "bakery";
   dealer_id: string | null;
   est_amount: number;
@@ -415,7 +417,7 @@ export function useCancelOrder() {
   });
 }
 
-const SUMMARY = "id,display_id,status,vertical_type,dealer_id,est_amount,final_amount,payment_mode,created_at,delivery_slots(starts_at,ends_at),order_ratings(order_id),order_items(id,product_id,master_product_id,requested_kg,unit_price_per_kg,size,unavailable,products(name,name_ta,unit,image_path,base_price_per_kg,is_active),master_products(name,name_ta,unit,image_path,is_active,status,min_qty,qty_step))";
+const SUMMARY = "id,display_id,status,vertical_type,dealer_id,cake_request_id,est_amount,final_amount,payment_mode,created_at,delivery_slots(starts_at,ends_at),order_ratings(order_id),order_items(id,product_id,master_product_id,requested_kg,unit_price_per_kg,size,unavailable,products(name,name_ta,unit,image_path,base_price_per_kg,is_active),master_products(name,name_ta,unit,image_path,is_active,status,min_qty,qty_step))";
 
 /** Orders fetched per step of "My orders": about one screenful. */
 const ORDERS_PAGE = 5;

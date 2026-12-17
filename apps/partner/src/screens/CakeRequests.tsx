@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Image, Keyboard, Modal, Pressable, ScrollView, Switch, View } from "react-native";
 import { useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -240,6 +240,10 @@ export function CakeRequestView({ id }: { id: string }) {
   const [note, setNote] = useState("");
   const [tried, setTried] = useState(false);
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  // After a reply goes, the form folds away: what was sent shows instead, with a way to change it.
+  const [editing, setEditing] = useState(false);
+  const [justSent, setJustSent] = useState(false);
+  const scroll = useRef<ScrollView>(null);
   // Fill the form with the last reply when the request (or its round) changes.
   useEffect(() => {
     if (!r) return;
@@ -278,6 +282,10 @@ export function CakeRequestView({ id }: { id: string }) {
     setSendErr(null);
     try {
       await act.quote.mutateAsync({ price: priceN, advance: advanceN, slot: otherTime && slot ? { startsAt: slot.startsAt, endsAt: slot.endsAt } : null, note: note.trim() || null });
+      Keyboard.dismiss();
+      setEditing(false);
+      setJustSent(true);
+      scroll.current?.scrollTo({ y: 0, animated: true });
     } catch (e) {
       setSendErr((e as Error).message);
     }
@@ -295,6 +303,8 @@ export function CakeRequestView({ id }: { id: string }) {
   const asking = act.decline.isPending || act.advance.isPending;
 
   const canReply = r?.status === "sent" || r?.status === "quoted";
+  // The form shows for a new request, or when the shop chose to change a reply it already sent.
+  const showForm = r?.status === "sent" || (r?.status === "quoted" && editing);
   const dates = r ? [...new Set(r.slots.map((s) => s.date))] : [];
   const shownDay = day && dates.includes(day) ? day : dates[0];
 
@@ -305,7 +315,24 @@ export function CakeRequestView({ id }: { id: string }) {
         <Txt muted style={{ textAlign: "center", margin: 32 }}>{t("error")}</Txt>
       ) : !r ? null : (
         <View style={{ flex: 1, paddingBottom: keys }}>
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 28 + insets.bottom }} keyboardShouldPersistTaps="handled">
+          <ScrollView ref={scroll} contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 28 + insets.bottom }} keyboardShouldPersistTaps="handled">
+            {/* just sent: a clear "it went", with what went */}
+            {justSent && r.status === "quoted" ? (
+              <View style={{ padding: 14, borderRadius: 18, backgroundColor: c.successBg, borderWidth: 1.5, borderColor: c.success, gap: 6 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                  <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: c.success, alignItems: "center", justifyContent: "center" }}>
+                    <Icon name="check" color="#FFFFFF" size={20} strokeWidth={3} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Txt bold size={16} color={c.success}>{t("ckSentTitle")}</Txt>
+                    <Txt size={13} color={c.success}>{t("ckSentSub")}</Txt>
+                  </View>
+                </View>
+                <Txt bold size={15}>{fill("ckSentLine", `${rs(r.price)} · ${t("ckAdvance")} ${rs(r.advance)}`)}</Txt>
+                <Txt size={13} muted>{when(r.deliver ?? r.need)}</Txt>
+                {r.shopNote ? <Txt size={13} muted>“{r.shopNote}”</Txt> : null}
+              </View>
+            ) : null}
             {/* where it stands */}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: 18, backgroundColor: look(r.status).bg }}>
               <Icon name={look(r.status).icon} color={look(r.status).fg} size={22} strokeWidth={2.6} />
@@ -373,18 +400,24 @@ export function CakeRequestView({ id }: { id: string }) {
             </View>
 
             {/* what the bakery said, once it can no longer change it */}
-            {!canReply && r.price != null && r.status !== "confirmed" ? (
+            {(!canReply || (r.status === "quoted" && !editing)) && r.price != null && r.status !== "confirmed" ? (
               <View style={card}>
                 <Txt bold size={16}>{t("ckYouSaid")}</Txt>
                 <Row label={t("ckPrice")} value={rs(r.price)} />
                 <Row label={t("ckAdvance")} value={rs(r.advance)} />
                 <Row label={t("ckTime")} value={when(r.deliver ?? r.need)} />
                 {r.shopNote ? <Txt size={14} muted>{r.shopNote}</Txt> : null}
+                {r.status === "quoted" ? (
+                  <>
+                    <Btn kind="outline" label={t("ckChangeReply")} onPress={() => { setJustSent(false); setEditing(true); }} />
+                    <Btn kind="outlineDanger" label={t("ckDecline")} onPress={() => open("decline")} />
+                  </>
+                ) : null}
               </View>
             ) : null}
 
             {/* the reply */}
-            {canReply ? (
+            {showForm ? (
               <View style={{ ...card, borderColor: r.status === "sent" ? c.primary : c.border, borderWidth: r.status === "sent" ? 1.5 : 1 }}>
                 <Txt bold size={17}>{t("ckYourReply")}</Txt>
                 <View style={{ gap: 6 }}>
@@ -533,6 +566,70 @@ export function CakeInboxLink() {
         </View>
       ) : null}
       <Icon name="chevronRight" color={c.muted} size={18} />
+    </Pressable>
+  );
+}
+
+/**
+ * Bakery Home: custom cake requests apart from the normal orders, since they are talked over first.
+ * The one that most needs the shop (a new request to price, or an advance to check) is shown with its
+ * design photo and what to do; the others are counted. Nothing when there is no open request.
+ */
+export function CakeHomeCard() {
+  const c = useC();
+  const t = useT();
+  const router = useRouter();
+  const isBakery = useDealerMe().data?.store_type === "bakery";
+  const list = useCakeRequests(isBakery);
+  if (!isBakery) return null;
+  const open = (list.data?.requests ?? []).filter((r) => r.status === "sent" || r.status === "paid" || r.status === "quoted" || r.status === "accepted");
+  if (!open.length) return null;
+  const rank = (st: CakeState) => (st === "paid" ? 0 : st === "sent" ? 1 : st === "accepted" ? 2 : 3);
+  const top = [...open].sort((a, b) => rank(a.status) - rank(b.status))[0];
+  const todo = list.data?.todo ?? 0;
+  const urgent = top.status === "sent" || top.status === "paid";
+  const action: TKey = top.status === "paid" ? "ckHomeCheck" : top.status === "sent" ? "ckHomeReply" : top.status === "accepted" ? "ckHomeWaitPay" : "ckHomeWaitYes";
+  const more = open.length - 1;
+  return (
+    <Pressable onPress={() => router.push(`/cake/${top.id}`)} accessibilityRole="button" style={({ pressed }) => ({ borderRadius: 22, overflow: "hidden", borderWidth: 1.5, borderColor: urgent ? "#E8A0B4" : c.border, backgroundColor: "#FFF4F6", opacity: pressed ? 0.94 : 1 })}>
+      {/* the heading: what this is, apart from orders */}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 10, backgroundColor: "#FCE4EA" }}>
+        <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center" }}>
+          <Txt size={18}>🎂</Txt>
+        </View>
+        <View style={{ flex: 1 }}>
+          <Txt bold size={15} color="#8A2E4A">{t("ckTitle")}</Txt>
+          <Txt size={12} color="#A0566E">{t("ckHomeSub")}</Txt>
+        </View>
+        {todo ? (
+          <View style={{ paddingHorizontal: 10, minHeight: 24, borderRadius: 12, backgroundColor: "#C2416A", justifyContent: "center" }}>
+            <Txt bold size={12} color="#FFFFFF">{t("ckTodo").replace("{v}", String(todo))}</Txt>
+          </View>
+        ) : null}
+      </View>
+      {/* the one that needs the shop most */}
+      <View style={{ flexDirection: "row", gap: 12, padding: 12 }}>
+        <View style={{ width: 70, height: 70, borderRadius: 14, backgroundColor: "#FCE4EA", overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
+          {top.photo ? <Image source={{ uri: top.photo }} resizeMode="cover" style={{ width: "100%", height: "100%" }} /> : <Txt size={28}>🎂</Txt>}
+        </View>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Txt bold size={15} numberOfLines={1}>{top.flavour} · {top.weightKg} kg</Txt>
+          <Txt size={13} muted numberOfLines={1}>{top.customerName} · {top.displayId}</Txt>
+          <Txt size={13} muted numberOfLines={1}>{when(top.deliver ?? top.need)}</Txt>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 4 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 12, minHeight: 30, borderRadius: 15, backgroundColor: urgent ? "#C2416A" : "#FFFFFF", borderWidth: urgent ? 0 : 1, borderColor: "#E8A0B4" }}>
+              <Txt bold size={13} color={urgent ? "#FFFFFF" : "#8A2E4A"}>{t(action)}</Txt>
+              {urgent ? <Icon name="chevronRight" color="#FFFFFF" size={15} strokeWidth={2.6} /> : null}
+            </View>
+          </View>
+        </View>
+      </View>
+      {more > 0 ? (
+        <Pressable onPress={() => router.push("/cake")} accessibilityRole="button" style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderTopWidth: 1, borderTopColor: "#F6D3DD" }}>
+          <Txt bold size={13} color="#8A2E4A" style={{ flex: 1 }}>{t("ckHomeMore").replace("{v}", String(more))}</Txt>
+          <Icon name="chevronRight" color="#8A2E4A" size={16} />
+        </Pressable>
+      ) : null}
     </Pressable>
   );
 }

@@ -1,3 +1,4 @@
+import { isNewReply, useCakeSeen } from "@/store/cakeSeen";
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { Animated, Easing, Modal, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -342,6 +343,8 @@ export function CakeEntry({ addressId, onPlace }: { addressId?: string | null; o
   }, [offered]);
   if (!offered && list.length === 0) return null;
   const yours = list.filter((r) => r.status === "quoted" || r.status === "accepted").length;
+  const seen = useCakeSeen((x) => x.seen);
+  const fresh = list.filter((r) => isNewReply(r, seen)).length;
   return (
     // The cake stands taller than the card: its toppers show above the top edge (room for them is the top margin).
     <View onLayout={(e) => offered && onPlace?.(e.nativeEvent.layout.y + e.nativeEvent.layout.height)} style={{ marginHorizontal: 20, marginTop: offered ? CAKE_POKE - 16 : 0 }}>
@@ -361,7 +364,7 @@ export function CakeEntry({ addressId, onPlace }: { addressId?: string | null; o
         <Pressable onPress={() => router.push("/bakery/custom")} accessibilityRole="button" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, height: 38, borderTopWidth: offered ? 1 : 0, borderTopColor: c.tint, backgroundColor: c.surface }}>
           <Icon name="receipt" color={c.ink} size={16} />
           <AppText variant="bodyBold" style={{ flex: 1, fontSize: 13.500 }}>{t("ck_myRequests")}</AppText>
-          {yours > 0 ? (
+          {fresh > 0 ? <NewReply n={fresh} /> : yours > 0 ? (
             <View style={{ paddingHorizontal: 9, height: 22, borderRadius: 11, backgroundColor: c.warningBg, justifyContent: "center" }}>
               <AppText variant="label" color={c.warningText} style={{ fontSize: 11 }}>{t("ck_waitingYou", { n: yours })}</AppText>
             </View>
@@ -496,5 +499,22 @@ export function CakePhoto({ uri, size, radius = 16 }: { uri: string; size: numbe
         </Pressable>
       </Modal>
     </>
+  );
+}
+
+/** "New reply": the bakery answered and the customer has not opened it yet. A pulsing dot draws the eye. */
+export function NewReply({ n }: { n?: number }) {
+  const t = useT();
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(Animated.sequence([Animated.timing(v, { toValue: 1, duration: 700, useNativeDriver: true }), Animated.timing(v, { toValue: 0, duration: 700, useNativeDriver: true })]));
+    loop.start();
+    return () => loop.stop();
+  }, []);
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingLeft: 7, paddingRight: 9, height: 22, borderRadius: 11, backgroundColor: "#E4461F" }}>
+      <Animated.View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: "#FFFFFF", opacity: v.interpolate({ inputRange: [0, 1], outputRange: [0.4, 1] }), transform: [{ scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.8, 1.2] }) }] }} />
+      <AppText variant="label" color="#FFFFFF" numberOfLines={1} style={{ fontSize: 11 }}>{n && n > 1 ? t("ck_newReplies", { n }) : t("ck_newReply")}</AppText>
+    </View>
   );
 }

@@ -1,3 +1,5 @@
+import { isNewReply, useCakeSeen } from "@/store/cakeSeen";
+import { NewReply } from "@/components/CakeBits";
 import { Pressable, ScrollView, View } from "react-native";
 import { Image } from "expo-image";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -33,6 +35,7 @@ function CakeRequestsScreenBody() {
   const shops = useCakeShops(address?.id);
   const canAsk = (shops.data ?? []).length > 0;
   const rows = list.data ?? [];
+  const seen = useCakeSeen((x) => x.seen);
 
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: c.ground }}>
@@ -53,7 +56,9 @@ function CakeRequestsScreenBody() {
             <AppText variant="body" muted style={{ textAlign: "center" }}>{t("ck_listEmpty")}</AppText>
           </View>
         ) : (
-          rows.map((r) => (
+          rows.map((r) => {
+            const fresh = isNewReply(r, seen);
+            return (
             <Pressable key={r.id} onPress={() => router.push(`/bakery/custom/${r.id}`)} accessibilityRole="button" style={{ flexDirection: "row", gap: 12, padding: 12, borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border }}>
               {r.photo ? (
                 <Image source={{ uri: r.photo }} style={{ width: 80, height: 80, borderRadius: 14, backgroundColor: c.surface2 }} contentFit="cover" />
@@ -67,10 +72,18 @@ function CakeRequestsScreenBody() {
                 </View>
                 <AppText variant="caption" muted numberOfLines={1}>{r.shopName} · {r.displayId}</AppText>
                 <AppText variant="caption" muted numberOfLines={1}>{when(r.deliver ?? r.need)}</AppText>
-                <View style={{ marginTop: 2 }}><CakeChip status={r.status} /></View>
+                <View style={{ marginTop: 2, flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <CakeChip status={r.status} />
+                  {fresh ? <NewReply /> : null}
+                </View>
+                {fresh && r.status !== "declined" && r.price != null ? (
+                  <AppText variant="caption" color={c.primary} numberOfLines={1} style={{ fontSize: 12 }}>{t("ck_replyLine", { price: rupee(r.price), advance: rupee(r.advance ?? 0) })}</AppText>
+                ) : null}
               </View>
+              {fresh ? <View style={{ position: "absolute", left: 6, top: 6, width: 14, height: 14, borderRadius: 7, backgroundColor: "#E4461F", borderWidth: 2, borderColor: c.surface }} /> : null}
             </Pressable>
-          ))
+            );
+          })
         )}
         {canAsk ? <Button label={t("ck_homeCta")} variant={rows.length ? "outline" : "primary"} onPress={() => router.push("/bakery/custom/new")} /> : null}
       </ScrollView>

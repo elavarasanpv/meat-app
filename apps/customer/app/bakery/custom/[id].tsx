@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { replyKey, useCakeSeen } from "@/store/cakeSeen";
+import { useEffect, useState } from "react";
 import { Linking, Pressable, ScrollView, TextInput, View } from "react-native";
 import { Image } from "expo-image";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -44,6 +45,11 @@ function CakeRequestScreenBody() {
   const [shot, setShot] = useState<{ base64: string; uri: string } | null>(null);
   const [noApp, setNoApp] = useState(false);
   const r = q.data;
+  // Opening the request is reading the bakery's reply: it is no longer "new".
+  const markSeen = useCakeSeen((x) => x.mark);
+  useEffect(() => {
+    if (r) markSeen(r.id, replyKey(r));
+  }, [r?.id, r?.status, r?.price, r?.advance, r?.deliver?.startsAt]);
 
   // What went wrong is shown on the page itself, and questions are asked in the app's own sheets.
   const [err, setErr] = useState<string | null>(null);

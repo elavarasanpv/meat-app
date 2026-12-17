@@ -1,3 +1,4 @@
+import { CakeArt } from "@/components/CakeBits";
 import { useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
@@ -88,7 +89,20 @@ function OrderCard({ o }: { o: OrderSummary }) {
 
         {/* what was in it */}
         <View style={{ flexDirection: "row", gap: 8 }}>
-          {items.slice(0, THUMBS).map((i) => {
+          {/* A custom cake: the cake drawing with a "Custom" ribbon, as it is not from the list */}
+          {o.cake_request_id ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+              <View style={{ width: 58, height: 58, borderRadius: 14, backgroundColor: "#FCE4EA", borderWidth: 1, borderColor: "#F6C9D5", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
+                <CakeArt size={44} />
+                <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 14, backgroundColor: "#C2416A", alignItems: "center", justifyContent: "center" }}>
+                  <AppText variant="label" color="#FFFFFF" style={{ fontSize: 8, lineHeight: 10, letterSpacing: 0.5 }}>{t("ck_customTag")}</AppText>
+                </View>
+              </View>
+              <View style={{ paddingHorizontal: 10, height: 26, borderRadius: 13, backgroundColor: "#FCE4EA", justifyContent: "center" }}>
+                <AppText variant="label" color="#8A2E4A" style={{ fontSize: 12 }}>✨ {t("ck_yourCustomCake")}</AppText>
+              </View>
+            </View>
+          ) : items.slice(0, THUMBS).map((i) => {
             const img = productImage(i.products!.name, i.products!.image_path);
             return (
               <View key={i.id} style={{ width: 58, height: 58, borderRadius: 14, backgroundColor: c.surface2, borderWidth: 1, borderColor: c.border, alignItems: "center", justifyContent: "center", overflow: "hidden", opacity: i.unavailable ? 0.45 : 1 }}>
@@ -96,7 +110,7 @@ function OrderCard({ o }: { o: OrderSummary }) {
               </View>
             );
           })}
-          {items.length > THUMBS ? (
+          {!o.cake_request_id && items.length > THUMBS ? (
             <View style={{ width: 58, height: 58, borderRadius: 14, backgroundColor: c.surface2, alignItems: "center", justifyContent: "center" }}>
               <AppText variant="bodyBold" muted>+{items.length - THUMBS}</AppText>
             </View>
