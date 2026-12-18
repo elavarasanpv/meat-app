@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, View, useWindowDimensions } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { FlashList } from "@shopify/flash-list";
 import { AppText } from "@/components/AppText";
 import { BakeryCard } from "@/components/BakeryBits";
@@ -62,6 +62,8 @@ export default function BakeryCategoryScreen() {
   const tags = useBakeryTags();
   const catalog = useBakeryCatalog(pincode);
   const basket = useBakeryBasket();
+  // The phone's own Back/Home bar sits over the bottom of the screen: the list ends above it.
+  const insets = useSafeAreaInsets();
   const cs = queryState(catalog);
   const [flavour, setFlavour] = useState<string | null>(tag ?? null);
   const [picking, setPicking] = useState(false);
@@ -148,7 +150,7 @@ export default function BakeryCategoryScreen() {
         )}
 
         {cs.loading || cs.failed || rows.length === 0 ? (
-          <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 24 }}>
+          <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 24 + insets.bottom }}>
             {cs.loading ? <ListSkeleton rows={4} height={cardWidth * 1.2} /> : cs.failed ? <ErrorState onRetry={() => catalog.refetch()} /> : <ErrorState icon="cart" title={t("noItems")} compact onRetry={() => catalog.refetch()} />}
           </ScrollView>
         ) : (
@@ -158,7 +160,7 @@ export default function BakeryCategoryScreen() {
             numColumns={2}
             keyExtractor={(p) => p.key}
             extraData={basket.items}
-            contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: basket.items.length ? CART_BAR_SPACE + 20 : 24 }}
+            contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: (basket.items.length ? CART_BAR_SPACE + 20 : 24) + insets.bottom }}
             ItemSeparatorComponent={Gap}
             renderItem={({ item: p, index }) => (
               <View style={{ flex: 1, alignItems: index % 2 ? "flex-end" : "flex-start" }}>
