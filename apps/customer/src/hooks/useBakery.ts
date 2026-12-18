@@ -120,7 +120,7 @@ export function useBakeryCatalog(pincode?: string) {
       // A server from before shops were shown: the list without them, and the server picks the shop.
       if (error) ({ data, error } = await supabase.rpc("section_catalog", args));
       if (error) throw error;
-      return (data as BakeryItem[]).map((r) => ({
+      const rows = (data as BakeryItem[]).map((r) => ({
         ...r,
         id: listingId(r.master_product_id, r.dealer_id),
         dealer_id: r.dealer_id ?? null,
@@ -140,6 +140,11 @@ export function useBakeryCatalog(pincode?: string) {
         stock_left: numOrNull(r.stock_left),
         stock_later: !!r.stock_later,
       }));
+      // One cake, one look: a size with no photo of its own shows the photos of another size of the
+      // same product at the same bakery (a list that shows only that size would otherwise show a letter).
+      const groupPhotos = new Map<string, { image_path: string; more_images: string[] | null }>();
+      for (const r of rows) if (r.variant_group && r.image_path && !groupPhotos.has(r.variant_group)) groupPhotos.set(r.variant_group, { image_path: r.image_path, more_images: r.more_images });
+      return rows.map((r) => (r.image_path || !r.variant_group || !groupPhotos.has(r.variant_group) ? r : { ...r, ...groupPhotos.get(r.variant_group)! }));
     },
   });
 }
