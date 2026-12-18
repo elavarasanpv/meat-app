@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Image, Keyboard, Pressable, ScrollView, Switch, TextInput, View } from "react-native";
+import { say } from "@/components/AppDialog";
+import { ActivityIndicator, Image, Keyboard, Modal, Pressable, ScrollView, Switch, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "@/components/Icon";
-import { useBakeryActions, useBakeryProduct, useBakerySetup, type BakeryGroup, type BakeryProductBody, type SizeUnit } from "@/hooks/useDealer";
+import { useBakeryActions, useBakeryProduct, useBakerySetup, type BakeryGroup, type BakeryProductBody, type BakeryProductDoc, type ShopPhotos, type SizeUnit } from "@/hooks/useDealer";
+import { ApiError } from "@/lib/api";
 import { useLang, useT, type TKey } from "@/i18n";
 import { productImage } from "@/lib/images";
 import { PhotoError, pickProductPhoto, type PickedPhoto } from "@/lib/productPhoto";
@@ -137,6 +139,11 @@ export function BakeryProductForm({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  // A Thanjozmart product: the shop's own photos of it. Each change is sent at once, apart from Save.
+  const [shopPhotos, setShopPhotos] = useState<ShopPhotos | null>(null);
+  const [shopBusy, setShopBusy] = useState(false);
+  /** The own photo whose menu is open (replace or remove). */
+  const [photoMenu, setPhotoMenu] = useState<number | null>(null);
   const [loaded, setLoaded] = useState(isNew);
   // A flavour the list does not have yet: typed here and added to the category.
   const [flavourOpen, setFlavourOpen] = useState(false);
@@ -193,6 +200,7 @@ export function BakeryProductForm({ id }: { id: string }) {
     const p = doc.data;
     if (loaded || !p) return;
     setPhotos(p.photos.map((path, i) => ({ old: i, path })));
+    setShopPhotos(p.shop_photos ?? null);
     setName(p.name);
     setNameTa(p.name_ta ?? "");
     setDesc(p.description ?? "");
@@ -293,7 +301,7 @@ export function BakeryProductForm({ id }: { id: string }) {
       const p = await pickProductPhoto(from);
       if (p) setPhotos((list) => (list.length < MAX_PHOTOS ? [...list, { file: p }] : list));
     } catch (e) {
-      Alert.alert(t(e instanceof PhotoError && e.code === "denied" ? "cameraDenied" : e instanceof PhotoError ? "pErrPhotoBig" : "error"));
+      say(t(e instanceof PhotoError && e.code === "denied" ? "cameraDenied" : e instanceof PhotoError ? "pErrPhotoBig" : "error"));
     } finally {
       setPicking(false);
     }
@@ -314,7 +322,74 @@ export function BakeryProductForm({ id }: { id: string }) {
     for (const f of news) await act.addPhoto(pid, f);
   };
 
-  const save = async () => {
+  const said = (e: unknown) => (e instanceof Error && e.message ? e.message : t("error"));
+  /** Add a photo, or put one in the place of the photo at `at`. */
+  const pickShopPhoto = async (from: "camera" | "gallery", at?: number) => {
+    setShopBusy(true);
+    try {
+      const p = await pickProductPhoto(from);
+      if (p) setShopPhotos(await (at === undefined ? act.addShopPhoto(id, p) : act.replaceShopPhoto(id, at, p)));
+    } catch (e) {
+      say(e instanceof PhotoError ? t(e.code === "denied" ? "cameraDenied" : "pErrPhotoBig") : said(e));
+    } finally {
+      setShopBusy(false);
+    }
+  };
+  const changeShopPhotos = async (go: () => Promise<ShopPhotos>) => {
+    setShopBusy(true);
+    try {
+      setShopPhotos(await go());
+    } catch (e) {
+      say(said(e));
+    } finally {
+      setShopBusy(false);
+    }
+  };
+  /** A choice in the photo menu: the menu closes first, then the picker opens. */
+  const fromMenu = (go: (i: number) => void) => {
+    const i = photoMenu;
+    setPhotoMenu(null);
+    if (i !== null) go(i);
+  };
+  const resetShopPhotos = () =>
+    say(t("bpOwnPhotosReset"), t("bpOwnPhotosResetAsk"), [
+      { text: t("cancel"), style: "cancel" },
+      { text: t("bpRemove"), style: "destructive", onPress: () => void changeShopPhotos(() => act.resetShopPhotos(id)) },
+    ]);
+
+  /** Orders still waiting for the shop's answer have this product: going on takes it off them, so the shop is asked first. */
+  const askWaiting = (e: ApiError, go: () => void) => {
+    const ids = ((e.data?.orders as string[] | undefined) ?? []).join(", ");
+    say(t("bpWaitingTitle"), t("bpWaitingAsk").replace("{v}", ids), [
+      { text: t("cancel"), style: "cancel" },
+      { text: t("bpWaitingYes"), style: "destructive", onPress: go },
+    ]);
+  };
+
+  const remove = async (confirm = false) => {
+    setFailed(null);
+    setBusy(true);
+    try {
+      await act.removeProduct(id, confirm);
+      await act.done();
+      back();
+    } catch (e) {
+      const code = e instanceof ApiError ? e.data?.code : null;
+      if (e instanceof ApiError && code === "orders_waiting") askWaiting(e, () => void remove(true));
+      else if (e instanceof ApiError && code === "orders_accepted") say(t("bpAcceptedTitle"), t("bpAcceptedBlock").replace("{v}", ((e.data?.orders as string[] | undefined) ?? []).join(", ")));
+      else if (code === "in_combo") say(t("bpInCombo"));
+      else setFailed(said(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const askRemove = () =>
+    say(t("bpRemoveProduct"), t(own ? "bpRemoveAskOwn" : "bpRemoveAskCat"), [
+      { text: t("cancel"), style: "cancel" },
+      { text: t("bpRemove"), style: "destructive", onPress: () => void remove() },
+    ]);
+
+  const save = async (confirmOrders = false) => {
     setTried(true);
     setFailed(null);
     if (Object.keys(errors).length) return setFailed(t("pFix"));
@@ -322,6 +397,7 @@ export function BakeryProductForm({ id }: { id: string }) {
     try {
       const extras = (s: SizeRow) => ({ ...(eggBoth ? { egglessExtra: num(s.eggless) } : {}), ...(toOrder ? { readyQty: Number(digits(s.ready)) || 0 } : {}) });
       let pid = id;
+      let saved: BakeryProductDoc | null = null;
       if (own) {
         const body: BakeryProductBody = {
           name: name.trim(),
@@ -340,10 +416,12 @@ export function BakeryProductForm({ id }: { id: string }) {
           // A price set by Thanjozmart is sent as it is: the server keeps it.
           sizes: rows.map((s) => ({ size: sized ? { qty: num(s.qty)!, unit: s.unit } : null, price: num(s.price) ?? 1, ...extras(s) })),
           isActive: active,
+          ...(confirmOrders ? { confirmOrders } : {}),
         };
-        pid = (isNew ? await act.create(body) : await act.update(id, body)).id;
+        saved = isNew ? await act.create(body) : await act.update(id, body);
+        pid = saved.id;
       } else {
-        await act.setPrices(id, { sizes: rows.filter((s) => s.id).map((s) => ({ id: s.id!, ...(s.locked || !num(s.price) ? {} : { price: num(s.price)! }), ...extras(s) })), isActive: active });
+        saved = await act.setPrices(id, { sizes: rows.filter((s) => s.id).map((s) => ({ id: s.id!, ...(s.locked || !num(s.price) ? {} : { price: num(s.price)! }), ...extras(s) })), isActive: active, ...(confirmOrders ? { confirmOrders } : {}) });
       }
       let photoFailed = false;
       if (own) {
@@ -354,10 +432,13 @@ export function BakeryProductForm({ id }: { id: string }) {
         }
       }
       await act.done();
-      if (photoFailed) Alert.alert(t("pPhotoFailed"));
+      if (photoFailed) say(t("pPhotoFailed"));
+      // Hidden, but an order the shop accepted has it: that one is still to be delivered.
+      if (saved?.accepted_orders?.length) say(t("bpAcceptedTitle"), t("bpHiddenAccepted").replace("{v}", saved.accepted_orders.join(", ")));
       back();
     } catch (e) {
-      setFailed(e instanceof Error && e.message ? e.message : t("error"));
+      if (e instanceof ApiError && e.data?.code === "orders_waiting") askWaiting(e, () => void save(true));
+      else setFailed(said(e));
     } finally {
       setBusy(false);
     }
@@ -379,9 +460,11 @@ export function BakeryProductForm({ id }: { id: string }) {
           <Txt bold size={22} style={{ flex: 1 }}>{t(isNew ? "addProduct" : "editProduct")}</Txt>
         </View>
       </SafeAreaView>
-      {missing ? (
-        <Txt muted style={{ textAlign: "center", margin: 32 }}>{t("stockNoMatch")}</Txt>
-      ) : !loaded || !setup.data ? null : (
+      {missing || (setup.isError && !setup.data) ? (
+        <Txt muted style={{ textAlign: "center", margin: 32 }}>{t(missing ? "bpCantOpen" : "bpLoadFailed")}</Txt>
+      ) : !loaded || !setup.data ? (
+        <ActivityIndicator color={c.primary} style={{ marginTop: 48 }} />
+      ) : (
         <View style={{ flex: 1, paddingBottom: keys }}>
           <ScrollView
             ref={scroll}
@@ -427,6 +510,55 @@ export function BakeryProductForm({ id }: { id: string }) {
               ) : null}
               {err("photo") ? <Txt size={13} color={c.danger}>{err("photo")}</Txt> : null}
             </View>
+
+            {/* A Thanjozmart product: the shop's own photos of it, shown to customers once Thanjozmart approves */}
+            {!own && shopPhotos ? (
+              <View style={[card, { gap: 10 }]}>
+                <View style={{ gap: 2 }}>
+                  <Txt bold size={15}>{t("bpOwnPhotos")}  <Txt size={13} muted>({t("optional")})</Txt></Txt>
+                  <Txt size={13} muted>{t("bpOwnPhotosHint")}</Txt>
+                </View>
+                {(shopPhotos.pending ?? shopPhotos.live).length ? (
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                    {(shopPhotos.pending ?? shopPhotos.live).map((path, i) => {
+                      const src = productImage(name, path);
+                      return (
+                        <Pressable key={path} onPress={() => setPhotoMenu(i)} disabled={shopBusy} accessibilityRole="button" accessibilityLabel={t("bpOwnPhotoTitle")} style={{ width: 96, height: 96, borderRadius: 18, borderWidth: 1.5, borderColor: c.border, backgroundColor: c.surface, overflow: "hidden" }}>
+                          {src ? <Image source={src} resizeMode="cover" style={{ width: "100%", height: "100%" }} /> : null}
+                          <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, paddingVertical: 3, backgroundColor: "rgba(0,0,0,0.55)" }}>
+                            <Txt size={11} bold color="#FFFFFF" style={{ textAlign: "center" }}>{t("bpChange")}</Txt>
+                          </View>
+                          <Pressable onPress={() => void changeShopPhotos(() => act.removeShopPhoto(id, i))} disabled={shopBusy} hitSlop={8} accessibilityRole="button" accessibilityLabel={t("bpRemove")} style={{ position: "absolute", top: 4, right: 4, width: 28, height: 28, borderRadius: 14, backgroundColor: "rgba(0,0,0,0.6)", alignItems: "center", justifyContent: "center" }}>
+                            <Icon name="x" color="#FFFFFF" size={14} strokeWidth={3} />
+                          </Pressable>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+                {shopPhotos.pending ? (
+                  <View style={{ padding: 10, borderRadius: 12, backgroundColor: c.infoBg }}>
+                    <Txt size={13} color={c.info}>{t("bpOwnPhotosWaiting")}</Txt>
+                  </View>
+                ) : shopPhotos.status === "rejected" ? (
+                  <Txt size={13} color={c.danger}>{t("bpOwnPhotosRejected").replace("{v}", shopPhotos.reason ?? "")}</Txt>
+                ) : shopPhotos.live.length ? (
+                  <Txt size={13} color={c.success}>{t("bpOwnPhotosLive")}</Txt>
+                ) : null}
+                {shopBusy ? <ActivityIndicator color={c.primary} /> : null}
+                {(shopPhotos.pending ?? shopPhotos.live).length < shopPhotos.max ? (
+                  <View style={{ flexDirection: "row", gap: 10 }}>
+                    <Btn label={t("pCamera")} icon="camera" kind="outline" onPress={() => void pickShopPhoto("camera")} disabled={shopBusy || busy} style={{ flex: 1 }} />
+                    <Btn label={t("pGallery")} kind="soft" onPress={() => void pickShopPhoto("gallery")} disabled={shopBusy || busy} style={{ flex: 1 }} />
+                  </View>
+                ) : null}
+                {shopPhotos.live.length || shopPhotos.pending?.length ? (
+                  <Pressable onPress={resetShopPhotos} disabled={shopBusy} hitSlop={8} accessibilityRole="button" style={{ minHeight: 44, justifyContent: "center", alignSelf: "flex-start" }}>
+                    <Txt bold size={14} color={c.primary}>{t("bpOwnPhotosReset")}</Txt>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
 
             <View style={{ gap: 6 }}>
               <Label text={t("pName")} />
@@ -682,13 +814,46 @@ export function BakeryProductForm({ id }: { id: string }) {
               </View>
               <Switch value={active} onValueChange={setActive} trackColor={{ true: c.success, false: c.border }} thumbColor="#FFFFFF" />
             </View>
+
+            {/* Off the shop for good. Hiding (the switch above) keeps it for later. */}
+            {!isNew && !doc.data?.is_combo ? (
+              <View style={{ gap: 6 }}>
+                <Btn label={t("bpRemoveProduct")} kind="outlineDanger" onPress={askRemove} disabled={busy} />
+                <Txt size={13} muted style={{ textAlign: "center" }}>{t(own ? "bpRemoveHintOwn" : "bpRemoveHintCat")}</Txt>
+              </View>
+            ) : null}
           </ScrollView>
           {typing ? null : (
             <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: Math.max(insets.bottom, 12), gap: 8, backgroundColor: c.ground, borderTopWidth: 1, borderTopColor: c.border }}>
               {failed && (failed !== t("pFix") || Object.keys(errors).length) ? <Txt size={14} color={c.danger} style={{ textAlign: "center" }}>{failed}</Txt> : null}
-              <Btn label={t("save")} big kind="success" onPress={save} loading={busy} />
+              <Btn label={t("save")} big kind="success" onPress={() => void save()} loading={busy} />
             </View>
           )}
+
+          {/* One of the shop's own photos: put another in its place, or remove it */}
+          <Modal visible={photoMenu !== null} transparent animationType="slide" onRequestClose={() => setPhotoMenu(null)} statusBarTranslucent>
+            <Pressable onPress={() => setPhotoMenu(null)} accessibilityLabel={t("cancel")} style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)" }} />
+            <View style={{ backgroundColor: c.ground, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 20, paddingTop: 10, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 14 }}>
+              <View style={{ alignSelf: "center", width: 44, height: 5, borderRadius: 3, backgroundColor: c.border }} />
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
+                {photoMenu !== null && shopPhotos ? (
+                  <Image source={productImage(name, (shopPhotos.pending ?? shopPhotos.live)[photoMenu]) ?? undefined} resizeMode="cover" style={{ width: 64, height: 64, borderRadius: 14, backgroundColor: c.surface }} />
+                ) : null}
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Txt bold size={18}>{t("bpOwnPhotoTitle")}</Txt>
+                  <Txt size={13} muted>{t("bpOwnPhotoAsk")}</Txt>
+                </View>
+              </View>
+              <View style={{ flexDirection: "row", gap: 10 }}>
+                <Btn label={t("pCamera")} icon="camera" kind="outline" onPress={() => fromMenu((i) => void pickShopPhoto("camera", i))} style={{ flex: 1 }} />
+                <Btn label={t("pGallery")} kind="soft" onPress={() => fromMenu((i) => void pickShopPhoto("gallery", i))} style={{ flex: 1 }} />
+              </View>
+              <Btn label={t("bpRemovePhoto")} kind="outlineDanger" onPress={() => fromMenu((i) => void changeShopPhotos(() => act.removeShopPhoto(id, i)))} />
+              <Pressable onPress={() => setPhotoMenu(null)} accessibilityRole="button" hitSlop={8} style={{ minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+                <Txt bold size={15} muted>{t("cancel")}</Txt>
+              </Pressable>
+            </View>
+          </Modal>
         </View>
       )}
     </View>

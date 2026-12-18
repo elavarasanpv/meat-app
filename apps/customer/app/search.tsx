@@ -22,7 +22,8 @@ import { buildGroceryIndex, searchGrocery, type BrandGroup, type Phrase } from "
 import { buildTargets, searchProducts } from "@/lib/search";
 import { bakeryTargets } from "@/lib/bakerySearch";
 import { BakeryCard, PictureTile } from "@/components/BakeryBits";
-import { groupProducts, useBakeryCatalog, useBakeryCategories, useBakeryTags, type BakeryProduct } from "@/hooks/useBakery";
+import { groupProducts, useBakeryCatalog, useBakeryCategories, useBakeryShops, useBakeryTags, type BakeryProduct } from "@/hooks/useBakery";
+import { ShopCard } from "@/components/BakeryShops";
 import { useBakeryBasket } from "@/hooks/useBakeryBasket";
 import { toQuery } from "@/lib/voice";
 import { type Vertical, useCart } from "@/store/cart";
@@ -99,6 +100,7 @@ function BakerySearch() {
   const cats = useBakeryCategories();
   const tags = useBakeryTags();
   const basket = useBakeryBasket();
+  const shops = useBakeryShops(pincode);
   const qs = queryState(catalog);
 
   const products = useMemo(() => groupProducts(catalog.data ?? []), [catalog.data]);
@@ -117,6 +119,12 @@ function BakerySearch() {
     return live.tags.filter((x) => x.kind !== "taste" && [x.name, x.name_ta ?? "", ...(x.search_words ?? "").split(",")].some((w) => { const k = w.trim().toLowerCase(); return !!k && q.some((qw) => k === qw || k.startsWith(qw) || qw.startsWith(k)); }));
   }, [live.tags, query]);
   const card = (p: (typeof products)[number]) => <BakeryCard key={p.key} product={p} width={cardWidth} basket={basket} />;
+  // The bakeries the words name ("anbu" finds Anbu Bakery).
+  const shopHits = useMemo(() => {
+    const words = query.toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
+    if (!words.length) return [];
+    return (shops.data ?? []).filter((s) => words.every((w) => s.name.toLowerCase().includes(w)) || words.some((w) => w.length >= 3 && s.name.toLowerCase().split(/\s+/).some((n) => n.startsWith(w))));
+  }, [shops.data, query]);
 
   // Ways to narrow what the words found; they belong to the words, so new words start clean.
   const [view, setView] = useState<BakeryView>({ query: "", ...NO_FILTERS });
@@ -157,6 +165,16 @@ function BakerySearch() {
     <Frame vertical="bakery" query={query} setQuery={setQuery}>
       {qs.loading ? <Pad><ListSkeleton rows={2} height={cardWidth * 1.3} /></Pad> : null}
       {qs.failed ? <Pad><ErrorState onRetry={() => catalog.refetch()} /></Pad> : null}
+
+      {/* A bakery by its name */}
+      {shopHits.length > 0 ? (
+        <View style={{ gap: 12 }}>
+          <Heading title={t("bk_shopsFound")} />
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 20, gap: 10 }}>
+            {shopHits.map((s) => <ShopCard key={s.dealer_id} shop={s} width={200} />)}
+          </ScrollView>
+        </View>
+      ) : null}
 
       {query.trim().length === 0 ? (
         <>

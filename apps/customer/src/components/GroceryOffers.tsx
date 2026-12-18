@@ -252,7 +252,7 @@ export function FreeLines({ quote }: { quote?: GroceryQuote }) {
       {quote.free.map((f) => {
         const img = bakery ? groceryImage(f.imagePath) : groceryThumb(f.imagePath);
         return (
-          <View key={`${f.reason}:${f.masterProductId}`} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 12, paddingBottom: 12 }}>
+          <View key={`${f.reason}:${f.masterProductId}:${f.dealerId ?? ""}`} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 12, paddingBottom: 12 }}>
             <View style={{ width: bakery ? 68 : 64, height: bakery ? 68 : 64 }}>
               <View style={{ width: "100%", height: "100%", borderRadius: 14, backgroundColor: bakery ? c.tintSoft : c.successBg, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
                 {img ? (

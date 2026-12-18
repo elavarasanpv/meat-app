@@ -28,7 +28,7 @@ export type BasketTiming = {
   laterItems?: { masterProductId: string; at: string }[];
 };
 /** A basket line as the timing needs it: the choices can add time to make. */
-export type TimedLine = { masterProductId: string; qty: number; choices?: Record<string, string>; eggChoice?: "egg" | "eggless" };
+export type TimedLine = { masterProductId: string; qty: number; choices?: Record<string, string>; eggChoice?: "egg" | "eggless"; /** The shop the customer chose for the line. */ dealerId?: string };
 /** How far ahead a section's own windows are listed when the basket does not say. */
 const DEFAULT_DAYS_AHEAD = 15;
 
@@ -157,7 +157,7 @@ export class SlotsService {
 
   /** What this basket needs before it can be delivered. An empty basket needs nothing. */
   async basketTiming(vertical: OwnVertical, items: TimedLine[], address?: { pincode: string; lat: number | null; lng: number | null } | null): Promise<BasketTiming> {
-    const lines = items.map((i) => ({ master_product_id: i.masterProductId, qty: i.qty, choices: i.choices ?? null, egg_choice: i.eggChoice ?? null }));
+    const lines = items.map((i) => ({ master_product_id: i.masterProductId, qty: i.qty, choices: i.choices ?? null, egg_choice: i.eggChoice ?? null, dealer_id: i.dealerId ?? null }));
     // With the address the shops are known, so a line a shop has ready on its shelf today is not made to wait
     // (the same question create_section_order() asks). Without it every line counts as made to order.
     const ready = new Set<string>();

@@ -49,7 +49,7 @@ export class OrdersService {
    * the cancel rule of a large or bulk order. One order per shop, like grocery.
    */
   async placeBakeryOrder(customerId: string, input: PlaceBakeryOrderInput) {
-    const items = input.items.map((i) => ({ master_product_id: i.masterProductId, qty: i.qty, notes: i.notes ?? null, choices: i.choices ?? null, egg_choice: i.eggChoice ?? null, cake_message: i.cakeMessage ?? null }));
+    const items = input.items.map((i) => ({ master_product_id: i.masterProductId, qty: i.qty, notes: i.notes ?? null, choices: i.choices ?? null, egg_choice: i.eggChoice ?? null, cake_message: i.cakeMessage ?? null, dealer_id: i.dealerId ?? null }));
     const { rows, otp } = await this.placeOnce(customerId, "bakery", input, items, { agree_no_cancel: !!input.agreeNoCancel });
     const orders = rows.map((r) => ({ orderId: r.order_id, displayId: r.display_id, estAmount: Number(r.est_amount), dealerId: r.dealer_id as string }));
     return { ...orders[0], estAmount: orders.reduce((s, o) => s + o.estAmount, 0), otp, orders, replayed: rows[0].replayed };
@@ -162,6 +162,7 @@ export class OrdersService {
         rider_tags: input.rider?.tags ?? [],
         app_stars: input.app?.stars ?? null,
         app_note: input.app?.note || null,
+        ...(input.shop ? { shop_stars: input.shop.stars } : {}),
         updated_at: new Date().toISOString(),
       },
       { onConflict: "order_id" },

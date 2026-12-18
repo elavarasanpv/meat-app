@@ -233,6 +233,12 @@ function CakeRequestScreenBody() {
           ) : null}
 
           {r.status === "confirmed" && r.order ? <Button label={`${t("ck_trackOrder")} · ${r.order.displayId}`} onPress={() => router.push(`/order/${r.order!.id}`)} /> : null}
+          {r.canReroute ? (
+            <View style={{ gap: 6 }}>
+              <AppText variant="caption" muted style={{ lineHeight: 17 }}>{t("ck_rerouteSub")}</AppText>
+              <Button label={t("ck_reroute")} loading={act.reroute.isPending} onPress={() => act.reroute.mutateAsync().catch((e) => setErr((e as Error).message))} />
+            </View>
+          ) : null}
           {["declined", "cancelled", "expired"].includes(r.status) ? <Button label={t("ck_newAgain")} variant="outline" onPress={() => router.replace("/bakery/custom/new")} /> : null}
 
           {/* What was asked for */}
@@ -297,7 +303,8 @@ function Banner({ r }: { r: CakeRequest }) {
   const t = useT();
   const look = cakeLook(c, r.status);
   const sub =
-    r.status === "sent" ? t("ck_s_sentSub", { shop: r.shop.name })
+    r.status === "sent" && r.taken === false ? t(r.route === "priority" ? "ck_s_findingSub" : "ck_s_askingSub", { shop: r.shop.name })
+    : r.status === "sent" ? t("ck_s_sentSub", { shop: r.shop.name })
     : r.status === "quoted" ? t("ck_s_quotedSub")
     : r.status === "accepted" ? t("ck_s_acceptedSub", { amt: rupee(r.advance) })
     : r.status === "paid" ? t("ck_s_paidSub")

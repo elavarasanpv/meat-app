@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Pressable, ScrollView, TextInput, View } from "react-native";
 import { Image } from "expo-image";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { CAKE_WEIGHTS } from "@thanjozmart/shared";
 import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
@@ -47,8 +47,14 @@ function NewCakeScreenBody() {
   const keys = useKeyboardHeight();
   const address = useSelectedAddress();
   const shops = useCakeShops(address?.id);
-  const [shopId, setShopId] = useState<string | null>(null);
-  const shop = (shops.data ?? []).find((s) => s.id === shopId) ?? shops.data?.[0];
+  // Opened from a bakery's own page: the request is for that bakery.
+  const asked = useLocalSearchParams<{ dealerId?: string }>().dealerId;
+  const [shopId, setShopId] = useState<string | null>(asked ?? null);
+  // No bakery picked: any bakery, asked one at a time in our order; the times shown are the first one's.
+  const picked = (shops.data ?? []).find((s) => s.id === shopId);
+  const shop = picked ?? shops.data?.[0];
+  // Opened from a bakery's page that turns out not to take custom cakes here: say so, and go on with any bakery.
+  const askedGone = !!asked && !!shops.data && !shops.data.some((s) => s.id === asked);
   const times = useCakeTimes(shop?.id);
   const tags = useBakeryTags();
   const { create } = useCakeActions();
@@ -83,7 +89,7 @@ function NewCakeScreenBody() {
     try {
       const r = await create.mutateAsync({
         addressId: address.id,
-        dealerId: shop.id,
+        ...(picked ? { dealerId: picked.id } : {}),
         flavour: chosenFlavour,
         weightKg: weight,
         shape,
@@ -133,15 +139,32 @@ function NewCakeScreenBody() {
             ))}
           </View>
 
+          {askedGone ? (
+            <View style={{ flexDirection: "row", gap: 8, padding: 12, borderRadius: 14, backgroundColor: c.tintSoft, borderWidth: 1, borderColor: c.tint }}>
+              <Icon name="store" color={c.primary} size={16} />
+              <AppText variant="caption" style={{ flex: 1, lineHeight: 18 }}>{t("ck_shopNoCustom", { name: shop.name })}</AppText>
+            </View>
+          ) : null}
           {(shops.data ?? []).length > 1 ? (
             <View style={card}>
-              <AppText variant="subtitle">{t("ck_bakery")}</AppText>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                {(shops.data ?? []).map((s) => {
-                  const on = s.id === shop.id;
+              <View style={{ gap: 2 }}>
+                <AppText variant="subtitle">{t("ck_bakery")}</AppText>
+                <AppText variant="caption" muted style={{ lineHeight: 17 }}>{t(picked ? "ck_bakeryOneSub" : "ck_bakeryAnySub")}</AppText>
+              </View>
+              <View style={{ gap: 8 }}>
+                {[null, ...(shops.data ?? [])].map((s) => {
+                  const on = s ? s.id === picked?.id : !picked;
                   return (
-                    <Pressable key={s.id} onPress={() => { setShopId(s.id); setSlot(null); }} style={chip(on)}>
-                      <AppText variant="bodyBold" style={chipText(on)}>{s.name}</AppText>
+                    <Pressable key={s?.id ?? "any"} onPress={() => { setShopId(s?.id ?? null); setSlot(null); }} accessibilityRole="radio" accessibilityState={{ selected: on }} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, minHeight: 46, borderRadius: 14, borderWidth: 1.5, borderColor: on ? c.primary : c.border, backgroundColor: on ? c.tint : c.surface }}>
+                      <View style={{ width: 18, height: 18, borderRadius: 9, borderWidth: 2, borderColor: on ? c.primary : c.border, alignItems: "center", justifyContent: "center" }}>
+                        {on ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: c.primary }} /> : null}
+                      </View>
+                      <AppText variant="bodyBold" numberOfLines={1} style={{ flex: 1, fontSize: 13.5, color: on ? c.primary : c.ink }}>{s ? s.name : t("ck_bakeryAny")}</AppText>
+                      {s?.recommended ? (
+                        <View style={{ paddingHorizontal: 8, height: 20, borderRadius: 10, backgroundColor: c.successBg, justifyContent: "center" }}>
+                          <AppText variant="label" color={c.successText} style={{ fontSize: 10.5 }}>{t("ck_recommended")}</AppText>
+                        </View>
+                      ) : null}
                     </Pressable>
                   );
                 })}
@@ -149,7 +172,7 @@ function NewCakeScreenBody() {
             </View>
           ) : (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 }}>
-              <Icon name="shop" color={c.muted} size={16} />
+              <Icon name="store" color={c.muted} size={16} />
               <AppText variant="bodyBold" style={{ flex: 1, fontSize: 13.5 }}>{shop.name}</AppText>
             </View>
           )}

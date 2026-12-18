@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Alert, Image, Pressable, ScrollView, Switch, TextInput, View } from "react-native";
+import { say } from "@/components/AppDialog";
+import { Image, Pressable, ScrollView, Switch, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "@/components/Icon";
@@ -186,7 +187,7 @@ function ProductForm() {
       const p = await pickProductPhoto(from);
       if (p) setPhoto(p);
     } catch (e) {
-      Alert.alert(t(e instanceof PhotoError && e.code === "denied" ? "cameraDenied" : e instanceof PhotoError ? "pErrPhotoBig" : "error"));
+      say(t(e instanceof PhotoError && e.code === "denied" ? "cameraDenied" : e instanceof PhotoError ? "pErrPhotoBig" : "error"));
     } finally {
       setPicking(false);
     }
@@ -216,7 +217,7 @@ function ProductForm() {
         }
       }
       await act.done();
-      if (photoFailed) Alert.alert(t("pPhotoFailed"));
+      if (photoFailed) say(t("pPhotoFailed"));
       back();
     } catch (e) {
       setFailed(e instanceof Error && e.message ? e.message : t("error"));

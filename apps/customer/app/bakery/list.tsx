@@ -47,8 +47,8 @@ export default function BakeryListScreen() {
     if (tag) return groupProducts(list.filter((r) => r.tag_ids?.includes(tag)));
     const ids = new Set(deal?.product_ids ?? []);
     // An offer on some sizes: the product shows, and its page marks the sizes on offer.
-    const groups = new Set(list.filter((r) => ids.has(r.master_product_id)).map((r) => r.variant_group ?? r.master_product_id));
-    return groupProducts(list.filter((r) => groups.has(r.variant_group ?? r.master_product_id)));
+    const groups = new Set(list.filter((r) => ids.has(r.master_product_id)).map((r) => r.variant_group ?? r.id));
+    return groupProducts(list.filter((r) => groups.has(r.variant_group ?? r.id)));
   }, [catalog.data, tag, deal]);
   const title = tile ? localName(tile) : deal ? words(deal).headline : "";
 

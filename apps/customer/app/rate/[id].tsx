@@ -1,3 +1,5 @@
+import { CakeArt } from "@/components/CakeBits";
+import { ShopLogo } from "@/components/BakeryShops";
 import { useEffect, useMemo, useState } from "react";
 import { BackHandler, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -8,7 +10,7 @@ import { Button } from "@/components/Button";
 import { Icon } from "@/components/Icon";
 import { StarPicker } from "@/components/Stars";
 import { ListSkeleton } from "@/components/States";
-import { useOrder, useOrderRating, useRateOrder, useRiderContact } from "@/hooks/useOrders";
+import { useOrder, useOrderRating, useRateOrder, useRiderContact, useOrderShopNames } from "@/hooks/useOrders";
 import { productImage } from "@/lib/images";
 import { useLocalName, useT, type TKey } from "@/i18n";
 import { fonts, radius, useTheme } from "@/theme";
@@ -44,6 +46,9 @@ export default function RateOrderScreen() {
   const [riderStars, setRiderStars] = useState(Number(preset) >= 1 && Number(preset) <= 5 ? Number(preset) : 5);
   const [tags, setTags] = useState<string[]>([]);
   const [appStars, setAppStars] = useState(5);
+  // Bakery: stars for the bakery it came from; they show on the bakery's card.
+  const [shopStars, setShopStars] = useState(5);
+  const shopName = useOrderShopNames(o?.vertical_type === "bakery" && id ? [id] : []).data?.[id ?? ""];
   const [note, setNote] = useState("");
   const [done, setDone] = useState(false);
 
@@ -88,6 +93,7 @@ export default function RateOrderScreen() {
       await save.mutateAsync({
         rider: hasRider ? { stars: riderStars, note: null, tags } : null,
         app: { stars: appStars, note: note.trim() || null },
+        ...(shopName ? { shop: { stars: shopStars } } : {}),
         items: items.map((i) => ({ orderItemId: i.id, stars: itemStars[i.id] ?? 5, note: null })),
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -178,7 +184,7 @@ export default function RateOrderScreen() {
                 return (
                   <View key={i.id} style={row}>
                     <View style={{ width: 64, height: 64, borderRadius: 16, backgroundColor: c.tintSoft, borderWidth: 1, borderColor: c.border, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
-                      {img ? <Photo source={img} style={{ width: 56, height: 56 }} /> : <AppText variant="title" color={c.price}>{p.name.charAt(0)}</AppText>}
+                      {o.cake_request_id ? <CakeArt size={52} /> : img ? <Photo source={img} style={{ width: 56, height: 56 }} /> : <AppText variant="title" color={c.price}>{p.name.charAt(0)}</AppText>}
                     </View>
                     <View style={{ flex: 1, gap: 4 }}>
                       <AppText variant="bodyBold" numberOfLines={1} style={{ fontSize: 14 }}>{localName(p)}</AppText>
@@ -190,6 +196,19 @@ export default function RateOrderScreen() {
                   </View>
                 );
               })}
+            </View>
+          ) : null}
+
+          {/* the bakery */}
+          {o && shopName ? (
+            <View style={card}>
+              <View style={row}>
+                <ShopLogo dealerId={o.dealer_id} size={48} />
+                <View style={{ flex: 1, gap: 6 }}>
+                  <AppText variant="subtitle" numberOfLines={1}>{t("rateShopCard", { name: shopName })}</AppText>
+                  <StarPicker value={shopStars} onChange={setShopStars} size={28} />
+                </View>
+              </View>
             </View>
           ) : null}
 

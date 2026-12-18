@@ -6,7 +6,7 @@ const RIDER = require("@thanjozmart/assets/images/icon-rider.webp");
 
 export type IconName =
   | "search" | "mic" | "bell" | "pin" | "chevronDown" | "chevronRight" | "back" | "sparkle"
-  | "home" | "orders" | "cart" | "phone" | "truck" | "logout" | "clock" | "receipt" | "chevronUp" | "edit" | "trash" | "check" | "cut" | "scooter" | "shop" | "camera" | "chat" | "tag" | "close" | "user";
+  | "home" | "orders" | "cart" | "phone" | "truck" | "logout" | "clock" | "receipt" | "chevronUp" | "edit" | "trash" | "check" | "cut" | "scooter" | "shop" | "store" | "camera" | "chat" | "tag" | "close" | "user";
 
 type Props = { name: IconName; size?: number; color: string; strokeWidth?: number };
 
@@ -34,6 +34,12 @@ export function Icon({ name, size = 22, color, strokeWidth = 2.2 }: Props) {
       {name === "chevronUp" && <Path d="M6 15l6-6 6 6" {...p} />}
       {name === "chevronRight" && <Path d="M9 6l6 6-6 6" {...p} />}
       {name === "check" && <Path d="M5 12.5l4.5 4.5L19 7.5" {...p} />}
+      {/* A shop front, filled: striped awning with a scalloped edge over a wall with a window and a door. */}
+      {name === "store" && (<>
+        <Path d="M4.6 3h3.2L6.75 8H2.2l1.5-4.3A1 1 0 0 1 4.6 3zM8.4 3h3.35v5h-4.4zM12.25 3h3.35l1.05 5h-4.4zM16.2 3h3.2a1 1 0 0 1 .9.7L21.8 8h-4.55z" fill={color} />
+        <Path d="M2 8.6h4.75V10A2.375 2.375 0 0 1 2 10zM7.25 8.6h4.5V10a2.25 2.25 0 0 1-4.5 0zM12.25 8.6h4.5V10a2.25 2.25 0 0 1-4.5 0zM17.25 8.6H22V10a2.375 2.375 0 0 1-4.75 0z" fill={color} />
+        <Path fillRule="evenodd" d="M3.5 12.9h17v7.5a.6.6 0 0 1-.6.6H4.1a.6.6 0 0 1-.6-.6zM6 14.9h5.4v3.3H6zM13.9 14.9h3.5V21h-3.5z" fill={color} />
+      </>)}
       {name === "shop" && (<>
         <Path d="M3 9.5 4.5 5h15L21 9.5" {...p} />
         <Path d="M3 9.5a2.25 2.25 0 0 0 4.5 0 2.25 2.25 0 0 0 4.5 0 2.25 2.25 0 0 0 4.5 0 2.25 2.25 0 0 0 4.5 0" {...p} />

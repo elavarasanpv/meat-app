@@ -9,7 +9,7 @@ import { Button } from "@/components/Button";
 import { Icon } from "@/components/Icon";
 import { statusKey, statusKind, useStatusTone } from "@/components/StatusBadge";
 import { ErrorState, ListSkeleton } from "@/components/States";
-import { useOrders, type OrderSummary } from "@/hooks/useOrders";
+import { useOrders, type OrderSummary, useOrderShopNames } from "@/hooks/useOrders";
 import { usePullRefresh } from "@/hooks/usePullRefresh";
 import { dateTime } from "@/lib/format";
 import { productImage } from "@/lib/images";
@@ -29,7 +29,7 @@ const THUMBS = 4;
 const STATUS_ICON = { done: "check", problem: "close", moving: "scooter", waiting: "clock" } as const;
 
 /** One order: status + amount, when it was placed, what was in it, then Rate order / Order again, or Track. */
-function OrderCard({ o }: { o: OrderSummary }) {
+function OrderCard({ o, shop }: { o: OrderSummary; /** Bakery: the bakery it is from. */ shop?: string }) {
   const { c } = useTheme();
   const t = useT();
   const router = useRouter();
@@ -116,7 +116,7 @@ function OrderCard({ o }: { o: OrderSummary }) {
             </View>
           ) : null}
         </View>
-        <AppText variant="caption" muted>{count} · {o.display_id}</AppText>
+        <AppText variant="caption" muted>{count} · {o.display_id}{shop ? ` · ${shop}` : ""}</AppText>
       </Pressable>
 
       <View style={{ height: 1, backgroundColor: c.border }} />
@@ -181,6 +181,14 @@ export default function OrdersScreen() {
   const vertical = useVertical((v) => v.vertical);
   const st = queryState(orders);
   const list = orders.data?.pages.flatMap((p) => p.rows) ?? [];
+  const shopNames = useOrderShopNames(list.filter((o) => o.vertical_type === "bakery" && !o.cake_request_id).map((o) => o.id));
+  // The orders of one bakery checkout stay together, where the first of them stands in the list.
+  const groups: OrderSummary[][] = [];
+  for (const o of list) {
+    const g = o.vertical_type === "bakery" && o.group_id ? groups.find((x) => x[0].vertical_type === "bakery" && x[0].group_id === o.group_id) : undefined;
+    if (g) g.push(o);
+    else groups.push([o]);
+  }
 
   if (orders.data && list.length === 0) return <Accent value={vertical}><NoOrders grocery={vertical === "grocery"} bakery={vertical === "bakery"} /></Accent>;
 
@@ -192,9 +200,26 @@ export default function OrdersScreen() {
       <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 10, gap: 12 }} refreshControl={refresh}>
         {st.loading ? <ListSkeleton rows={4} height={150} /> : null}
         {st.failed ? <ErrorState onRetry={() => orders.refetch()} /> : null}
-        {list.map((o) => (
-          <OrderCard key={o.id} o={o} />
-        ))}
+        {groups.map((g) =>
+          g.length === 1 ? (
+            <OrderCard key={g[0].id} o={g[0]} shop={shopNames.data?.[g[0].id]} />
+          ) : (
+            // Bought at two bakeries: one order for the customer, with each bakery's part inside.
+            <View key={g[0].group_id} style={{ borderRadius: 26, backgroundColor: c.tintSoft, borderWidth: 1, borderColor: c.tint, padding: 8, gap: 8 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 8, paddingTop: 6 }}>
+                <View style={{ flex: 1, gap: 1 }}>
+                  <AppText variant="bodyBold" style={{ fontSize: 15 }}>{t("bk_orderParts", { n: g.length })}</AppText>
+                  <AppText variant="caption" muted style={{ fontSize: 11.5 }}>{t("bk_orderPartsSub")}</AppText>
+                </View>
+                <View style={{ alignItems: "flex-end" }}>
+                  <AppText variant="caption" muted style={{ fontSize: 11 }}>{t("bk_orderWhole")}</AppText>
+                  <AppText variant="price" color={c.ink} style={{ fontSize: 18, lineHeight: 22 }}>₹{g.reduce((n, o) => n + Number(o.final_amount ?? o.est_amount), 0)}</AppText>
+                </View>
+              </View>
+              {g.map((o) => <OrderCard key={o.id} o={o} shop={shopNames.data?.[o.id]} />)}
+            </View>
+          ),
+        )}
         {orders.hasNextPage ? (
           <Pressable
             onPress={() => orders.fetchNextPage()}

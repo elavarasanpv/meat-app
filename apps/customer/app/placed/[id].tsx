@@ -8,7 +8,7 @@ import Svg, { Circle, Path } from "react-native-svg";
 import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
 import { Icon, type IconName } from "@/components/Icon";
-import { useOrder } from "@/hooks/useOrders";
+import { useOrder, useOrderParts } from "@/hooks/useOrders";
 import { useT } from "@/i18n";
 import { dayLabel, slotWindow } from "@/lib/format";
 import { playPlaced } from "@/lib/sounds";
@@ -45,6 +45,8 @@ export default function OrderPlaced() {
   const insets = useSafeAreaInsets();
   const p = useLocalSearchParams<{ id: string; displayId?: string; amount?: string; vertical?: string }>();
   const o = useOrder(p.id).data;
+  // Two bakeries: one order for the customer; the amount is both parts together.
+  const group = useOrderParts(o);
   const section = o?.vertical_type ?? p.vertical;
   const vertical: "meat" | "grocery" | "bakery" = section === "grocery" ? "grocery" : section === "bakery" ? "bakery" : "meat";
   const c = withAccent(theme.c, vertical, theme.dark);
@@ -78,10 +80,10 @@ export default function OrderPlaced() {
   const confetti = useMemo(() => [c.primary, SUN, c.successText, c.primaryPressed], [c.primary, c.successText, c.primaryPressed]);
 
   const displayId = o?.display_id ?? p.displayId;
-  const amount = o ? Number(o.final_amount ?? o.est_amount) : p.amount ? Number(p.amount) : null;
+  const amount = group.parts.length > 1 ? group.total : vertical === "bakery" && p.amount ? Number(p.amount) : o ? Number(o.final_amount ?? o.est_amount) : p.amount ? Number(p.amount) : null;
   const slot = o?.delivery_slots;
   const when = slot ? `${dayLabel(slot.starts_at, { today: t("today"), tomorrow: t("tomorrow") })}, ${slotWindow(slot.starts_at, slot.ends_at)}` : o?.is_quick ? t("quickDelivery") : null;
-  const count = o?.order_items?.length ?? 0;
+  const count = group.parts.length > 1 && group.items ? group.items : o?.order_items?.length ?? 0;
   const pay = o ? (o.payment_mode === "cod" ? t("payCod") : t("payUpi")) : null;
 
   const row = (icon: IconName, label: string, value: string | null, big?: boolean) =>
@@ -164,6 +166,7 @@ export default function OrderPlaced() {
 
           <Animated.View style={[{ marginHorizontal: 20, marginTop: 20, padding: 18, borderRadius: 24, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, gap: 16 }, up(rise[1])]}>
             {row("receipt", t("orderIdLabel"), displayId ? `#${displayId}` : null)}
+            {group.parts.length > 1 ? row("shop", t("bk_orderParts", { n: group.parts.length }), group.parts.map((x) => x.shopName).filter(Boolean).join(" + ") || t("bk_twoDeliveries", { n: group.parts.length })) : null}
             {row("clock", t("deliverySlot"), when)}
             {row("cart", t("placedItems"), count ? (count === 1 ? t("itemsCountOne") : t("itemsCount", { n: count })) : null)}
             <View style={{ borderTopWidth: 1.5, borderStyle: "dashed", borderColor: c.border }} />

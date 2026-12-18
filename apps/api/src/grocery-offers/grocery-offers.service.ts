@@ -599,7 +599,31 @@ export class GroceryOffersService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** The cart preview: what the offers would do to this basket at this address. */
-  async quote(customerId: string, addressId: string, items: { masterProductId: string; qty: number; eggChoice?: "egg" | "eggless"; choices?: Record<string, string> }[], vertical: "grocery" | "bakery" = "grocery") {
+  /**
+   * Which coupon goes on which shop's part of a basket bought at the shops the
+   * customer picked. A coupon a shop pays for goes on that shop's part, so two
+   * shops can each give theirs. A coupon Thanjozmart pays for goes on one part
+   * only: the one the customer chose, else where it saves most. One coupon a
+   * part, the larger saving.
+   */
+  private pickCoupons(parts: { dealerId: string; sub: number }[], coupons: Awaited<ReturnType<GroceryOffersService["openCoupons"]>>, appDealerId?: string) {
+    type Pick = { coupon: (typeof coupons)[number]; discount: number };
+    const best = (d: string, sub: number, app: boolean) =>
+      coupons.filter((c) => c.dealerId === d && c.appPays === app).reduce<Pick | null>((b, c) => { const s = couponSaving(sub, c.pct, c.max); return s > 0 && (!b || s > b.discount) ? { coupon: c, discount: s } : b; }, null);
+    const out = new Map<string, Pick>();
+    const app: { dealerId: string; pick: Pick; gain: number }[] = [];
+    for (const p of parts) {
+      const shop = best(p.dealerId, p.sub, false);
+      if (shop) out.set(p.dealerId, shop);
+      const a = best(p.dealerId, p.sub, true);
+      if (a && a.discount > (shop?.discount ?? 0)) app.push({ dealerId: p.dealerId, pick: a, gain: a.discount - (shop?.discount ?? 0) });
+    }
+    const chosen = app.find((x) => x.dealerId === appDealerId) ?? [...app].sort((x, y) => y.gain - x.gain)[0];
+    if (chosen) out.set(chosen.dealerId, chosen.pick);
+    return { picks: out, appAt: chosen?.dealerId ?? null, appChoices: app.map((x) => ({ dealerId: x.dealerId, discount: x.pick.discount })) };
+  }
+
+  async quote(customerId: string, addressId: string, items: { masterProductId: string; qty: number; eggChoice?: "egg" | "eggless"; choices?: Record<string, string>; dealerId?: string }[], vertical: "grocery" | "bakery" = "grocery", appCouponDealerId?: string) {
     const empty = { free: [], giftHint: null, coupon: null, earns: null, earnHint: null, priced: [], priceSaved: 0, saved: 0 };
     if (!items.length) return empty;
     const { data: a } = await this.db.from("addresses").select("pincode, lat, lng").eq("id", addressId).eq("user_id", customerId).maybeSingle();
@@ -607,7 +631,7 @@ export class GroceryOffersService implements OnModuleInit, OnModuleDestroy {
     // Grocery asks the function it always did; bakery the section one (bulk price and eggless extra included).
     const { data: split, error } =
       vertical === "bakery"
-        ? await this.db.rpc("section_split", { p_vertical: "bakery", p_pincode: a.pincode, p_lat: a.lat, p_lng: a.lng, p_items: items.map((i) => ({ master_product_id: i.masterProductId, qty: i.qty, egg_choice: i.eggChoice ?? null, choices: i.choices ?? null })) })
+        ? await this.db.rpc("section_split", { p_vertical: "bakery", p_pincode: a.pincode, p_lat: a.lat, p_lng: a.lng, p_items: items.map((i) => ({ master_product_id: i.masterProductId, qty: i.qty, egg_choice: i.eggChoice ?? null, choices: i.choices ?? null, dealer_id: i.dealerId ?? null })) })
         : await this.db.rpc("grocery_split", {
             p_pincode: a.pincode,
             p_lat: a.lat,
@@ -628,7 +652,7 @@ export class GroceryOffersService implements OnModuleInit, OnModuleDestroy {
     const offers = await this.liveFor(dealers);
     const [giftOk, coupons] = await Promise.all([this.giftable(offers), this.openCoupons(customerId, dealers)]);
 
-    const free: { masterProductId: string; name: string; nameTa: string | null; imagePath: string | null; qty: number; reason: "bogo" | "gift"; value: number }[] = [];
+    const free: { masterProductId: string; name: string; nameTa: string | null; imagePath: string | null; qty: number; reason: "bogo" | "gift"; value: number; /** Whose part it comes with, and who pays for it. */ dealerId: string; paidBy: "shop" | "app" }[] = [];
     let giftHint: { need: number; minOrder: number; name: string; nameTa: string | null; imagePath: string | null } | null = null;
     let earns: { pct: number; maxDiscount: number; validDays: number } | null = null;
     let earnHint: { need: number; pct: number; maxDiscount: number } | null = null;
@@ -646,7 +670,7 @@ export class GroceryOffersService implements OnModuleInit, OnModuleDestroy {
       for (const f of p.free) {
         const m = (f.reason === "bogo" ? boughtBy.get(f.masterProductId) : null) ?? f.offer.master_products;
         const each = priceOf.get(`${d}:${f.masterProductId}`) ?? usual.get(`${d}:${f.masterProductId}`) ?? 0;
-        free.push({ masterProductId: f.masterProductId, name: m?.name ?? "", nameTa: m?.name_ta ?? null, imagePath: m?.image_path ?? null, qty: f.qty, reason: f.reason, value: Math.round(each * f.qty) });
+        free.push({ masterProductId: f.masterProductId, name: m?.name ?? "", nameTa: m?.name_ta ?? null, imagePath: m?.image_path ?? null, qty: f.qty, reason: f.reason, value: Math.round(each * f.qty), dealerId: d, paidBy: f.offer.paid_by === "app" ? "app" : "shop" });
       }
       if (!giftHint && p.nextGift) {
         const m = p.nextGift.master_products;
@@ -667,7 +691,24 @@ export class GroceryOffersService implements OnModuleInit, OnModuleDestroy {
     const pctOf = new Map((pcts ?? []).map((o) => [o.id as string, num(o.pct)]));
     const priced = rows
       .filter((r) => r.offer_id && r.was_price != null && Number(r.was_price) > Number(r.selling))
-      .map((r) => ({ masterProductId: r.master, pct: pctOf.get(r.offer_id!) ?? null, wasPrice: Number(r.was_price), price: Number(r.selling) }));
+      .map((r) => ({ masterProductId: r.master, dealerId: r.dealer, pct: pctOf.get(r.offer_id!) ?? null, wasPrice: Number(r.was_price), price: Number(r.selling) }));
+    // Bought at the shops the customer picked: a coupon for each shop's part (see pickCoupons), and what each shop's part gets.
+    if (items.some((i) => i.dealerId)) {
+      const { data: names } = await this.db.from("dealers").select("id, shop_name").in("id", dealers);
+      const nameOf = new Map((names ?? []).map((d) => [d.id as string, d.shop_name as string]));
+      const picked = this.pickCoupons(plans.map((x) => ({ dealerId: x.d, sub: x.p.sub })), coupons, appCouponDealerId);
+      const partCoupons = [...picked.picks].map(([dealerId, x]) => ({ dealerId, shopName: nameOf.get(dealerId) ?? "", id: x.coupon.id, pct: x.coupon.pct, maxDiscount: x.coupon.max, discount: x.discount, expiresAt: x.coupon.expiresAt, paidBy: x.coupon.appPays ? ("app" as const) : ("shop" as const) }));
+      const off = partCoupons.reduce((s, c) => s + c.discount, 0);
+      return {
+        free, giftHint, coupon: partCoupons[0] ?? null, earns, earnHint, priced, priceSaved,
+        coupons: partCoupons,
+        /** The parts a Thanjozmart coupon can go on, when there is a choice to make. */
+        appChoices: picked.appChoices.map((x) => ({ ...x, shopName: nameOf.get(x.dealerId) ?? "" })),
+        appAt: picked.appAt,
+        discount: off,
+        saved: priceSaved + free.reduce((s, f) => s + f.value, 0) + off,
+      };
+    }
     return { free, giftHint, coupon, earns, earnHint, priced, priceSaved, saved: priceSaved + free.reduce((s, f) => s + f.value, 0) + (coupon?.discount ?? 0) };
   }
 
@@ -686,13 +727,14 @@ export class GroceryOffersService implements OnModuleInit, OnModuleDestroy {
    * lines, the coupon earned, and the customer's own coupon (one per basket).
    * Returns each order's amount after the coupon.
    */
-  async applyToOrders(customerId: string, orders: { orderId: string; dealerId: string }[]) {
+  async applyToOrders(customerId: string, orders: { orderId: string; dealerId: string }[], perShop?: { appCouponDealerId?: string }) {
     const out = new Map<string, number>();
     if (!orders.length) return out;
     const dealers = orders.map((o) => o.dealerId);
     const offers = await this.liveFor(dealers);
     const [giftOk, coupons] = await Promise.all([this.giftable(offers), this.openCoupons(customerId, dealers)]);
     let best: { orderId: string; couponId: string; discount: number; appPays: boolean } | null = null;
+    const subs: { dealerId: string; sub: number; orderId: string }[] = [];
     const amounts = new Map<string, number>();
     for (const o of orders) {
       const { data: order } = await this.db.from("orders").select("est_amount, order_items(master_product_id, requested_kg, unit_price_per_kg, is_free)").eq("id", o.orderId).single();
@@ -723,10 +765,25 @@ export class GroceryOffersService implements OnModuleInit, OnModuleDestroy {
         if (error) console.error("[offers] free lines", o.orderId, error.message);
       }
       if (p.earns) await this.db.from("orders").update({ earns_offer_id: p.earns.id }).eq("id", o.orderId);
+      subs.push({ dealerId: o.dealerId, sub: p.sub, orderId: o.orderId });
       for (const c of coupons.filter((x) => x.dealerId === o.dealerId)) {
         const saving = couponSaving(p.sub, c.pct, c.max);
         if (saving > 0 && (!best || saving > best.discount)) best = { orderId: o.orderId, couponId: c.id, discount: saving, appPays: c.appPays };
       }
+    }
+    // Bought at the shops the customer picked: each shop's part takes its own coupon (see pickCoupons).
+    if (perShop) {
+      const { picks } = this.pickCoupons(subs, coupons, perShop.appCouponDealerId);
+      for (const s of subs) {
+        const x = picks.get(s.dealerId);
+        if (!x) continue;
+        const { data: claimed } = await this.db.from("customer_coupons").update({ used_order_id: s.orderId, used_at: new Date().toISOString() }).eq("id", x.coupon.id).is("used_order_id", null).select("id");
+        if (!claimed?.length) continue;
+        const amount = (amounts.get(s.orderId) ?? 0) - x.discount;
+        await this.db.from("orders").update({ est_amount: amount, discount_amount: x.discount, discount_shop_share: x.coupon.appPays ? 0 : x.discount, customer_coupon_id: x.coupon.id }).eq("id", s.orderId);
+        amounts.set(s.orderId, amount);
+      }
+      best = null;
     }
     if (best) {
       const { data: claimed } = await this.db

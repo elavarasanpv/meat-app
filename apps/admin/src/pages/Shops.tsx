@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
+import { api, upload } from "../lib/api";
+import { imageUrl } from "../ui/ImageField";
 import { PageHeader } from "../shell/Shell";
 import { IconEdit, IconPhone, IconPlus } from "../ui/icons";
 import { MapPin, parseLatLng } from "../ui/MapPin";
@@ -14,6 +15,7 @@ type Shop = {
   id: string;
   name: string;
   storeType: "meat" | "grocery" | "bakery";
+  logoPath?: string | null;
   owner: string | null;
   phone: string | null;
   isActive: boolean;
@@ -37,6 +39,7 @@ type ShopDetail = {
   id: string;
   shopName: string;
   storeType: "meat" | "grocery" | "bakery";
+  logoPath?: string | null;
   ownerName: string;
   phone: string;
   fssaiNo: string | null;
@@ -84,6 +87,7 @@ export function Shops() {
             className={`card cursor-pointer outline-none transition hover:border-primary/40 hover:shadow-md focus-visible:border-primary ${s.isActive ? "" : "opacity-60"}`}
           >
             <div className="flex items-start gap-2">
+              {s.storeType === "bakery" && s.logoPath && <img src={imageUrl(s.logoPath, true) ?? ""} alt="" className="h-10 w-10 shrink-0 rounded-xl border border-line object-cover" />}
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[15px] font-extrabold">{s.name}</div>
                 <div className="truncate text-[12px] text-muted">
@@ -186,6 +190,29 @@ function ShopForm({ id, onClose }: { id: string | null; onClose: () => void }) {
   const [form, setForm] = useState<Form | null>(id ? null : blank);
   const [paste, setPaste] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The bakery's brand logo: a new picture waits here until the shop is saved; "remove" takes the saved one off.
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [logoGone, setLogoGone] = useState(false);
+  const logoPick = useRef<HTMLInputElement>(null);
+  const logoPreview = useMemo(() => (logoFile ? URL.createObjectURL(logoFile) : null), [logoFile]);
+  const [logoErr, setLogoErr] = useState<string | null>(null);
+  /** The same limits the API keeps: 2 MB at most, 200 pixels each way at least. */
+  async function pickLogo(f: File) {
+    setLogoErr(null);
+    if (!/^image\/(jpeg|png|webp)$/.test(f.type)) return setLogoErr("Use a JPG, PNG or WebP picture.");
+    if (f.size > 2_000_000) return setLogoErr(`This picture is ${(f.size / 1_000_000).toFixed(1)} MB. Use one under 2 MB.`);
+    const size = await new Promise<{ w: number; h: number } | null>((done) => {
+      const img = new Image();
+      const url = URL.createObjectURL(f);
+      img.onload = () => { done({ w: img.naturalWidth, h: img.naturalHeight }); URL.revokeObjectURL(url); };
+      img.onerror = () => { done(null); URL.revokeObjectURL(url); };
+      img.src = url;
+    });
+    if (!size) return setLogoErr("That file isn't a picture we can read.");
+    if (size.w < 200 || size.h < 200) return setLogoErr(`This picture is ${size.w} × ${size.h} pixels. Use one at least 200 × 200.`);
+    setLogoFile(f);
+    setLogoGone(false);
+  }
 
   if (id && detail.data && !form) {
     const d = detail.data;
@@ -221,7 +248,20 @@ function ShopForm({ id, onClose }: { id: string | null; onClose: () => void }) {
   }, [catalog.data]);
 
   const save = useMutation({
-    mutationFn: (body: unknown) => api<{ id: string }>(id ? `/admin/shops/${id}` : "/admin/shops", { method: id ? "PATCH" : "POST", body }),
+    mutationFn: async (body: unknown) => {
+      const saved = await api<{ id: string }>(id ? `/admin/shops/${id}` : "/admin/shops", { method: id ? "PATCH" : "POST", body });
+      const shopId = id ?? saved?.id;
+      // The logo goes up once the shop exists (a new shop has no id before this).
+      if (form?.storeType === "bakery" && shopId) {
+        try {
+          if (logoFile) await upload(`/admin/cake/bakeries/${shopId}/cover`, logoFile);
+          else if (logoGone && detail.data?.logoPath) await api(`/admin/cake/bakeries/${shopId}/cover`, { method: "DELETE" });
+        } catch (e) {
+          throw new Error(`The shop is saved, but its logo was not: ${e instanceof Error ? e.message : "try again from Edit"}`);
+        }
+      }
+      return saved;
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["admin"] });
       onClose();
@@ -305,6 +345,33 @@ function ShopForm({ id, onClose }: { id: string | null; onClose: () => void }) {
             />
           </Field>
         </div>
+        {form.storeType === "bakery" && (() => {
+          const saved = !logoGone ? imageUrl(detail.data?.logoPath) : null;
+          const shown = logoPreview ?? saved;
+          return (
+            <div className="mt-3">
+              <div className="mb-1 text-[12px] font-bold text-muted">Brand logo</div>
+              <div className="flex items-center gap-3 rounded-xl border border-line bg-surface p-3">
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-line bg-surface-2 text-[22px] font-extrabold text-muted">
+                  {shown ? <img src={shown} alt="" className="h-full w-full object-cover" /> : (form.shopName.trim().charAt(0).toUpperCase() || "?")}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12.5px] text-muted">
+                    {logoFile ? "New logo picked. It is saved when you press Save." : logoGone && detail.data?.logoPath ? "The logo will be removed when you press Save." : shown ? "Customers see this logo beside the bakery's name." : "Customers see this beside the bakery's name: on its page, in the cart and on their order."}
+                  </div>
+                  <div className="mt-1 text-[11.5px] text-muted">Square JPG, PNG or WebP. At least 200 × 200 pixels, 2 MB at most. The bakery can also change it from its shop app (Account).</div>
+                  {logoErr && <div className="mt-1 text-[12px] font-bold text-bad">{logoErr}</div>}
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Btn onClick={() => logoPick.current?.click()}>{shown ? "Change logo" : "Add logo"}</Btn>
+                    {shown && <Btn onClick={() => { setLogoFile(null); setLogoGone(true); setLogoErr(null); }}>Remove</Btn>}
+                    {(logoFile || logoGone) && detail.data?.logoPath && <Btn onClick={() => { setLogoFile(null); setLogoGone(false); }}>Keep the saved logo</Btn>}
+                  </div>
+                </div>
+                <input ref={logoPick} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void pickLogo(f); }} />
+              </div>
+            </div>
+          );
+        })()}
         {id && (
           <label className="mt-3 flex items-center gap-2 text-[12.5px]">
             <input type="checkbox" checked={form.isActive} onChange={(e) => set({ isActive: e.target.checked })} />

@@ -341,9 +341,10 @@ export function CakeEntry({ addressId, onPlace }: { addressId?: string | null; o
     if (!offered) onPlace?.(null);
     return () => onPlace?.(null);
   }, [offered]);
+  // Every hook before the early return below, or React sees a different number of hooks once the lists load.
+  const seen = useCakeSeen((x) => x.seen);
   if (!offered && list.length === 0) return null;
   const yours = list.filter((r) => r.status === "quoted" || r.status === "accepted").length;
-  const seen = useCakeSeen((x) => x.seen);
   const fresh = list.filter((r) => isNewReply(r, seen)).length;
   return (
     // The cake stands taller than the card: its toppers show above the top edge (room for them is the top margin).

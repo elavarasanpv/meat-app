@@ -220,7 +220,7 @@ export class OrdersController {
     const result = await this.orders.placeBakeryOrder(user.id, input);
     // Shop offers work as they do for grocery: free items, the coupon this order earns, the customer's own coupon.
     if (!result.replayed) {
-      const amounts = await this.groceryOffers.applyToOrders(user.id, result.orders).catch((e) => (console.error("[offers] bakery apply", e), null));
+      const amounts = await this.groceryOffers.applyToOrders(user.id, result.orders, input.items.some((i) => i.dealerId) ? { appCouponDealerId: input.appCouponDealerId } : undefined).catch((e) => (console.error("[offers] bakery apply", e), null));
       if (amounts) {
         for (const o of result.orders) o.estAmount = amounts.get(o.orderId) ?? o.estAmount;
         result.estAmount = result.orders.reduce((s, o) => s + o.estAmount, 0);
@@ -271,7 +271,10 @@ export class OrdersController {
     if (!order.rider_id) return null;
     const { data: rider } = await db.from("delivery_partners").select("vehicle, profiles(full_name, phone)").eq("id", order.rider_id).maybeSingle();
     const p = rider?.profiles as unknown as { full_name: string | null; phone: string | null } | null;
-    return { name: p?.full_name ?? null, phone: p?.phone ? `+${p.phone}` : null, vehicle: rider?.vehicle ?? null };
+    // The photo the admin put up, if any (read on its own so a missing column never breaks the call).
+    const { data: ph } = await db.from("delivery_partners").select("photo_path").eq("id", order.rider_id).maybeSingle();
+    const photoPath = (ph as { photo_path?: string | null } | null)?.photo_path ?? null;
+    return { name: p?.full_name ?? null, phone: p?.phone ? `+${p.phone}` : null, vehicle: rider?.vehicle ?? null, photoPath };
   }
 
   /** Road routes already fetched, by order: the shop and the house don't move, so one lookup per order. */

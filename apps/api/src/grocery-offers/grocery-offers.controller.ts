@@ -17,6 +17,8 @@ type Upload = { buffer: Buffer; mimetype?: string; size: number } | undefined;
 const activeBody = z.object({ active: z.boolean() });
 const quoteBody = z.object({
   addressId: z.string().uuid(),
+  /** Two shops in the basket: the shop whose part a coupon Thanjozmart pays for goes on. */
+  appCouponDealerId: z.string().uuid().optional(),
   items: z
     .array(
       z.object({
@@ -25,6 +27,8 @@ const quoteBody = z.object({
         eggChoice: z.enum(["egg", "eggless"]).optional(),
         /** Bakery: the pick in each choice group; a choice can add to the price. */
         choices: z.record(z.string().max(40), z.string().trim().max(60)).optional(),
+        /** Bakery: the shop the customer buys the line from. */
+        dealerId: z.string().uuid().optional(),
       }),
     )
     .max(100),
@@ -166,7 +170,7 @@ export class CustomerGroceryOffersController {
   async quote(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     const user = await requireUser(this.supabase, auth);
     const input = parse(quoteBody, body);
-    return this.offers.quote(user.id, input.addressId, input.items, input.vertical);
+    return this.offers.quote(user.id, input.addressId, input.items, input.vertical, input.appCouponDealerId);
   }
 
   /** GET /grocery/offers/coupons — next-order coupons the customer holds. */

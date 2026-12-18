@@ -267,10 +267,29 @@ export function CakeRequestView({ id }: { id: string }) {
   const errAdvance = advanceN > priceN;
   const errTime = otherTime && !slot;
   // "Are you sure?" for the three steps that tell the customer something: asked in a sheet of the app's own.
-  const [ask, setAsk] = useState<"received" | "missing" | "decline" | null>(null);
+  const [ask, setAsk] = useState<"received" | "missing" | "decline" | "reject" | null>(null);
+  // Asked, not taken yet: Yes or No first, against a clock; the price form comes after Yes.
+  const waiting = r?.status === "sent" && r.taken === false;
+  const [nowMs, setNowMs] = useState(Date.now());
+  useEffect(() => {
+    if (!waiting) return;
+    const h = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(h);
+  }, [waiting]);
+  const leftSec = waiting && r?.offerUntil ? Math.max(0, Math.floor((Date.parse(r.offerUntil) - nowMs) / 1000)) : null;
+  const leftText = leftSec == null ? "" : leftSec >= 3600 ? `${Math.floor(leftSec / 3600)}:${String(Math.floor((leftSec % 3600) / 60)).padStart(2, "0")}:${String(leftSec % 60).padStart(2, "0")}` : `${Math.floor(leftSec / 60)}:${String(leftSec % 60).padStart(2, "0")}`;
+  const [takeErr, setTakeErr] = useState<string | null>(null);
+  async function take() {
+    setTakeErr(null);
+    try {
+      await act.take.mutateAsync();
+    } catch (e) {
+      setTakeErr((e as Error).message);
+    }
+  }
   const [askErr, setAskErr] = useState<string | null>(null);
   const [sendErr, setSendErr] = useState<string | null>(null);
-  const open = (what: "received" | "missing" | "decline") => {
+  const open = (what: "received" | "missing" | "decline" | "reject") => {
     setAskErr(null);
     setAsk(what);
   };
@@ -293,6 +312,11 @@ export function CakeRequestView({ id }: { id: string }) {
   async function answer() {
     setAskErr(null);
     try {
+      if (ask === "reject") {
+        await act.reject.mutateAsync(null);
+        setAsk(null);
+        return router.canGoBack() ? router.back() : router.replace("/cake");
+      }
       if (ask === "decline") await act.decline.mutateAsync(note.trim() || null);
       else await act.advance.mutateAsync({ received: ask === "received" });
       setAsk(null);
@@ -300,11 +324,11 @@ export function CakeRequestView({ id }: { id: string }) {
       setAskErr((e as Error).message);
     }
   }
-  const asking = act.decline.isPending || act.advance.isPending;
+  const asking = act.decline.isPending || act.advance.isPending || act.reject.isPending;
 
   const canReply = r?.status === "sent" || r?.status === "quoted";
   // The form shows for a new request, or when the shop chose to change a reply it already sent.
-  const showForm = r?.status === "sent" || (r?.status === "quoted" && editing);
+  const showForm = (r?.status === "sent" && !waiting) || (r?.status === "quoted" && editing);
   const dates = r ? [...new Set(r.slots.map((s) => s.date))] : [];
   const shownDay = day && dates.includes(day) ? day : dates[0];
 
@@ -416,6 +440,23 @@ export function CakeRequestView({ id }: { id: string }) {
               </View>
             ) : null}
 
+            {/* asked: can you make it? Yes opens the price form; No sends it to another bakery */}
+            {waiting ? (
+              <View style={{ ...card, borderColor: c.primary, borderWidth: 1.5 }}>
+                <Txt bold size={18}>{t("ckTakeTitle")}</Txt>
+                <Txt size={14} muted>{t("ckTakeBody")}</Txt>
+                {leftSec != null ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: 10, borderRadius: 12, backgroundColor: leftSec < 300 ? c.tintSoft : c.infoBg }}>
+                    <Icon name="clock" color={leftSec < 300 ? c.danger : c.info} size={18} />
+                    <Txt bold size={14} color={leftSec < 300 ? c.danger : c.info} style={{ flex: 1 }}>{fill("ckTakeLeft", leftText)}</Txt>
+                  </View>
+                ) : null}
+                {takeErr ? <Txt size={13} color={c.danger}>{takeErr}</Txt> : null}
+                <Btn big kind="success" icon="check" label={t("ckTakeYes")} loading={act.take.isPending} onPress={take} />
+                <Btn kind="outlineDanger" label={t("ckTakeNo")} onPress={() => open("reject")} />
+              </View>
+            ) : null}
+
             {/* the reply */}
             {showForm ? (
               <View style={{ ...card, borderColor: r.status === "sent" ? c.primary : c.border, borderWidth: r.status === "sent" ? 1.5 : 1 }}>
@@ -487,6 +528,19 @@ export function CakeRequestView({ id }: { id: string }) {
         title={t("ckMissingTitle")}
         message={t("ckMissingBody")}
         yesLabel={t("ckMissingYes")}
+        noLabel={t("ckGoBack")}
+        busy={asking}
+        error={askErr}
+        onYes={answer}
+        onClose={() => setAsk(null)}
+      />
+      <AskSheet
+        visible={ask === "reject"}
+        tone="danger"
+        icon="x"
+        title={t("ckRejectTitle")}
+        message={t("ckRejectBody")}
+        yesLabel={t("ckRejectYes")}
         noLabel={t("ckGoBack")}
         busy={asking}
         error={askErr}
@@ -588,7 +642,7 @@ export function CakeHomeCard() {
   const top = [...open].sort((a, b) => rank(a.status) - rank(b.status))[0];
   const todo = list.data?.todo ?? 0;
   const urgent = top.status === "sent" || top.status === "paid";
-  const action: TKey = top.status === "paid" ? "ckHomeCheck" : top.status === "sent" ? "ckHomeReply" : top.status === "accepted" ? "ckHomeWaitPay" : "ckHomeWaitYes";
+  const action: TKey = top.status === "paid" ? "ckHomeCheck" : top.status === "sent" ? (top.taken === false ? "ckHomeTake" : "ckHomeReply") : top.status === "accepted" ? "ckHomeWaitPay" : "ckHomeWaitYes";
   const more = open.length - 1;
   return (
     <Pressable onPress={() => router.push(`/cake/${top.id}`)} accessibilityRole="button" style={({ pressed }) => ({ borderRadius: 22, overflow: "hidden", borderWidth: 1.5, borderColor: urgent ? "#E8A0B4" : c.border, backgroundColor: "#FFF4F6", opacity: pressed ? 0.94 : 1 })}>

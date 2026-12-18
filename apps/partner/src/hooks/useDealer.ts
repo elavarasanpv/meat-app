@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, apiUpload } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 
-export type DealerMe = { id: string; shop_name: string; store_type?: "meat" | "grocery" | "bakery"; is_open: boolean; closed_until: string | null; /** Meat shops on newer servers: the India dates marked closed from today on, and whether orders come right now. */ closed_days?: string[]; open_now?: boolean; /** What the shop gives the app per order (null = nothing). */ app_charge?: { mode: "percent" | "flat"; value: number; basis: string } | null };
+export type DealerMe = { id: string; shop_name: string; /** A bakery's brand logo (storage path), on newer servers. */ cover_path?: string | null; store_type?: "meat" | "grocery" | "bakery"; is_open: boolean; closed_until: string | null; /** Meat shops on newer servers: the India dates marked closed from today on, and whether orders come right now. */ closed_days?: string[]; open_now?: boolean; /** What the shop gives the app per order (null = nothing). */ app_charge?: { mode: "percent" | "flat"; value: number; basis: string } | null };
 
 export type DealerOrderItem = {
   id: string;
@@ -413,7 +413,16 @@ export type BakeryProductDoc = {
   }[];
   /** Sold in a limited number per day (sent by the API from December 2026). */
   limit?: StockLimit;
+  /** A Thanjozmart product: the shop's own photos of it. Null or missing where that does not apply. */
+  shop_photos?: ShopPhotos | null;
+  /** After hiding: the orders the shop accepted with it, still to be delivered. */
+  accepted_orders?: string[];
 };
+/**
+ * A shop's own photos of a Thanjozmart product. `live` is what customers see now (empty = the
+ * Thanjozmart photos); `pending` is what waits for approval (null = nothing waiting).
+ */
+export type ShopPhotos = { live: string[]; pending: string[] | null; status: "none" | "pending" | "approved" | "rejected"; reason: string | null; max: number };
 /**
  * A product sold in a limited number per day. mode: "manual" = the shop enters the count,
  * "daily" = it is set to the usual number each day at `time` ("07:00"). next: sold out,
@@ -428,8 +437,10 @@ export type BakeryProductBody = {
   tagIds: string[]; prepMinutes: number | null;
   sizes: (SizeBody & { size: { qty: number; unit: SizeUnit } | null })[];
   isActive: boolean;
+  /** Hiding while orders wait for the shop's answer: yes, take it off them. */
+  confirmOrders?: boolean;
 };
-export type BakeryPricesBody = { sizes: ({ id: string } & Partial<SizeBody>)[]; isActive: boolean };
+export type BakeryPricesBody = { sizes: ({ id: string } & Partial<SizeBody>)[]; isActive: boolean; confirmOrders?: boolean };
 
 /** What the bakery product form offers: categories (with suggested sizes and choices), flavours, occasions. */
 export function useBakerySetup(enabled = true) {
@@ -562,6 +573,13 @@ export function useBakeryActions() {
     addPhoto: (id: string, file: { uri: string; name: string; type: string }) => apiUpload(`/dealer/catalog/bakery/${id}/photos`, file),
     replacePhoto: (id: string, index: number, file: { uri: string; name: string; type: string }) => apiUpload(`/dealer/catalog/bakery/${id}/photos/${index}/replace`, file),
     removePhoto: (id: string, index: number) => api(`/dealer/catalog/bakery/${id}/photos/${index}`, { method: "DELETE" }),
+    /** My own photos of a Thanjozmart product: each change answers with the new set. */
+    addShopPhoto: (id: string, file: { uri: string; name: string; type: string }) => apiUpload<ShopPhotos>(`/dealer/catalog/bakery/${id}/shop-photos`, file),
+    replaceShopPhoto: (id: string, index: number, file: { uri: string; name: string; type: string }) => apiUpload<ShopPhotos>(`/dealer/catalog/bakery/${id}/shop-photos/${index}/replace`, file),
+    removeShopPhoto: (id: string, index: number) => api<ShopPhotos>(`/dealer/catalog/bakery/${id}/shop-photos/${index}`, { method: "DELETE" }),
+    resetShopPhotos: (id: string) => api<ShopPhotos>(`/dealer/catalog/bakery/${id}/shop-photos`, { method: "DELETE" }),
+    /** Take the product off my shop. `confirm`: yes, take it off the orders still waiting for my answer. */
+    removeProduct: (id: string, confirm: boolean) => api<{ ok: boolean; dropped: number; cancelled: number }>(`/dealer/catalog/bakery/${id}${confirm ? "?confirm=1" : ""}`, { method: "DELETE" }),
     createCombo: (b: ComboBody) => api<{ id: string }>("/dealer/catalog/bakery/combos", { method: "POST", body: b }),
     updateCombo: (id: string, b: ComboBody) => api<{ id: string }>(`/dealer/catalog/bakery/combos/${id}`, { method: "PUT", body: b }),
     removeCombo: (id: string) => api(`/dealer/catalog/bakery/combos/${id}`, { method: "DELETE" }),

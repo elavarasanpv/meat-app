@@ -4,6 +4,7 @@ import { Stack, usePathname, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { BrandSplash } from "@/components/BrandSplash";
 import { CakePayAlert } from "@/components/CakePayAlert";
+import { DialogHost } from "@/components/AppDialog";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Manrope_500Medium, Manrope_700Bold, useFonts } from "@expo-google-fonts/manrope";
@@ -51,6 +52,7 @@ export default function RootLayout() {
       <StatusBar style="dark" />
       <Gate />
       {splash ? <BrandSplash onDone={() => setSplash(false)} /> : null}
+      <DialogHost />
     </QueryClientProvider>
   );
 }

@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
+import { api, upload } from "../lib/api";
 import { Btn, Chip, Empty, ErrorBox, Field, Modal, Segments, inputCls, inr, when, type Tone } from "../ui/kit";
 import { Check } from "../ui/pickers";
+import { imageUrl } from "../ui/ImageField";
 
 /**
  * Custom cakes. A customer shows a bakery a picture of the cake they want;
@@ -22,7 +23,13 @@ type Card = {
   need: Window; deliver: Window | null; price: number | null; advance: number | null; rounds: number; orderId: string | null;
   createdAt: string; updatedAt: string; shopName: string; customerName: string;
 };
-type Bakery = { id: string; name: string; isActive: boolean; customCakes: boolean; upiId: string | null; upiName: string | null; noticeHours: number; replyHours: number };
+type Bakery = {
+  id: string; name: string; isActive: boolean; customCakes: boolean; upiId: string | null; upiName: string | null; noticeHours: number; replyHours: number;
+  /** The bakery's face in the customer app, and how it answered the requests it was asked (last 90 days). Missing on an older server. */
+  coverPath?: string | null; about?: string | null; photos?: { id: string; path: string }[];
+  answers?: { asked: number; accepted: number; rejected: number; missed: number };
+};
+type Priority = { offerMinutes: number; pincodes: { pincode: string; shops: { id: string; name: string; customCakes: boolean; rank: number | null; areas?: string[] }[] }[] };
 type Event = { id: number; actor: string; kind: string; note: string | null; data: Record<string, unknown> | null; created_at: string };
 type Detail = Card & {
   shape: string | null; cakeMessage: string | null; note: string | null; photos: string[]; deliveryFee: number | null; total: number | null; balance: number | null;
@@ -45,6 +52,7 @@ const STATE: Record<State, { label: string; tone: Tone; next: string }> = {
   expired: { label: "Closed by the app", tone: "mute", next: "" },
 };
 const EVENT: Record<string, string> = {
+  passed: "Sent on to the next bakery", taken: "Bakery said yes", rerouted: "Customer sent it to other bakeries",
   sent: "Customer sent the request", quoted: "Bakery replied", change: "Customer asked for a change", accepted: "Customer agreed",
   advance_sent: "Customer sent the payment screenshot", advance_ok: "Advance confirmed, order placed", advance_missing: "Bakery could not find the payment",
   declined: "Bakery declined", cancelled: "Cancelled", expired: "Closed by the app",
@@ -83,6 +91,14 @@ export function CakesTab() {
                   {b.customCakes ? <Chip tone="ok">Taking custom cakes</Chip> : <Chip>Off</Chip>}
                   {!b.isActive && <Chip tone="bad">Shop not active</Chip>}
                 </div>
+                {b.answers && b.answers.asked > 0 && (
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    <Chip>Asked {b.answers.asked}</Chip>
+                    <Chip tone="ok">Yes {b.answers.accepted}</Chip>
+                    {b.answers.rejected > 0 && <Chip tone="warn">No {b.answers.rejected}</Chip>}
+                    {b.answers.missed > 0 && <Chip tone="bad">No answer {b.answers.missed}</Chip>}
+                  </div>
+                )}
                 <div className="mt-0.5 text-[12px] text-muted">
                   {b.upiId ? <>UPI <span className="font-bold text-ink">{b.upiId}</span>{b.upiName ? ` (${b.upiName})` : ""}</> : "No UPI ID yet"} · needs {b.noticeHours} h notice · unanswered requests close after {b.replyHours} h
                 </div>
@@ -92,6 +108,8 @@ export function CakesTab() {
           ))}
         </div>
       </section>
+
+      <PrioritySection />
 
       <section className="card">
         <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
@@ -241,8 +259,137 @@ function RequestBox({ id, onClose }: { id: string; onClose: () => void }) {
   );
 }
 
-function BakeryBox({ b, onClose }: { b: Bakery; onClose: () => void }) {
+/**
+ * The order of the bakeries, pincode by pincode. The first bakery is shown
+ * first to customers there ("Bakeries near you") and is asked first for a
+ * custom cake; if it says no or does not answer in time, the next is asked.
+ */
+function PrioritySection() {
   const qc = useQueryClient();
+  const q = useQuery({ queryKey: [...CAKES, "priority"], queryFn: () => api<Priority>("/admin/cake/priority") });
+  const [minutes, setMinutes] = useState<string | null>(null);
+  const saveMin = useMutation({
+    mutationFn: () => api("/admin/cake/offer-minutes", { method: "PUT", body: { minutes: Math.min(720, Math.max(5, Number(minutes) || 20)) } }),
+    onSuccess: () => { setMinutes(null); void qc.invalidateQueries({ queryKey: [...CAKES, "priority"] }); },
+  });
+  const order = useMutation({
+    mutationFn: (v: { pincode: string; dealerIds: string[] }) => api<Priority>(`/admin/cake/priority/${v.pincode}`, { method: "PUT", body: { dealerIds: v.dealerIds } }),
+    onSuccess: (d) => qc.setQueryData([...CAKES, "priority"], d),
+  });
+  const move = (pincode: string, ids: string[], i: number, by: -1 | 1) => {
+    const next = [...ids];
+    const j = i + by;
+    if (j < 0 || j >= next.length) return;
+    [next[i], next[j]] = [next[j], next[i]];
+    order.mutate({ pincode, dealerIds: next });
+  };
+  const d = q.data;
+  return (
+    <section className="card">
+      <div className="card-title">Which bakery comes first</div>
+      <div className="card-sub mb-3">
+        Put the bakeries in your order: one order for everywhere. A customer sees only the bakeries that deliver to their address, in this order. The first of them is also asked first when the customer sends a custom cake request to "any bakery". If it says no, or does not answer in time, the next one is asked.
+      </div>
+      <ErrorBox error={q.error ?? order.error ?? saveMin.error} />
+      {d && (
+        <div className="mb-4 flex flex-wrap items-end gap-2">
+          <Field label="A bakery has this many minutes to say yes or no" hint="Asked at night, its time starts at 7 in the morning.">
+            <input className={inputCls} style={{ width: 120 }} inputMode="numeric" value={minutes ?? String(d.offerMinutes)} onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))} />
+          </Field>
+          {minutes != null && minutes !== String(d.offerMinutes) && <Btn kind="primary" busy={saveMin.isPending} onClick={() => saveMin.mutate()}>Save</Btn>}
+        </div>
+      )}
+      {d && !d.pincodes.length && <Empty>No bakery yet.</Empty>}
+      <div className="grid gap-3">
+        {d?.pincodes.map((p) => {
+          const ids = p.shops.map((s) => s.id);
+          const placed = p.shops.some((s) => s.rank != null);
+          return (
+            <div key={p.pincode} className="rounded-2xl border border-line p-3">
+              <div className="mb-2 flex items-center gap-2 text-[14px] font-extrabold">
+                {p.pincode === "all" ? "All bakeries" : p.pincode}
+                {!placed && p.shops.length > 1 && <Chip tone="warn">Not ordered yet: shown by name</Chip>}
+              </div>
+              <div className="grid gap-1.5">
+                {p.shops.map((s, i) => (
+                  <div key={s.id} className="flex items-center gap-2 rounded-xl bg-surface-2 px-2.5 py-1.5">
+                    <span className="w-5 text-center text-[13px] font-extrabold tabular-nums text-muted">{i + 1}</span>
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-bold">
+                      {s.name}
+                      {!!s.areas?.length && <span className="ml-2 font-normal text-muted">{s.areas.join(", ")}</span>}
+                    </span>
+                    {s.customCakes ? <Chip tone="ok">Custom cakes</Chip> : <Chip>No custom cakes</Chip>}
+                    <Btn disabled={i === 0 || order.isPending} onClick={() => move(p.pincode, ids, i, -1)}>↑</Btn>
+                    <Btn disabled={i === p.shops.length - 1 || order.isPending} onClick={() => move(p.pincode, ids, i, 1)}>↓</Btn>
+                  </div>
+                ))}
+              </div>
+              {!placed && p.shops.length > 1 && <div className="mt-2"><Btn busy={order.isPending} onClick={() => order.mutate({ pincode: p.pincode, dealerIds: ids })}>Keep this order</Btn></div>}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/** The bakery's face in the customer app: its photo, a few words, and photos of cakes it made. */
+function ShopFace({ b }: { b: Bakery }) {
+  const qc = useQueryClient();
+  const [about, setAbout] = useState(b.about ?? "");
+  const again = () => void qc.invalidateQueries({ queryKey: CAKES });
+  const send = (path: string, file: File) => upload<unknown>(path, file);
+  const saveAbout = useMutation({ mutationFn: () => api(`/admin/cake/bakeries/${b.id}/about`, { method: "PUT", body: { about: about.trim() || null } }), onSuccess: again });
+  const cover = useMutation({ mutationFn: (file: File | null) => (file ? send(`/admin/cake/bakeries/${b.id}/cover`, file) : api(`/admin/cake/bakeries/${b.id}/cover`, { method: "DELETE" })), onSuccess: again });
+  const addPhoto = useMutation({ mutationFn: (file: File) => send(`/admin/cake/bakeries/${b.id}/photos`, file), onSuccess: again });
+  const dropPhoto = useMutation({ mutationFn: (id: string) => api(`/admin/cake/bakeries/${b.id}/photos/${id}`, { method: "DELETE" }), onSuccess: again });
+  const coverUrl = imageUrl(b.coverPath);
+  return (
+    <div className="grid gap-3 rounded-2xl border border-line p-3">
+      <div className="text-[13px] font-extrabold">How customers see this bakery</div>
+      <div className="flex items-center gap-3">
+        <div className="h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-line bg-surface-2">{coverUrl && <img src={coverUrl} alt="" className="h-full w-full object-cover" />}</div>
+        <div className="grid gap-1.5">
+          <label className="cursor-pointer text-[13px] font-bold text-primary">
+            {cover.isPending ? "Saving…" : coverUrl ? "Change the brand logo" : "Add a brand logo"}
+            <input type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) cover.mutate(f); e.target.value = ""; }} />
+          </label>
+          {coverUrl && <button className="text-left text-[12px] text-muted underline" onClick={() => cover.mutate(null)}>Take it off</button>}
+          <div className="text-[11.5px] text-muted">Square JPG, PNG or WebP. At least 200 × 200 pixels, 2 MB at most.</div>
+          {cover.error && <div className="text-[12px] font-bold text-bad">{cover.error instanceof Error ? cover.error.message : "The logo was not saved."}</div>}
+        </div>
+      </div>
+      <Field label="A few words about the bakery" hint="Shown on its page. For example: Fresh cream cakes since 1998. Up to 300 letters.">
+        <textarea className={inputCls} rows={2} maxLength={300} value={about} onChange={(e) => setAbout(e.target.value)} />
+      </Field>
+      {about.trim() !== (b.about ?? "") && <div><Btn kind="primary" busy={saveAbout.isPending} onClick={() => saveAbout.mutate()}>Save the words</Btn></div>}
+      <div>
+        <div className="mb-1.5 text-[12px] font-bold text-muted">Cakes it made (up to 8 photos)</div>
+        <div className="flex flex-wrap gap-2">
+          {(b.photos ?? []).map((p) => (
+            <div key={p.id} className="relative h-16 w-16 overflow-hidden rounded-xl bg-surface-2">
+              <img src={imageUrl(p.path, true) ?? ""} alt="" className="h-full w-full object-cover" />
+              <button onClick={() => dropPhoto.mutate(p.id)} className="absolute right-0.5 top-0.5 h-5 w-5 rounded-full bg-black/60 text-[11px] font-bold text-white" aria-label="Remove">×</button>
+            </div>
+          ))}
+          {(b.photos ?? []).length < 8 && (
+            <label className="flex h-16 w-16 cursor-pointer items-center justify-center rounded-xl border border-dashed border-line text-[20px] text-muted">
+              {addPhoto.isPending ? "…" : "+"}
+              <input type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) addPhoto.mutate(f); e.target.value = ""; }} />
+            </label>
+          )}
+        </div>
+      </div>
+      <ErrorBox error={saveAbout.error ?? cover.error ?? addPhoto.error ?? dropPhoto.error} />
+    </div>
+  );
+}
+
+function BakeryBox({ b: opened, onClose }: { b: Bakery; onClose: () => void }) {
+  const qc = useQueryClient();
+  // The list's fresh copy, so a new photo shows at once.
+  const fresh = qc.getQueriesData<{ bakeries: Bakery[] }>({ queryKey: [...CAKES, "list"] }).flatMap(([, d]) => d?.bakeries ?? []).find((x) => x.id === opened.id);
+  const b = fresh ?? opened;
   const [on, setOn] = useState(b.customCakes);
   const [upi, setUpi] = useState(b.upiId ?? "");
   const [name, setName] = useState(b.upiName ?? "");
@@ -282,6 +429,7 @@ function BakeryBox({ b, onClose }: { b: Bakery; onClose: () => void }) {
           <Btn kind="primary" busy={save.isPending} onClick={() => save.mutate()}>Save</Btn>
           <Btn onClick={onClose}>Cancel</Btn>
         </div>
+        <ShopFace b={b} />
       </div>
     </Modal>
   );

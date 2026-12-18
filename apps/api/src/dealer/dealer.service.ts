@@ -37,7 +37,7 @@ export class DealerService {
   async resolveDealer(profileId: string) {
     const { data } = await this.supabase.admin
       .from("dealers")
-      .select("id, profile_id, shop_name, store_type, is_open, closed_until, lat, lng")
+      .select("id, profile_id, shop_name, store_type, is_open, closed_until, lat, lng, cover_path")
       .eq("profile_id", profileId)
       .eq("is_active", true)
       .maybeSingle();
@@ -508,7 +508,7 @@ export class DealerService {
     if (item.unavailable) throw new BadRequestException("Item was marked unavailable");
     if (!input.photoPath.startsWith(`${input.orderId}/`)) throw new BadRequestException("Photo is not stored under this order");
 
-    await db.from("order_proofs").delete().eq("order_item_id", item.id).eq("type", "packed");
+    const { data: before } = await db.from("order_proofs").delete().eq("order_item_id", item.id).eq("type", "packed").select("photo_path");
     const { error } = await db.from("order_proofs").insert({
       order_id: input.orderId,
       order_item_id: item.id,
@@ -517,6 +517,9 @@ export class DealerService {
       created_by: profileId,
     });
     if (error) throw new BadRequestException(error.message);
+    // A retake: the earlier photo file is no longer pointed at by anything, so it goes too.
+    const stale = (before ?? []).map((r) => r.photo_path as string | null).filter((x): x is string => !!x && x !== input.photoPath);
+    if (stale.length) await db.storage.from("order-proofs").remove(stale).catch(() => undefined);
     return { orderItemId: item.id, photoPath: input.photoPath };
   }
 

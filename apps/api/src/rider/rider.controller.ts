@@ -25,6 +25,13 @@ export class RiderController {
     return parsed.data as T;
   }
 
+  /** POST /rider/location-off — the phone gives no location; offers go by the rider's pincodes until it is back. */
+  @Post("location-off")
+  async locationOff(@Headers("authorization") auth: string | undefined) {
+    const user = await requireUser(this.supabase, auth);
+    return this.rider.locationOff(user.id);
+  }
+
   /** POST /rider/locations { points: [{ lat, lng, heading?, speedKmh?, at }] } — batched GPS. */
   @Post("locations")
   async locations(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
@@ -261,14 +268,28 @@ export class RiderController {
     const { data: rider } = await db.from("delivery_partners").select("id").eq("profile_id", user.id).eq("is_active", true).maybeSingle();
     if (!rider) throw new ForbiddenException("Not a rider");
 
-    const { data: order } = await db.from("orders").select("id, status, rider_id, arrived_at").eq("id", parsed.data.orderId).maybeSingle();
+    const { data: order } = await db.from("orders").select("id, status, rider_id, arrived_at, group_id").eq("id", parsed.data.orderId).maybeSingle();
     if (!order || order.rider_id !== rider.id) throw new ForbiddenException("Not your order");
     if (order.status !== "OUT_FOR_DELIVERY") throw new BadRequestException(`Order is ${order.status}`);
     if (order.arrived_at) return { arrivedAt: order.arrived_at };
 
+    // Bought at two bakeries: one visit, so one "arrived" covers both parts, and only once both are collected.
+    const { data: rest } = order.group_id
+      ? await db.from("orders").select("id, status, payment_mode, est_amount, final_amount, advance_paid, dealers(shop_name)").eq("group_id", order.group_id).eq("rider_id", rider.id).neq("id", order.id).neq("status", "CANCELLED")
+      : { data: null };
+    const atShop = (rest ?? []).find((x) => x.status === "RIDER_ASSIGNED");
+    if (atShop) {
+      const shop = ((Array.isArray(atShop.dealers) ? atShop.dealers[0] : atShop.dealers) as { shop_name: string } | null)?.shop_name;
+      throw new BadRequestException(`Collect the other part${shop ? ` from ${shop}` : ""} first. Both go to the customer together.`);
+    }
+    const withIt = (rest ?? []).filter((x) => x.status === "OUT_FOR_DELIVERY");
+
     const arrivedAt = new Date().toISOString();
-    const { error } = await db.from("orders").update({ arrived_at: arrivedAt }).eq("id", order.id);
+    const { error } = await db.from("orders").update({ arrived_at: arrivedAt }).in("id", [order.id, ...withIt.map((x) => x.id as string)]);
     if (error) throw new BadRequestException(error.message);
+    if (withIt.length) await db.from("order_status_history").insert(withIt.map((x) => ({ order_id: x.id, from_status: "OUT_FOR_DELIVERY", to_status: "OUT_FOR_DELIVERY", actor_id: user.id, note: "Rider arrived at the door" })));
+    // What the customer pays at the door for everything in this visit.
+    const alsoDue = withIt.filter((x) => x.payment_mode !== "prepaid_upi").reduce((sum, x) => sum + dueAtDoor(x), 0);
     await db.from("order_status_history").insert({ order_id: order.id, from_status: "OUT_FOR_DELIVERY", to_status: "OUT_FOR_DELIVERY", actor_id: user.id, note: "Rider arrived at the door" });
     // Tell the customer (with the happy parcel jingle) even if their app is closed.
     void db
@@ -279,7 +300,7 @@ export class RiderController {
       .then(({ data }) => {
         if (!data) return null;
         const name = riderFirstName((data.delivery_partners as unknown as { profiles: { full_name: string | null } | null } | null)?.profiles?.full_name);
-        const cash = cashLine(data.payment_mode, dueAtDoor(data));
+        const cash = cashLine(data.payment_mode, dueAtDoor(data) + (data.payment_mode === "prepaid_upi" ? 0 : alsoDue));
         return this.push.toProfiles([data.customer_id], {
           title: "Your Thanjoz Mart order is here!",
           body: `${name.en} is at your door. Keep your delivery code ready.${cash.en}`,

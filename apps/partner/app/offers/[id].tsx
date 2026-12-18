@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
+import { say } from "@/components/AppDialog";
+import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "@/components/Icon";
@@ -244,7 +245,7 @@ export default function OfferForm() {
         setNoBanner(false);
       }
     } catch (x) {
-      Alert.alert(t(x instanceof PhotoError && x.code === "denied" ? "cameraDenied" : x instanceof PhotoError ? "pErrPhotoBig" : "error"));
+      say(t(x instanceof PhotoError && x.code === "denied" ? "cameraDenied" : x instanceof PhotoError ? "pErrPhotoBig" : "error"));
     } finally {
       setChoosing(false);
     }
@@ -284,7 +285,7 @@ export default function OfferForm() {
         pictureFailed = true;
       }
       await act.done();
-      Alert.alert(t("offers"), t(pictureFailed ? "offerPicFailed" : "offerSent"));
+      say(t("offers"), t(pictureFailed ? "offerPicFailed" : "offerSent"));
       router.back();
     } catch (x) {
       setFailed(x instanceof Error && x.message ? x.message : t("error"));

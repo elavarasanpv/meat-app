@@ -270,6 +270,8 @@ export const adminRiderSchema = z.object({
   name: z.string().trim().min(2).max(80),
   vehicle: z.string().trim().max(20).optional().nullable(),
   isActive: z.boolean().optional(),
+  /** The rider's usual delivery pincodes: used only when the phone gives no location. */
+  pincodes: z.array(z.string().regex(/^\d{6}$/, "A pincode has 6 digits")).max(50).optional(),
 });
 export type AdminRiderInput = z.infer<typeof adminRiderSchema>;
 
@@ -326,6 +328,8 @@ export const RIDER_TAGS = ["fast", "polite", "packaging", "careful", "late", "ru
 export const rateOrderSchema = z.object({
   rider: z.object({ stars, note, tags: z.array(z.enum(RIDER_TAGS)).max(8).optional() }).optional().nullable(),
   app: z.object({ stars, note }).optional().nullable(),
+  /** Bakery: stars for the shop the order came from. */
+  shop: z.object({ stars }).optional().nullable(),
   items: z.array(z.object({ orderItemId: z.string().uuid(), stars, note })).max(30),
 });
 export type RateOrderInput = z.infer<typeof rateOrderSchema>;
@@ -759,6 +763,8 @@ export const shopBakeryProductSchema = z
     sizes: z.array(shopBakerySizeSchema).min(1, "Add a price").max(12),
     /** Shown to customers or hidden. */
     isActive: z.boolean().optional(),
+    /** Hiding it while orders wait for the shop's answer: yes, take it off those orders and tell the customers. */
+    confirmOrders: z.boolean().optional(),
     /** Sold in a limited number per day (left out = as it is). */
     limit: stockLimitSchema.optional(),
   })
@@ -779,10 +785,16 @@ export const shopBakeryPricesSchema = z.object({
     .array(z.object({ id: z.string().uuid(), price: money.optional(), egglessExtra: z.number().min(0).max(10_000).nullable().optional(), readyQty: readyQtySchema.optional(), limitDaily: z.number().int().min(1).max(9999).nullable().optional() }))
     .max(12),
   isActive: z.boolean().optional(),
+  /** Hiding it while orders wait for the shop's answer: yes, take it off those orders and tell the customers. */
+  confirmOrders: z.boolean().optional(),
   /** Sold in a limited number per day (left out = as it is). */
   limit: stockLimitSchema.optional(),
 });
 export type ShopBakeryPricesInput = z.infer<typeof shopBakeryPricesSchema>;
+
+/** The admin turning down photos a shop added to a Thanjozmart product. */
+export const shopPhotosRejectSchema = z.object({ reason: z.string().trim().min(2).max(200) });
+export type ShopPhotosRejectInput = z.infer<typeof shopPhotosRejectSchema>;
 
 // ───────────────────────── bakery (phase 1) ─────────────────────────
 // Timing rules live on a category, with an optional row on one product that
@@ -890,6 +902,8 @@ export const bakeryOrderItemSchema = z.object({
   eggChoice: z.enum(["egg", "eggless"]).optional(),
   /** Written on the cake: up to 30 letters, Tamil or English. */
   cakeMessage: z.string().trim().max(30).optional(),
+  /** The shop the customer buys this from. Left out (older apps): the server picks the shop. */
+  dealerId: z.string().uuid().optional(),
 });
 const bakeryItems = z.array(bakeryOrderItemSchema).min(1).max(40);
 /** POST /orders/bakery. No quick delivery: every bakery order is for a delivery time. */
@@ -901,6 +915,8 @@ export const placeBakeryOrderSchema = z.object({
   /** Ticked at checkout for a large or bulk order: it cannot be cancelled once the shop starts preparing it. */
   agreeNoCancel: z.boolean().optional(),
   requestId: z.string().uuid().optional(),
+  /** Two shops in the basket: the shop whose part a coupon Thanjozmart pays for goes on. Left out: where it saves most. */
+  appCouponDealerId: z.string().uuid().optional(),
 });
 export type PlaceBakeryOrderInput = z.infer<typeof placeBakeryOrderSchema>;
 /** POST /orders/slots/basket: the delivery times this basket can pick. */
@@ -952,7 +968,8 @@ const cakeWish = {
 /** POST /cake/requests: the customer asks a bakery for a custom cake. */
 export const cakeRequestSchema = z.object({
   addressId: z.string().uuid(),
-  dealerId: z.string().uuid(),
+  /** The bakery the customer picked. Left out: the request goes to the bakeries one at a time, in the admin's order. */
+  dealerId: z.string().uuid().optional(),
   ...cakeWish,
   /** One or two pictures of the design. */
   photos: z.array(photoBase64).min(1, "Add a picture of the cake you want").max(2),

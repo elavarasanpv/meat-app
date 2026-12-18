@@ -184,6 +184,41 @@ export class AdminController {
     return this.ops.saveRider(a, parse(adminRiderSchema, body), id);
   }
 
+  /** POST /admin/riders/:id/photo — the rider's photo (admin only: riders cannot change it). */
+  @Post("riders/:id/photo")
+  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: 6_000_000 } }))
+  async riderPhoto(@Headers("authorization") auth: string | undefined, @Param("id", new ParseUUIDPipe()) id: string, @UploadedFile() file: { buffer: Buffer; mimetype?: string; size: number } | undefined) {
+    await this.guard(auth);
+    if (!file) throw new BadRequestException("Choose a picture");
+    return this.ops.setRiderPhoto(id, file);
+  }
+
+  /** DELETE /admin/riders/:id/photo */
+  @Delete("riders/:id/photo")
+  async removeRiderPhoto(@Headers("authorization") auth: string | undefined, @Param("id", new ParseUUIDPipe()) id: string) {
+    await this.guard(auth);
+    return this.ops.setRiderPhoto(id, null);
+  }
+
+  // ── storage clean-up ──
+  /** GET /admin/storage/unused — picture files nothing points at any more. Read only. */
+  @Get("storage/unused")
+  async unusedFiles(@Headers("authorization") auth: string | undefined) {
+    await this.guard(auth);
+    return this.ops.unusedFiles();
+  }
+
+  /** POST /admin/storage/unused/delete { files: [{ bucket, name }] } — delete the ones still unused. */
+  @Post("storage/unused/delete")
+  async deleteUnusedFiles(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
+    const a = await this.guard(auth);
+    const { files } = parse(
+      z.object({ files: z.array(z.object({ bucket: z.enum(["product-images", "order-proofs"]), name: z.string().min(3).max(400) })).min(1).max(2000) }),
+      body,
+    );
+    return this.ops.deleteUnusedFiles(a.id, files);
+  }
+
   // ── cash ──
   @Get("cash")
   async cash(@Headers("authorization") auth: string | undefined) {

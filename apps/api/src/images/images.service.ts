@@ -4,7 +4,7 @@ import { rgbaToThumbHash } from "thumbhash";
 import { SupabaseService } from "../supabase.service";
 
 /** What a photo belongs to; also the folder it is stored under. */
-export type ImageKind = "product" | "master" | "category" | "catalog_category" | "catalog_tag" | "offer";
+export type ImageKind = "product" | "master" | "category" | "catalog_category" | "catalog_tag" | "offer" | "shop" | "rider";
 
 const BUCKET = "product-images";
 const MAX_UPLOAD = 6_000_000; // phones send 3–5 MB JPEGs; we shrink them anyway
@@ -35,6 +35,26 @@ export class ImagesService {
 
   static tinyPath(path: string): string {
     return path.replace(/\.webp$/, "-160.webp");
+  }
+
+  /**
+   * A bakery's brand logo: 2 MB at most, and at least 200 pixels on each side,
+   * so it stays sharp at the top of the bakery's page. The admin and the shop
+   * app both say this next to the button.
+   */
+  async checkLogo(file: { buffer: Buffer; size: number }) {
+    if (!file?.buffer?.length) throw new BadRequestException("Choose a picture");
+    if (file.size > 2_000_000) throw new BadRequestException("The logo is too big. Use a picture under 2 MB.");
+    let w = 0;
+    let h = 0;
+    try {
+      const m = await sharp(file.buffer).metadata();
+      w = m.width ?? 0;
+      h = m.height ?? 0;
+    } catch {
+      throw new BadRequestException("That file isn't an image we can read");
+    }
+    if (w < 200 || h < 200) throw new BadRequestException("The logo is too small. Use a picture at least 200 pixels wide and tall.");
   }
 
   /** Resize + upload; returns the main path to store on the row. */

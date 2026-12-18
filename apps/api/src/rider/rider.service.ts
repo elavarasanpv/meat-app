@@ -18,6 +18,8 @@ import { SupabaseService } from "../supabase.service";
 import { SupportService } from "../support/support.service";
 import { withProductShapes, type MasterLite } from "../orders/item-shape";
 import { dueAtDoor } from "../orders/due";
+import { groupsOf } from "../orders/group";
+import { inRegion, riderRegions } from "./region";
 
 /** A bakery order shows under a rider's "coming up" from this long before riders are called for it. */
 const BAKERY_COMING_MIN = 60;
@@ -27,8 +29,8 @@ const iso = (ms: number) => (ms > 0 ? new Date(ms).toISOString() : null);
 const RIDER_ACTIVE = ["RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY", "DELIVERY_FAILED"];
 
 const ORDER_SELECT =
-  "id, display_id, status, vertical_type, is_quick, batch_id, dealer_id, est_amount, final_amount, advance_paid, payment_mode, rider_fee, created_at, pickup_lat, pickup_lng, arrived_at, rider_rung_at, " +
-  "dealers(shop_name, lat, lng), addresses(label, address_text, landmark, lat, lng, receiver_name), " +
+  "id, display_id, status, vertical_type, is_quick, batch_id, group_id, dealer_id, est_amount, final_amount, advance_paid, payment_mode, rider_fee, created_at, pickup_lat, pickup_lng, arrived_at, rider_rung_at, " +
+  "dealers(shop_name, lat, lng), addresses(label, address_text, landmark, lat, lng, receiver_name, pincode), " +
   "delivery_slots(starts_at, ends_at), order_items(id, requested_kg, size, notes, unavailable, products(name, name_ta, unit), master_products(name, name_ta, unit))";
 
 /** Grocery lines carry master_products; present them as products for the app. */
@@ -62,7 +64,10 @@ export class RiderService {
   async me(profileId: string) {
     const rider = await this.resolveRider(profileId);
     const p = rider.profiles as unknown as { full_name: string | null; phone: string | null } | null;
+    // The photo the admin put up (read on its own: before the 0080 database update there is no such column).
+    const { data: ph } = await this.supabase.admin.from("delivery_partners").select("photo_path").eq("id", rider.id).maybeSingle();
     return {
+      photoPath: (ph as { photo_path?: string | null } | null)?.photo_path ?? null,
       id: rider.id,
       name: p?.full_name ?? null,
       phone: p?.phone ? `+${p.phone}` : null,
@@ -70,6 +75,18 @@ export class RiderService {
       isOnline: rider.is_online,
       cashBalance: Number(rider.cash_balance),
     };
+  }
+
+  /**
+   * The phone's location is switched off or not allowed: forget the last
+   * position, so offers go by the rider's region (pincodes) instead of a stale
+   * spot on the map. The next fix brings the position back.
+   */
+  async locationOff(profileId: string) {
+    const rider = await this.resolveRider(profileId);
+    await this.supabase.admin.from("rider_locations").delete().eq("rider_id", rider.id);
+    const region = (await riderRegions(this.supabase.admin, [rider.id])).get(rider.id);
+    return { region: region ? [...region].sort() : [] };
   }
 
   /** Go online (starts a shift) or offline (ends it). */
@@ -152,7 +169,7 @@ export class RiderService {
     if (!rider.is_online) return [];
     const { data } = await db
       .from("orders")
-      .select("id, status, vertical_type, is_quick, batch_id, ready_by, dealer_id, dealers(shop_name, lat, lng), delivery_slots(starts_at, ends_at)")
+      .select("id, status, vertical_type, is_quick, batch_id, group_id, ready_by, dealer_id, dealers(shop_name, lat, lng), addresses(pincode), delivery_slots(starts_at, ends_at)")
       .in("status", ["ACCEPTED", "PACKING", "PACKED"])
       .is("rider_id", null);
     const rows = data ?? [];
@@ -160,9 +177,12 @@ export class RiderService {
     const batchIds = [...new Set(rows.map((o) => o.batch_id as string | null).filter(Boolean))] as string[];
     const { data: batches } = batchIds.length ? await db.from("delivery_batches").select("id").in("id", batchIds).eq("status", "open") : { data: [] as { id: string }[] };
     const held = new Set((batches ?? []).map((b) => b.id as string));
+    // A ready part of a two-bakery order waits for the other bakery: still "coming".
+    const groupMap = await groupsOf(db, rows.map((o) => o.group_id as string | null).filter(Boolean) as string[]);
+    const waitingGroups = new Set([...groupMap].filter(([, g]) => !g.ready).map(([id]) => id));
     const soon = Date.now() + BAKERY_COMING_MIN * 60_000;
     const waiting = rows
-      .filter((o) => o.status !== "PACKED" || (o.batch_id && held.has(o.batch_id as string)))
+      .filter((o) => o.status !== "PACKED" || (o.batch_id && held.has(o.batch_id as string)) || (!!o.group_id && waitingGroups.has(o.group_id as string)))
       // A bakery order is accepted days ahead: it counts as "coming" only close to its delivery time.
       .filter((o) => {
         if (o.vertical_type !== "bakery") return true;
@@ -177,12 +197,15 @@ export class RiderService {
     for (const h of hist ?? []) packedAt.set(h.order_id as string, Math.max(packedAt.get(h.order_id as string) ?? 0, new Date(h.created_at as string).getTime()));
 
     const { data: loc } = await db.from("rider_locations").select("lat, lng").eq("rider_id", rider.id).maybeSingle();
+    // Location off: the rider's region (pincodes) stands in for "near the shop".
+    const region = loc ? undefined : (await riderRegions(db, [rider.id])).get(rider.id);
     type Group = { key: string; shopName: string; vertical: string; slot: { startsAt: string; endsAt: string } | null; orders: number; packed: number; by: number; lastPacked: number; callAt: number };
     const groups = new Map<string, Group>();
     for (const o of waiting) {
       const dealer = (Array.isArray(o.dealers) ? o.dealers[0] : o.dealers) as { shop_name: string; lat: number | null; lng: number | null } | null;
-      // Same reach as offers: no location yet shows everything, otherwise only nearby shops.
+      // Same reach as offers: nearby shops, or with location off the rider's region.
       if (loc && dealer?.lat != null && haversineKm(loc, { lat: dealer.lat, lng: dealer.lng! }) > RIDER_OFFER_RADIUS_KM) continue;
+      if (!loc && !inRegion(region, [((Array.isArray(o.addresses) ? o.addresses[0] : o.addresses) as { pincode: string | null } | null)?.pincode])) continue;
       const slot = (Array.isArray(o.delivery_slots) ? o.delivery_slots[0] : o.delivery_slots) as { starts_at: string; ends_at: string } | null;
       const inSlot = slot && !o.is_quick ? slot : null;
       const key = `${o.dealer_id}|${inSlot?.starts_at ?? "now"}`;
@@ -210,8 +233,8 @@ export class RiderService {
   async unskip(profileId: string, orderId: string) {
     const rider = await this.resolveRider(profileId);
     const db = this.supabase.admin;
-    const { data: o } = await db.from("orders").select("batch_id").eq("id", orderId).maybeSingle();
-    const { data: rest } = o?.batch_id ? await db.from("orders").select("id").eq("batch_id", o.batch_id) : { data: null };
+    const { data: o } = await db.from("orders").select("batch_id, group_id").eq("id", orderId).maybeSingle();
+    const { data: rest } = o?.batch_id ? await db.from("orders").select("id").eq("batch_id", o.batch_id) : o?.group_id ? await db.from("orders").select("id").eq("group_id", o.group_id) : { data: null };
     const ids = [...new Set([orderId, ...(rest ?? []).map((r) => r.id as string)])];
     await db.from("rider_offers").delete().in("order_id", ids).eq("rider_id", rider.id).eq("outcome", "rejected");
     return { ok: true };
@@ -247,9 +270,21 @@ export class RiderService {
     const held = new Set((batches ?? []).filter((b) => b.status === "open").map((b) => b.id as string));
     const size = new Map<string, number>();
     for (const o of all) if (o.batch_id && !held.has(o.batch_id as string)) size.set(o.batch_id as string, (size.get(o.batch_id as string) ?? 0) + 1);
+    // Two-bakery orders: hidden until both bakeries are ready; then one job (two pickups,
+    // one delivery), offered only to a rider with nothing in hand.
+    const groupMap = await groupsOf(db, all.map((o) => o.group_id as string | null).filter(Boolean) as string[]);
+    const groupOf = (o: Row) => (o.group_id ? groupMap.get(o.group_id as string) : undefined);
     const packed = all
       .filter((o) => !o.batch_id || (!held.has(o.batch_id as string) && (free || size.get(o.batch_id as string) === 1)))
-      .map((o): Row => ({ ...o, batch_size: o.batch_id ? size.get(o.batch_id as string) ?? 1 : 1 }));
+      .filter((o) => {
+        const g = groupOf(o);
+        return !g || (g.ready && free);
+      })
+      .map((o): Row => {
+        const g = groupOf(o);
+        const parts = g ? g.parts.filter((p) => p.status === "PACKED" && !p.rider_id).length : 1;
+        return { ...o, batch_size: o.batch_id ? size.get(o.batch_id as string) ?? 1 : 1, ...(g && parts > 1 ? { group_size: parts } : { group_id: null }) };
+      });
     if (!packed.length) return none;
 
     // Orders this rider skipped stay hidden until riders are rung again for them.
@@ -257,7 +292,10 @@ export class RiderService {
     const rungAt = new Map(packed.map((o) => [o.id, (o.rider_rung_at as string | null) ?? null]));
     const hidden = new Set((declined ?? []).filter((d) => { const r = rungAt.get(d.order_id as string); return !r || d.created_at >= r; }).map((d) => d.order_id));
 
+    // Location off: the rider's region (pincodes) stands in for "near the shop".
+    const region = loc ? undefined : (await riderRegions(db, [rider.id])).get(rider.id);
     const near = packed
+      .filter((o) => !!loc || inRegion(region, [(o.addresses as unknown as { pincode: string | null } | null)?.pincode]))
       .map((o) => {
         const dealer = o.dealers as unknown as { shop_name: string; lat: number | null; lng: number | null };
         const addr = o.addresses as unknown as { lat: number | null; lng: number | null };
@@ -269,7 +307,7 @@ export class RiderService {
             : null;
         return { ...o, distance_km: distanceKm, drop_km: dropKm };
       })
-      // No location yet → show everything; otherwise only nearby shops.
+      // Only nearby shops (with location off: the region filter above).
       .filter((o) => o.distance_km === null || o.distance_km <= RIDER_OFFER_RADIUS_KM);
     return { open: near.filter((o) => !hidden.has(o.id)), skipped: near.filter((o) => hidden.has(o.id)) };
   }
@@ -289,8 +327,22 @@ export class RiderService {
       .in("status", RIDER_ACTIVE);
     if ((active ?? 0) >= RIDER_MAX_ACTIVE_ORDERS) throw new BadRequestException("You already have the maximum orders");
 
-    const { data: target } = await db.from("orders").select("batch_id").eq("id", orderId).maybeSingle();
+    const { data: target } = await db.from("orders").select("batch_id, group_id").eq("id", orderId).maybeSingle();
     let ids = [orderId];
+    // Bought at two bakeries: one rider takes both parts, and only once both are ready.
+    let together = false;
+    if (target?.group_id) {
+      const g = (await groupsOf(db, [target.group_id as string])).get(target.group_id as string);
+      if (g) {
+        if (!g.ready) throw new BadRequestException("The other bakery is still getting its part ready");
+        const parts = g.parts.filter((p) => p.status === "PACKED" && !p.rider_id).map((p) => p.id).sort();
+        if (parts.length > 1) {
+          if (active) throw new BadRequestException("Finish your current deliveries first; these two go together");
+          ids = parts;
+          together = true;
+        }
+      }
+    }
     if (target?.batch_id) {
       const { data: rows } = await db.from("orders").select("id").eq("batch_id", target.batch_id).eq("status", "PACKED").is("rider_id", null).order("created_at");
       if ((rows?.length ?? 0) > 1) {
@@ -307,13 +359,15 @@ export class RiderService {
     for (const id of ids) {
       let claimed = true;
       try {
-        await this.orders.transition({ orderId: id, to: "RIDER_ASSIGNED", actorId: rider.profile_id, note: ids.length > 1 ? "Rider accepted the slot batch" : "Rider accepted", riderId: rider.id });
+        await this.orders.transition({ orderId: id, to: "RIDER_ASSIGNED", actorId: rider.profile_id, note: together ? "Rider accepted both parts of the order" : ids.length > 1 ? "Rider accepted the slot batch" : "Rider accepted", riderId: rider.id });
       } catch (e) {
         if (!(e instanceof ConflictException || e instanceof BadRequestException)) throw e;
         claimed = false; // taken by someone else, or no longer PACKED
       }
       if (claimed) taken += 1;
       await db.from("rider_offers").upsert({ order_id: id, rider_id: rider.id, outcome: claimed ? "won" : "lost" }, { onConflict: "order_id,rider_id" });
+      // Two riders tapping at once both start with the same part: whoever loses it stops here, so the parts never split.
+      if (together && !claimed && !taken) break;
     }
     if (!taken) return { accepted: false, reason: "taken" };
     if (target?.batch_id && ids.length === 1) await db.from("delivery_batches").update({ status: "taken", rider_id: rider.id, updated_at: new Date().toISOString() }).eq("id", target.batch_id).eq("status", "released");
@@ -325,8 +379,12 @@ export class RiderService {
     const rider = await this.resolveRider(profileId);
     const db = this.supabase.admin;
     // Skipping one order of a slot batch skips the batch.
-    const { data: o } = await db.from("orders").select("batch_id").eq("id", orderId).maybeSingle();
-    const { data: rest } = o?.batch_id ? await db.from("orders").select("id").eq("batch_id", o.batch_id).eq("status", "PACKED").is("rider_id", null) : { data: null };
+    const { data: o } = await db.from("orders").select("batch_id, group_id").eq("id", orderId).maybeSingle();
+    const { data: rest } = o?.batch_id
+      ? await db.from("orders").select("id").eq("batch_id", o.batch_id).eq("status", "PACKED").is("rider_id", null)
+      : o?.group_id
+        ? await db.from("orders").select("id").eq("group_id", o.group_id).eq("status", "PACKED").is("rider_id", null)
+        : { data: null };
     const ids = [...new Set([orderId, ...(rest ?? []).map((r) => r.id as string)])];
     const at = new Date().toISOString();
     await db.from("rider_offers").upsert(ids.map((id) => ({ order_id: id, rider_id: rider.id, outcome: "rejected", created_at: at })), { onConflict: "order_id,rider_id" });
@@ -370,7 +428,7 @@ export class RiderService {
 
     const { data: asked } = await db
       .from("orders")
-      .select("id, status, rider_id, dealer_id, created_at, dealers(lat, lng), addresses(lat, lng)")
+      .select("id, status, rider_id, dealer_id, group_id, created_at, dealers(lat, lng), addresses(lat, lng)")
       .in("id", input.orderIds);
     if (!asked || asked.length !== input.orderIds.length) throw new NotFoundException("Order not found");
     for (const o of asked) {
@@ -396,7 +454,32 @@ export class RiderService {
     // A trip with nothing left to deliver (every stop handled, or a pickup that stopped halfway) is closed first.
     await this.settleTrips(rider.id);
     const { data: openTrips } = await db.from("trips").select("id").eq("rider_id", rider.id).is("ended_at", null).limit(1);
-    if (openTrips?.length) throw new BadRequestException("Finish the current trip first");
+    if (openTrips?.length) {
+      // The second bakery of a two-bakery order: its part joins the trip the first part is on.
+      const tripId = openTrips[0].id as string;
+      const { data: on } = await db.from("trip_stops").select("seq, delivered_at, failed_at, orders(group_id)").eq("trip_id", tripId);
+      const onTrip = new Set((on ?? []).filter((x) => !x.delivered_at && !x.failed_at).map((x) => ((Array.isArray(x.orders) ? x.orders[0] : x.orders) as { group_id: string | null } | null)?.group_id).filter(Boolean) as string[]);
+      if (!orders.every((o) => o.group_id && onTrip.has(o.group_id as string))) throw new BadRequestException("Finish the current trip first");
+      await db.from("trip_stops").delete().in("order_id", orderIds);
+      let seq = Math.max(0, ...(on ?? []).map((x) => Number(x.seq)));
+      const joined: string[] = [];
+      try {
+        for (const o of orders) {
+          const { error: stopError } = await db.from("trip_stops").insert({ trip_id: tripId, order_id: o.id, seq: ++seq });
+          if (stopError) throw new BadRequestException(stopError.message);
+          await this.orders.transition({ orderId: o.id, to: "PICKED_UP", actorId: rider.profile_id, note: "Picked up at shop" });
+          joined.push(o.id);
+          await this.orders.transition({ orderId: o.id, to: "OUT_FOR_DELIVERY", actorId: rider.profile_id });
+        }
+      } catch (e) {
+        const left = orderIds.filter((id) => !joined.includes(id));
+        if (left.length) await db.from("trip_stops").delete().eq("trip_id", tripId).in("order_id", left);
+        throw e;
+      }
+      const d = orders[0].dealers as unknown as { lat: number | null; lng: number | null } | null;
+      if (d?.lat != null && d?.lng != null) await db.from("orders").update({ pickup_lat: d.lat, pickup_lng: d.lng }).in("id", orderIds);
+      return { tripId, stops: orders.length, left: asked.length - orders.length };
+    }
 
     // An order waiting to be collected has no stop yet; one left behind by a pickup that stopped halfway
     // would block the new one (an order has one stop).
@@ -474,7 +557,29 @@ export class RiderService {
     return { moved: true };
   }
 
-  /** OTP handover: verify, mark delivered, log cash on the stop and the rider. */
+  /**
+   * The parts of a two-bakery order that go with this one at the door: the other
+   * part, out with the same rider. Refuses while a part is still to be collected
+   * at its bakery: the customer gets everything in one visit.
+   */
+  private async together(riderId: string, orderId: string): Promise<string[]> {
+    const db = this.supabase.admin;
+    const { data: o } = await db.from("orders").select("group_id").eq("id", orderId).maybeSingle();
+    if (!o?.group_id) return [];
+    const { data: rest } = await db.from("orders").select("id, status, rider_id, dealers(shop_name)").eq("group_id", o.group_id).neq("id", orderId).neq("status", "CANCELLED");
+    const mine = (rest ?? []).filter((x) => x.rider_id === riderId);
+    const waiting = mine.find((x) => x.status === "RIDER_ASSIGNED");
+    if (waiting) {
+      const shop = ((Array.isArray(waiting.dealers) ? waiting.dealers[0] : waiting.dealers) as { shop_name: string } | null)?.shop_name;
+      throw new BadRequestException(`Collect the other part${shop ? ` from ${shop}` : ""} first. Both go to the customer together.`);
+    }
+    return mine.filter((x) => x.status === "OUT_FOR_DELIVERY").map((x) => x.id as string);
+  }
+
+  /**
+   * OTP handover: verify, mark delivered, log cash on the stop and the rider.
+   * A two-bakery order is handed over in one go: one code, both parts delivered.
+   */
   async deliver(profileId: string, input: RiderDeliverInput) {
     const rider = await this.resolveRider(profileId);
     const db = this.supabase.admin;
@@ -490,25 +595,28 @@ export class RiderService {
     const ok = order.otp_hash ? await bcrypt.compare(input.otp, order.otp_hash) : false;
     if (!ok) throw new BadRequestException("Wrong OTP");
 
-    // A custom cake's advance is already with the bakery: only the rest is collected.
-    const amount = dueAtDoor(order);
-    const cash = input.payment === "cash" ? amount : 0;
+    const withIt = await this.together(rider.id, order.id);
+    const { data: others } = withIt.length ? await db.from("orders").select("id, status, rider_id, otp_hash, est_amount, final_amount, advance_paid, payment_mode").in("id", withIt) : { data: [] as (typeof order)[] };
 
-    await this.orders.transition({
-      orderId: order.id,
-      to: "DELIVERED",
-      actorId: rider.profile_id,
-      note: input.payment === "cash" ? `Cash collected ₹${amount}` : "Paid by UPI",
-    });
-    await db
-      .from("payments")
-      .insert({ order_id: order.id, method: input.payment === "cash" ? "cash" : "upi_qr", amount, status: "captured" });
-
-    await this.closeStop(rider.id, order.id, { delivered_at: new Date().toISOString(), cash_collected: cash });
-    if (cash > 0) {
-      await db.from("delivery_partners").update({ cash_balance: Number(rider.cash_balance) + cash }).eq("id", rider.id);
+    let total = 0;
+    for (const o of [order, ...(others ?? [])]) {
+      // A custom cake's advance is already with the bakery: only the rest is collected.
+      const amount = dueAtDoor(o);
+      const cash = input.payment === "cash" ? amount : 0;
+      await this.orders.transition({
+        orderId: o.id,
+        to: "DELIVERED",
+        actorId: rider.profile_id,
+        note: input.payment === "cash" ? `Cash collected ₹${amount}` : "Paid by UPI",
+      });
+      await db.from("payments").insert({ order_id: o.id, method: input.payment === "cash" ? "cash" : "upi_qr", amount, status: "captured" });
+      await this.closeStop(rider.id, o.id, { delivered_at: new Date().toISOString(), cash_collected: cash });
+      total += cash;
     }
-    return { delivered: true, cashCollected: cash };
+    if (total > 0) {
+      await db.from("delivery_partners").update({ cash_balance: Number(rider.cash_balance) + total }).eq("id", rider.id);
+    }
+    return { delivered: true, cashCollected: total };
   }
 
   /** Mark a stop failed (app enforces call-and-wait first); the trip continues. */
@@ -519,14 +627,18 @@ export class RiderService {
     if (!order || order.rider_id !== rider.id) throw new ForbiddenException("Not your order");
     if (order.status !== "OUT_FOR_DELIVERY") throw new BadRequestException(`Order is ${order.status}`);
 
-    await db.from("delivery_attempts").insert({
-      order_id: order.id,
-      rider_id: rider.id,
-      reason: input.reason,
-      photo_path: input.photoPath ?? null,
-    });
-    await this.orders.transition({ orderId: order.id, to: "DELIVERY_FAILED", actorId: rider.profile_id, note: input.reason });
-    await this.closeStop(rider.id, order.id, { failed_at: new Date().toISOString() });
+    // A two-bakery order is one visit: when it fails, both parts fail.
+    const withIt = await this.together(rider.id, order.id).catch(() => [] as string[]);
+    for (const id of [order.id as string, ...withIt]) {
+      await db.from("delivery_attempts").insert({
+        order_id: id,
+        rider_id: rider.id,
+        reason: input.reason,
+        photo_path: input.photoPath ?? null,
+      });
+      await this.orders.transition({ orderId: id, to: "DELIVERY_FAILED", actorId: rider.profile_id, note: input.reason });
+      await this.closeStop(rider.id, id, { failed_at: new Date().toISOString() });
+    }
     void this.support.autoTicketFailedDelivery(order.id, input.reason);
     return { failed: true };
   }

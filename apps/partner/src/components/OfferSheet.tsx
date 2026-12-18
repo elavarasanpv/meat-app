@@ -3,7 +3,7 @@ import { Animated, Pressable, View } from "react-native";
 import { usePathname, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
-import { amountDue, offerJobs, useAcceptOffer, useOffers, useRejectOffer, useRiderMe, useUnskipOffer, type RiderOrder } from "@/hooks/useRider";
+import { amountDue, offerJobs, useAcceptOffer, useOffers, useRejectOffer, useRiderMe, useUnskipOffer, type RiderOrder, isTwoShop } from "@/hooks/useRider";
 import { useLang, useT } from "@/i18n";
 import { Btn, Txt, useC } from "@/ui";
 import { Icon } from "./Icon";
@@ -44,7 +44,10 @@ export function OfferSheet() {
   const list = [...(offers.data ?? [])].sort((a, b) => Number((b.batch_size ?? 1) > 1) - Number((a.batch_size ?? 1) > 1));
   const offer: RiderOrder | undefined = list.find((o) => o.id !== taken);
   // A slot trip: all of one shop's orders for the slot come as one offer.
-  const group = offer?.batch_id && (offer.batch_size ?? 1) > 1 ? (offers.data ?? []).filter((o) => o.batch_id === offer.batch_id) : [];
+  // Two bakeries, one customer: both parts come as one offer.
+  const twoParts = offer?.group_id && (offer.group_size ?? 1) > 1 ? (offers.data ?? []).filter((o) => o.group_id === offer.group_id) : [];
+  const two = isTwoShop(twoParts);
+  const group = two ? twoParts : offer?.batch_id && (offer.batch_size ?? 1) > 1 ? (offers.data ?? []).filter((o) => o.batch_id === offer.batch_id) : [];
   const trip = group.length > 1;
   const waiting = offerJobs(offers.data ?? []).length;
 
@@ -101,8 +104,8 @@ export function OfferSheet() {
                 <Icon name="rider" color={c.primary} size={30} />
               </View>
               <View style={{ flex: 1 }}>
-                <Txt bold size={17}>{trip ? `${t("slotTrip")} · ${group.length} ${t("deliveries")}` : t("newOffer")}</Txt>
-                <Txt size={13} muted>{offer.dealers?.shop_name}{trip ? "" : ` · ${offer.display_id}`}</Txt>
+                <Txt bold size={17}>{two ? t("twoShopTitle") : trip ? `${t("slotTrip")} · ${group.length} ${t("deliveries")}` : t("newOffer")}</Txt>
+                <Txt size={13} muted>{two ? group.map((x) => x.dealers?.shop_name).filter(Boolean).join(" + ") : offer.dealers?.shop_name}{trip ? "" : ` · ${offer.display_id}`}</Txt>
                 {trip && offer.delivery_slots ? <Txt size={13} muted>{slotTime(offer.delivery_slots.starts_at)} – {slotTime(offer.delivery_slots.ends_at)}</Txt> : null}
               </View>
               <View style={{ alignItems: "flex-end", gap: 4 }}>
@@ -116,20 +119,20 @@ export function OfferSheet() {
             </View>
             <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
               <Pill label={`${offer.distance_km ?? "–"} km ${t("toShop")}`} />
-              {trip ? <Pill label={`${t("farthestDrop")} ${tripFar} km`} /> : <Pill label={`${offer.drop_km ?? "–"} km ${t("drop")}`} />}
+              {two ? <Pill label={`${offer.drop_km ?? "–"} km ${t("drop")}`} /> : trip ? <Pill label={`${t("farthestDrop")} ${tripFar} km`} /> : <Pill label={`${offer.drop_km ?? "–"} km ${t("drop")}`} />}
               {trip ? (
                 <Pill label={tripCash > 0 ? `${t("collect")} ₹${tripCash}` : t("paidOnline")} strong />
               ) : (
                 <Pill label={cod ? `${t("collect")} ₹${amountDue(offer)}` : t("paidOnline")} strong />
               )}
             </View>
-            {trip ? <Txt size={13} muted>{t("slotTripNote")}</Txt> : <Txt size={13} muted numberOfLines={2}>{items}</Txt>}
+            {two ? <Txt size={13} muted>{t("twoShopNote")}</Txt> : trip ? <Txt size={13} muted>{t("slotTripNote")}</Txt> : <Txt size={13} muted numberOfLines={2}>{items}</Txt>}
             <View style={{ flexDirection: "row", gap: 10 }}>
               <Btn label={t("skip")} icon="x" kind="outlineDanger" big onPress={() => {
-                  setSkipped({ id: offer.id, label: trip ? `${group.length} ${t("deliveries")}` : offer.display_id });
+                  setSkipped({ id: offer.id, label: two ? t("twoShopTitle") : trip ? `${group.length} ${t("deliveries")}` : offer.display_id });
                   reject.mutate(offer.id);
                 }} style={{ flex: 1 }} />
-              <Btn label={trip ? `${t("acceptAll")} (${group.length})` : t("accept")} icon="check" kind="success" big onPress={onAccept} loading={accept.isPending} style={{ flex: 1.4 }} />
+              <Btn label={two ? t("twoShopAccept") : trip ? `${t("acceptAll")} (${group.length})` : t("accept")} icon="check" kind="success" big onPress={onAccept} loading={accept.isPending} style={{ flex: 1.4 }} />
             </View>
             {waiting > 1 ? (
               <Pressable onPress={() => router.push("/rider/tasks")} accessibilityRole="button" style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 2, minHeight: 32 }}>

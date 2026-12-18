@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Put, Query } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, ParseUUIDPipe, Post, Put, Query, UploadedFile, UseInterceptors } from "@nestjs/common";
+import { FileInterceptor } from "@nestjs/platform-express";
 import {
   cakeAdvanceCheckSchema,
   cakeAdvanceSchema,
@@ -20,6 +21,10 @@ function parse<S extends ZodTypeAny>(schema: S, body: unknown): z.infer<S> {
   return r.data;
 }
 const uuid = () => new ParseUUIDPipe();
+type Upload = { buffer: Buffer; mimetype?: string; size: number } | undefined;
+const priorityBody = z.object({ dealerIds: z.array(z.string().uuid()).max(50) });
+const minutesBody = z.object({ minutes: z.number().int().min(5).max(720) });
+const aboutBody = z.object({ about: z.string().trim().max(300).nullable() });
 
 /** Custom cakes, for the customer: ask a bakery, read its reply, agree, pay the advance. */
 @Controller("cake")
@@ -34,6 +39,20 @@ export class CakeController {
   async shops(@Headers("authorization") auth: string | undefined, @Query("addressId", uuid()) addressId: string) {
     const user = await requireUser(this.supabase, auth);
     return this.cake.shopsFor(user.id, addressId);
+  }
+
+  /** GET /cake/wanted?addressId= — has this customer already asked for a bakery in this address's pincode? */
+  @Get("wanted")
+  async wanted(@Headers("authorization") auth: string | undefined, @Query("addressId", uuid()) addressId: string) {
+    const user = await requireUser(this.supabase, auth);
+    return this.cake.wanted(user.id, addressId, false);
+  }
+
+  /** POST /cake/wanted { addressId } — "bring a bakery to my area": counted once per customer and pincode. */
+  @Post("wanted")
+  async want(@Headers("authorization") auth: string | undefined, @Body("addressId", uuid()) addressId: string) {
+    const user = await requireUser(this.supabase, auth);
+    return this.cake.wanted(user.id, addressId, true);
   }
 
   /** GET /cake/times?dealerId= — the delivery times that bakery can be asked for. */
@@ -71,6 +90,13 @@ export class CakeController {
   async change(@Headers("authorization") auth: string | undefined, @Param("id", uuid()) id: string, @Body() body: unknown) {
     const user = await requireUser(this.supabase, auth);
     return this.cake.change(user.id, id, parse(cakeChangeSchema, body));
+  }
+
+  /** The bakery the customer picked could not take it: send it to the others, in the admin's order. */
+  @Post("requests/:id/reroute")
+  async reroute(@Headers("authorization") auth: string | undefined, @Param("id", uuid()) id: string) {
+    const user = await requireUser(this.supabase, auth);
+    return this.cake.reroute(user.id, id);
   }
 
   @Post("requests/:id/cancel")
@@ -111,6 +137,21 @@ export class CakeDealerController {
     return this.cake.saveSettings(shop.id, parse(cakeSettingsSchema, body));
   }
 
+  /** POST /dealer/cake/logo — the bakery puts up or changes its own brand logo. */
+  @Post("logo")
+  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: 6_000_000 } }))
+  async logo(@Headers("authorization") auth: string | undefined, @UploadedFile() file: Upload) {
+    const shop = await this.shop(auth);
+    if (!file) throw new BadRequestException("Choose a picture");
+    return this.cake.setCover(shop.id, file);
+  }
+
+  /** DELETE /dealer/cake/logo — the bakery takes its logo off. */
+  @Delete("logo")
+  async noLogo(@Headers("authorization") auth: string | undefined) {
+    return this.cake.setCover((await this.shop(auth)).id, null);
+  }
+
   @Get("requests")
   async list(@Headers("authorization") auth: string | undefined) {
     return this.cake.shopList((await this.shop(auth)).id);
@@ -125,6 +166,18 @@ export class CakeDealerController {
   @Post("requests/:id/quote")
   async quote(@Headers("authorization") auth: string | undefined, @Param("id", uuid()) id: string, @Body() body: unknown) {
     return this.cake.quote((await this.shop(auth)).id, id, parse(cakeQuoteSchema, body));
+  }
+
+  /** Yes, we can make it. */
+  @Post("requests/:id/take")
+  async take(@Headers("authorization") auth: string | undefined, @Param("id", uuid()) id: string) {
+    return this.cake.take((await this.shop(auth)).id, id);
+  }
+
+  /** No: the request goes to the next bakery. */
+  @Post("requests/:id/reject")
+  async reject(@Headers("authorization") auth: string | undefined, @Param("id", uuid()) id: string, @Body() body: unknown) {
+    return this.cake.reject((await this.shop(auth)).id, id, parse(cakeDeclineSchema, body ?? {}).note);
   }
 
   @Post("requests/:id/decline")
@@ -147,6 +200,63 @@ export class CakeAdminController {
     private readonly supabase: SupabaseService,
     private readonly cake: CakeService,
   ) {}
+
+  /** GET /admin/cake/priority — the bakeries in the admin's order (one order for everywhere); and how long a bakery has to answer. */
+  @Get("priority")
+  async priority(@Headers("authorization") auth: string | undefined) {
+    await requireAdmin(this.supabase, auth);
+    return this.cake.adminPriority();
+  }
+
+  /** PUT /admin/cake/priority/all { dealerIds } — the bakeries, first to last. */
+  @Put("priority/:pincode")
+  async setPriority(@Headers("authorization") auth: string | undefined, @Param("pincode") pincode: string, @Body() body: unknown) {
+    await requireAdmin(this.supabase, auth);
+    // One order for everywhere ("all"); a pincode from the admin build before that saves the same general order.
+    if (pincode !== "all" && !/^\d{6}$/.test(pincode)) throw new BadRequestException("Not a pincode");
+    return this.cake.setPriority(parse(priorityBody, body).dealerIds);
+  }
+
+  /** PUT /admin/cake/offer-minutes { minutes } — how long a bakery has to say yes or no. */
+  @Put("offer-minutes")
+  async offerMinutes(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
+    await requireAdmin(this.supabase, auth);
+    return this.cake.setOfferMinutes(parse(minutesBody, body).minutes);
+  }
+
+  @Put("bakeries/:dealerId/about")
+  async about(@Headers("authorization") auth: string | undefined, @Param("dealerId", uuid()) dealerId: string, @Body() body: unknown) {
+    await requireAdmin(this.supabase, auth);
+    return this.cake.setAbout(dealerId, parse(aboutBody, body).about);
+  }
+
+  @Post("bakeries/:dealerId/cover")
+  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: 6_000_000 } }))
+  async cover(@Headers("authorization") auth: string | undefined, @Param("dealerId", uuid()) dealerId: string, @UploadedFile() file: Upload) {
+    await requireAdmin(this.supabase, auth);
+    if (!file) throw new BadRequestException("Choose a picture");
+    return this.cake.setCover(dealerId, file);
+  }
+
+  @Delete("bakeries/:dealerId/cover")
+  async noCover(@Headers("authorization") auth: string | undefined, @Param("dealerId", uuid()) dealerId: string) {
+    await requireAdmin(this.supabase, auth);
+    return this.cake.setCover(dealerId, null);
+  }
+
+  @Post("bakeries/:dealerId/photos")
+  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: 6_000_000 } }))
+  async photo(@Headers("authorization") auth: string | undefined, @Param("dealerId", uuid()) dealerId: string, @UploadedFile() file: Upload) {
+    await requireAdmin(this.supabase, auth);
+    if (!file) throw new BadRequestException("Choose a picture");
+    return this.cake.addPhoto(dealerId, file);
+  }
+
+  @Delete("bakeries/:dealerId/photos/:photoId")
+  async noPhoto(@Headers("authorization") auth: string | undefined, @Param("dealerId", uuid()) dealerId: string, @Param("photoId", uuid()) photoId: string) {
+    await requireAdmin(this.supabase, auth);
+    return this.cake.removePhoto(dealerId, photoId);
+  }
 
   /** GET /admin/cake/requests?status=open|sent|quoted|… — requests and the bakeries' settings. */
   @Get("requests")

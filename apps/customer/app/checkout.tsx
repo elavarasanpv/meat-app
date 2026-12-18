@@ -17,6 +17,7 @@ import { useT } from "@/i18n";
 import { ShopClosedNote } from "@/components/ShopClosedNote";
 import { orderErrorMessage, queryState } from "@/lib/network";
 import { cartVertical, useCart } from "@/store/cart";
+import { useAppCoupon } from "@/store/shopAsk";
 import { BillSummary, useBill } from "@/components/BillSummary";
 import { Accent, radius, useTheme, withAccent } from "@/theme";
 
@@ -75,6 +76,7 @@ export default function CheckoutScreen() {
   const bill = quick ? { ...base, quickFee: quick.fee, toPay: base.toPay + quick.fee } : base;
   const { toPay } = bill;
   const coupon = useCart((s) => s.coupon);
+  const appCouponAt = useAppCoupon((s) => s.dealerId);
 
   // A meat order for tomorrow is placed at today's price: say so before it goes in.
   const meatForLater = vertical === "meat" && !quick && !!slot && slot.day !== "today";
@@ -90,8 +92,9 @@ export default function CheckoutScreen() {
         addressId,
         slot: { startsAt: bk.slot.startsAt, endsAt: bk.slot.endsAt },
         paymentMode: payment,
-        items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty, notes: i.notes, choices: i.choices, eggChoice: i.eggChoice, cakeMessage: i.cakeMessage })),
+        items: items.map((i) => ({ masterProductId: i.masterId ?? i.productId.split("_")[0], ...(i.dealerId ? { dealerId: i.dealerId } : {}), qty: i.qty, notes: i.notes, choices: i.choices, eggChoice: i.eggChoice, cakeMessage: i.cakeMessage })),
         ...(needAgree ? { agreeNoCancel: true } : {}),
+        ...(appCouponAt ? { appCouponDealerId: appCouponAt } : {}),
       });
       clearCart();
       router.replace({ pathname: "/placed/[id]", params: { id: result.orderId, displayId: result.displayId, amount: String(result.estAmount), vertical: "bakery" } });

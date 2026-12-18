@@ -7,14 +7,26 @@ import { supabase } from "@/lib/supabase";
 import { useAddresses, useSelectedAddress } from "@/hooks/useOrders";
 import type { GroceryItem } from "@/hooks/useGrocery";
 import { useCart, type CartItem } from "@/store/cart";
+import { useAuth } from "@/store/auth";
 import { usePickedSlot } from "@/store/slot";
 
 /**
  * Bakery section. Like grocery it is empty/false until the admin switches the
  * section on, and on for the customer's pincode: the database lookups key on
- * those switches, so the app needs no new build to go live. The customer never
- * sees a shop: the list is what the bakeries serving the address sell.
+ * those switches, so the app needs no new build to go live. The customer sees
+ * the shops: every product is listed once for each bakery that sells it, with
+ * that bakery's name and price, and a line in the cart is bought from the
+ * bakery it was picked at.
  */
+
+/**
+ * A shop's listing of a product: "<product>_<shop>". It is what tells the same
+ * cake at two bakeries apart, in lists, in the address of its page and in the
+ * cart. The product's own id when no shop is known (an older server).
+ */
+export const listingId = (master: string, dealer?: string | null) => (dealer ? `${master}_${dealer}` : master);
+/** The product of a listing. */
+export const masterOf = (listing: string) => listing.split("_")[0];
 
 /** Is bakery open at the chosen address? Re-checked each minute and when the app comes back. */
 export function useBakeryArea(): { live: boolean; settled: boolean } {
@@ -26,11 +38,15 @@ export function useBakeryArea(): { live: boolean; settled: boolean } {
     staleTime: 60_000,
     refetchInterval: 60_000,
     placeholderData: keepPreviousData,
-    // An older server has no such lookup: bakery stays hidden.
-    retry: false,
     queryFn: async () => {
       const { data, error } = await supabase.rpc("section_area_on", { p_vertical: "bakery", p_pincode: pincode });
-      if (error) return false;
+      if (error) {
+        // An older database with no such lookup: bakery stays hidden.
+        if (error.code === "PGRST202" || error.code === "42883") return false;
+        // Anything else (no network yet, sign-in still settling just after login) is a failed look-up, not "no bakery here":
+        // throw so it is retried, instead of hiding bakery until the next poll a minute later.
+        throw error;
+      }
       return data === true;
     },
   });
@@ -47,8 +63,13 @@ export type Choice = { name: string; name_ta?: string | null; extra_minutes?: nu
 export type ChoiceGroup = { name: string; name_ta?: string | null; choices: Choice[] };
 export type BakeryOptions = { groups?: ChoiceGroup[]; egg?: "egg" | "eggless" | "both" | null; message_max?: number | null } | null;
 
-/** One size of one product, as the bakeries near the address sell it. */
+/** One size of one product, as one bakery near the address sells it. */
 export type BakeryItem = GroceryItem & {
+  /** This listing (listingId): use it, not master_product_id, to tell rows apart. */
+  id: string;
+  /** The bakery that sells it (null on an older server, where the server picks the shop). */
+  dealer_id: string | null;
+  dealer_name: string | null;
   /** The sizes of one product share this; null for a product sold in one size. */
   variant_group: string | null;
   weight_kg: number | null;
@@ -85,7 +106,7 @@ export type BakeryItem = GroceryItem & {
 
 const numOrNull = (v: unknown) => (v == null ? null : Number(v));
 
-/** Everything a customer at this address can buy from the bakeries (empty while the section is off). */
+/** Everything a customer at this address can buy from the bakeries, bakery by bakery (empty while the section is off). */
 export function useBakeryCatalog(pincode?: string) {
   const a = useSelectedAddress();
   const pin = a && a.pincode === pincode ? { lat: a.lat, lng: a.lng } : { lat: null, lng: null };
@@ -94,10 +115,18 @@ export function useBakeryCatalog(pincode?: string) {
     enabled: !!pincode,
     staleTime: 60_000,
     queryFn: async () => {
-      const { data, error } = await supabase.rpc("section_catalog", { p_vertical: "bakery", p_pincode: pincode, p_lat: pin.lat, p_lng: pin.lng });
+      const args = { p_vertical: "bakery", p_pincode: pincode, p_lat: pin.lat, p_lng: pin.lng };
+      let { data, error } = await supabase.rpc("section_shop_catalog", args);
+      // A server from before shops were shown: the list without them, and the server picks the shop.
+      if (error) ({ data, error } = await supabase.rpc("section_catalog", args));
       if (error) throw error;
       return (data as BakeryItem[]).map((r) => ({
         ...r,
+        id: listingId(r.master_product_id, r.dealer_id),
+        dealer_id: r.dealer_id ?? null,
+        dealer_name: r.dealer_name ?? null,
+        // The sizes of a product are grouped within the bakery that sells them.
+        variant_group: r.variant_group && r.dealer_id ? `${r.variant_group}_${r.dealer_id}` : r.variant_group,
         selling_price: Number(r.selling_price),
         mrp: numOrNull(r.mrp),
         min_qty: Number(r.min_qty),
@@ -111,6 +140,45 @@ export function useBakeryCatalog(pincode?: string) {
         stock_left: numOrNull(r.stock_left),
         stock_later: !!r.stock_later,
       }));
+    },
+  });
+}
+
+/** A bakery serving the address, open or not, in the order the admin set for the pincode (then the nearest first). */
+export type BakeryShop = {
+  dealer_id: string;
+  name: string;
+  cover_path: string | null;
+  about: string | null;
+  open: boolean;
+  /** When a shop that closed for a while opens again. */
+  opens_at: string | null;
+  /** It takes custom cake requests. */
+  custom_cakes: boolean;
+  /** Products on its list. */
+  items: number;
+  km: number | null;
+  rank: number | null;
+  stars: number | null;
+  ratings: number;
+  /** Photos of cakes it made. */
+  photos: string[] | null;
+};
+
+/** The bakeries serving this address (empty on a server from before shops were shown). */
+export function useBakeryShops(pincode?: string) {
+  const a = useSelectedAddress();
+  const pin = a && a.pincode === pincode ? { lat: a.lat, lng: a.lng } : { lat: null, lng: null };
+  return useQuery({
+    queryKey: ["bakery", "shopList", pincode ?? "none", pin.lat, pin.lng],
+    enabled: !!pincode,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("section_shops", { p_vertical: "bakery", p_pincode: pincode, p_lat: pin.lat, p_lng: pin.lng });
+      if (error) return [] as BakeryShop[];
+      return (data as BakeryShop[]).map((s) => ({ ...s, items: Number(s.items), km: numOrNull(s.km), rank: numOrNull(s.rank), stars: numOrNull(s.stars), ratings: Number(s.ratings ?? 0) }));
     },
   });
 }
@@ -185,7 +253,7 @@ const sizeRank = (r: BakeryItem) => {
 export function groupProducts(items: BakeryItem[]): BakeryProduct[] {
   const map = new Map<string, BakeryItem[]>();
   for (const r of items) {
-    const k = r.variant_group ?? r.master_product_id;
+    const k = r.variant_group ?? r.id;
     const list = map.get(k);
     if (list) list.push(r);
     else map.set(k, [r]);
@@ -198,11 +266,20 @@ export function groupProducts(items: BakeryItem[]): BakeryProduct[] {
   });
 }
 
-/** The whole product a size belongs to. */
+/** The whole product a size belongs to. `id`: a listing; a bare product id (an old link, an order line) finds the first bakery that has it in stock. */
 export function productOf(items: BakeryItem[] | undefined, id: string | undefined): BakeryProduct | undefined {
-  const me = items?.find((r) => r.master_product_id === id);
+  const me = findListing(items, id);
   if (!me || !items) return undefined;
-  return groupProducts(items.filter((r) => (me.variant_group ? r.variant_group === me.variant_group : r.master_product_id === me.master_product_id)))[0];
+  return groupProducts(items.filter((r) => (me.variant_group ? r.variant_group === me.variant_group : r.id === me.id)))[0];
+}
+
+/** The row of a listing id, or of a bare product id (then: `dealerId`'s if it sells it, else one in stock, else any). */
+export function findListing(items: BakeryItem[] | undefined, id: string | undefined, dealerId?: string | null): BakeryItem | undefined {
+  if (!items || !id) return undefined;
+  const exact = items.find((r) => r.id === id);
+  if (exact) return exact;
+  const same = items.filter((r) => r.master_product_id === masterOf(id));
+  return (dealerId ? same.find((r) => r.dealer_id === dealerId) : undefined) ?? same.find((r) => r.in_stock) ?? same[0];
 }
 
 /**
@@ -257,10 +334,12 @@ export function makeMinutes(r: BakeryItem, qty: number, picks: BakeryPicks = {})
  * only while every item is in stock, so the list has them all.
  */
 export function comboView(catalog: BakeryItem[] | undefined, combo: BakeryItem) {
-  const by = new Map((catalog ?? []).map((r) => [r.master_product_id, r]));
+  // The items of a combo are the ones its own bakery sells.
+  const mine = (catalog ?? []).filter((r) => r.dealer_id === combo.dealer_id);
+  const by = new Map(mine.map((r) => [r.master_product_id, r]));
   // A size without a photo of its own (1 kg) shows the photo of another size of the same product (500 g).
   const groupPhoto = new Map<string, string>();
-  for (const r of catalog ?? []) if (r.variant_group && r.image_path && !groupPhoto.has(r.variant_group)) groupPhoto.set(r.variant_group, r.image_path);
+  for (const r of mine) if (r.variant_group && r.image_path && !groupPhoto.has(r.variant_group)) groupPhoto.set(r.variant_group, r.image_path);
   const parts = (combo.combo_parts ?? [])
     .map((p) => {
       const r = by.get(p.master_product_id);
@@ -292,7 +371,10 @@ export function bakeryLine(r: BakeryItem, qty: number, picks: BakeryPicks = {}):
     .filter((x): x is NonNullable<typeof x> => !!x);
   const egg = r.options?.egg === "both" ? picks.eggChoice : undefined;
   return {
-    productId: r.master_product_id,
+    productId: r.id,
+    masterId: r.master_product_id,
+    dealerId: r.dealer_id ?? undefined,
+    dealerName: r.dealer_name ?? undefined,
     name: r.name,
     nameTa: r.name_ta ?? undefined,
     unit: "piece",
@@ -327,15 +409,19 @@ export function needsChoosing(p: BakeryProduct): boolean {
 /**
  * "You might also need": products of the categories marked as add-ons (candles,
  * caps, knives), first those ticked for an occasion of what the customer is
- * buying, then the rest. Nothing already in the basket.
+ * buying, then the rest. Nothing already in the basket. With `dealers` (the
+ * bakeries the basket is bought from): only what those bakeries sell, so a
+ * suggestion never starts another order.
  */
-export function alsoNeed(catalog: BakeryItem[] | undefined, cats: BakeryCategory[] | undefined, tags: BakeryTag[] | undefined, boughtTagIds: (string[] | null | undefined)[], skip: Set<string>, max = 10): BakeryProduct[] {
+export function alsoNeed(catalog: BakeryItem[] | undefined, cats: BakeryCategory[] | undefined, tags: BakeryTag[] | undefined, boughtTagIds: (string[] | null | undefined)[], skip: Set<string>, max = 10, dealers?: Set<string>): BakeryProduct[] {
   if (!catalog || !cats) return [];
   const addon = new Set(cats.filter((x) => x.suggest_addons).map((x) => x.id));
   if (addon.size === 0) return [];
+  // A product already in the cart is not suggested again, from whichever bakery it came.
+  const skipped = new Set([...skip].map(masterOf));
   const occasions = new Set((tags ?? []).filter((t) => t.kind === "occasion").map((t) => t.id));
   const wanted = new Set(boughtTagIds.flatMap((ids) => ids ?? []).filter((id) => occasions.has(id)));
-  const list = groupProducts(catalog.filter((r) => r.category_id && addon.has(r.category_id) && r.in_stock)).filter((p) => !p.sizes.some((s) => skip.has(s.master_product_id)));
+  const list = groupProducts(catalog.filter((r) => r.category_id && addon.has(r.category_id) && r.in_stock && (!dealers?.size || (r.dealer_id != null && dealers.has(r.dealer_id))))).filter((p) => !p.sizes.some((s) => skipped.has(masterOf(s.id))));
   const shares = (p: BakeryProduct) => (p.lead.tag_ids ?? []).some((id) => wanted.has(id));
   return [...list.filter(shares), ...list.filter((p) => !shares(p))].slice(0, max);
 }
@@ -385,7 +471,7 @@ export type BasketTiming = {
  * ordered in the app at all. The picks go along (a shape can take longer to
  * make), and the address (a piece a bakery there has ready is not made to wait).
  */
-export function useBakerySlots(items: Pick<CartItem, "productId" | "qty" | "choices" | "eggChoice">[], enabled = true) {
+export function useBakerySlots(items: Pick<CartItem, "productId" | "masterId" | "dealerId" | "qty" | "choices" | "eggChoice">[], enabled = true) {
   const addressId = useSelectedAddress()?.id;
   const key = useMemo(() => `${addressId ?? "none"}|` + items.map((i) => `${i.productId}:${i.qty}:${i.eggChoice ?? ""}:${Object.entries(i.choices ?? {}).map((e) => e.join("=")).sort().join("&")}`).sort().join(","), [items, addressId]);
   const days = useBakeryDays(enabled && items.length > 0).data;
@@ -398,7 +484,7 @@ export function useBakerySlots(items: Pick<CartItem, "productId" | "qty" | "choi
     // Times pass and fill while the cart is open.
     refetchInterval: 60_000,
     placeholderData: keepPreviousData,
-    queryFn: () => api<{ slots: BakerySlot[]; timing: BasketTiming | null }>("/orders/slots/basket", { method: "POST", body: { vertical: "bakery", ...(addressId ? { addressId } : {}), items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty, ...(i.choices ? { choices: i.choices } : {}), ...(i.eggChoice ? { eggChoice: i.eggChoice } : {}) })) } }),
+    queryFn: () => api<{ slots: BakerySlot[]; timing: BasketTiming | null }>("/orders/slots/basket", { method: "POST", body: { vertical: "bakery", ...(addressId ? { addressId } : {}), items: items.map((i) => ({ masterProductId: i.masterId ?? masterOf(i.productId), qty: i.qty, ...(i.dealerId ? { dealerId: i.dealerId } : {}), ...(i.choices ? { choices: i.choices } : {}), ...(i.eggChoice ? { eggChoice: i.eggChoice } : {}) })) } }),
   });
 }
 
@@ -431,4 +517,37 @@ export function useBakeryChosenSlot(enabled = true) {
   const slots = query.data?.slots;
   const slot = slots?.find((x) => x.startsAt === picked) ?? slots?.[0];
   return { query, slots, timing: query.data?.timing ?? null, slot, setSlot: (x: BakerySlot) => set("bakery", x.startsAt) };
+}
+
+/**
+ * What this customer bought from the bakeries before, the latest first: for
+ * "Order again" on Home. Each entry is a product and the bakery it came from.
+ */
+export function useBakeryBoughtBefore() {
+  const userId = useAuth((s) => s.session?.user.id);
+  return useQuery({
+    queryKey: ["bakery", "boughtBefore", userId],
+    enabled: !!userId,
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("orders")
+        .select("dealer_id,status,order_items(master_product_id,is_free)")
+        .eq("vertical_type", "bakery")
+        .neq("status", "cancelled")
+        .order("created_at", { ascending: false })
+        .limit(15);
+      if (error) throw error;
+      const seen = new Set<string>();
+      const out: { master: string; dealer: string | null }[] = [];
+      for (const o of (data ?? []) as unknown as { dealer_id: string | null; order_items: { master_product_id: string | null; is_free: boolean | null }[] | null }[]) {
+        for (const it of o.order_items ?? []) {
+          if (!it.master_product_id || it.is_free || seen.has(it.master_product_id)) continue;
+          seen.add(it.master_product_id);
+          out.push({ master: it.master_product_id, dealer: o.dealer_id });
+        }
+      }
+      return out;
+    },
+  });
 }

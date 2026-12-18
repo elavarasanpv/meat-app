@@ -7,7 +7,7 @@ const CUTTING = require("@thanjozmart/assets/images/icon-cutting.webp");
 const RIDER = require("@thanjozmart/assets/images/icon-rider.webp");
 
 export type IconName =
-  | "home" | "inbox" | "clock" | "history" | "stock" | "shop" | "check" | "logout" | "scooter" | "phone" | "chevronRight" | "chevronLeft" | "bell" | "cut" | "x" | "camera" | "wallet" | "navigate" | "user" | "box" | "rider" | "search" | "hourglass";
+  | "home" | "inbox" | "clock" | "history" | "stock" | "shop" | "check" | "logout" | "scooter" | "phone" | "chevronRight" | "chevronLeft" | "bell" | "cut" | "x" | "camera" | "wallet" | "navigate" | "user" | "box" | "rider" | "search" | "hourglass" | "packing" | "baking";
 
 type Props = { name: IconName; size?: number; color: string; strokeWidth?: number; filled?: boolean };
 
@@ -27,6 +27,10 @@ export function Icon({ name, size = 22, color, strokeWidth = 2.2, filled }: Prop
       {name === "history" && (<><Path d="M5.5 3.5h13v17l-2.6-1.8-2.6 1.8-1.3-1-1.3 1-2.6-1.8-2.6 1.8z" {...p} /><Path d="M9 8.5h6M9 12h6" {...line} stroke={filled ? "#FFFFFF" : color} /></>)}
       {name === "stock" && (<><Path d="M3.5 10h17l-1.8 9a1.5 1.5 0 0 1-1.5 1.2H6.8A1.5 1.5 0 0 1 5.3 19z" {...p} /><Path d="M8 10l3-5.5M16 10l-3-5.5" {...line} /><Path d="M9.5 14v3M14.5 14v3" {...line} stroke={filled ? "#FFFFFF" : color} /></>)}
       {name === "shop" && (<><Path d="M3 9.5 4.5 5h15L21 9.5" {...line} /><Path d="M3 9.5a2.25 2.25 0 0 0 4.5 0 2.25 2.25 0 0 0 4.5 0 2.25 2.25 0 0 0 4.5 0 2.25 2.25 0 0 0 4.5 0" {...line} /><Path d="M4.5 12v8h15v-8" {...p} /><Rect x={7} y={13.5} width={4.5} height={3.5} rx={0.8} {...line} stroke={filled ? "#FFFFFF" : color} /><Path d="M14 20v-6h3.5v6" {...line} stroke={filled ? "#FFFFFF" : color} /></>)}
+      {/* A grocery order being packed: a basket with a bottle and a packet standing in it */}
+      {name === "packing" && (<><Path d="M4.5 11.5h15l-1.4 7.8a1.5 1.5 0 0 1-1.5 1.2H7.4a1.5 1.5 0 0 1-1.5-1.2z" {...p} /><Path d="M3 11.5h18" {...line} /><Path d="M7.5 11.5V8l.9-1.4V4.5h1.7v2.1L11 8v3.5" {...line} /><Path d="M13.5 11.5V7.2a1.7 1.7 0 0 1 3.4 0v4.3" {...line} /><Path d="M9 15v2.5M12 15v2.5M15 15v2.5" {...line} stroke={filled ? "#FFFFFF" : color} /></>)}
+      {/* A bakery order being made: a mixing bowl with a whisk in it */}
+      {name === "baking" && (<><Path d="M3 12h14.5a7.25 7.25 0 0 1-14.5 0z" {...p} /><Path d="M7.5 20.5h5.5" {...line} /><Path d="M20.5 3.5 16.8 7.2" {...line} strokeWidth={strokeWidth + 0.8} /><Path d="M16.8 7.2c-3.2-.4-5.6 1.6-6 4.8M16.8 7.2c.4 2.4-.6 4-2.4 4.8M16.8 7.2 12.6 12" {...line} strokeWidth={Math.max(1.4, strokeWidth - 0.6)} /></>)}
       {name === "search" && (<><Circle cx={11} cy={11} r={6.5} {...line} /><Path d="M16 16l4.5 4.5" {...line} /></>)}
       {name === "check" && <Path d="M5 12.5l4.5 4.5L19 7.5" {...line} />}
       {name === "x" && <Path d="M6 6l12 12M18 6L6 18" {...line} />}

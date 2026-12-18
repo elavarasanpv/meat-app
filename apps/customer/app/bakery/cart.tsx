@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useFocusEffect, useRouter, type Href } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AppText } from "@/components/AppText";
 import { BakeryRow, SoldOutRibbon } from "@/components/BakeryBits";
@@ -9,6 +9,7 @@ import { useBill } from "@/components/BillSummary";
 import { Button } from "@/components/Button";
 import { DeliverTo } from "@/components/DeliverTo";
 import { EmptyCart } from "@/components/EmptyCart";
+import { ShopLogo } from "@/components/BakeryShops";
 import { GlassDock } from "@/components/GlassDock";
 import { BasketPerks, FreeLines } from "@/components/GroceryOffers";
 import { Icon } from "@/components/Icon";
@@ -19,7 +20,8 @@ import { useHomePincode } from "@/hooks/useOffers";
 import { useSelectedAddress } from "@/hooks/useOrders";
 import { useLocalName, useT } from "@/i18n";
 import { groceryThumb } from "@/lib/images";
-import { lineTotal, unitPrice, useCart, type CartItem } from "@/store/cart";
+import { useAppCoupon } from "@/store/shopAsk";
+import { lineTotal, unitPrice, useCart, type CartItem, type ShopPart } from "@/store/cart";
 import { useVertical } from "@/store/vertical";
 import { Accent, radius, useTheme, withAccent } from "@/theme";
 
@@ -45,6 +47,7 @@ export default function BakeryCartScreen() {
   const setVertical = useVertical((s) => s.set);
   const active = useCart((s) => s.active);
   const clear = useCart((s) => s.clear);
+  const setAppCoupon = useAppCoupon((s) => s.set);
   const remove = useCart((s) => s.remove);
   // The bill and the clear button work on the basket in front: that is this one while the page is in front.
   // Only while it is in front: left open under Home (after an order), it must not pull Home back to Bakery
@@ -61,8 +64,9 @@ export default function BakeryCartScreen() {
   const tags = useBakeryTags();
 
   // The photo a product has now: a line added before its photo was changed (or added) still shows the right one.
-  const photoNow = useMemo(() => new Map((catalog.data ?? []).map((r) => [r.master_product_id, r.image_path])), [catalog.data]);
-  const need = useMemo(() => alsoNeed(catalog.data, cats.data, tags.data, items.map((i) => i.tagIds), new Set(items.map((i) => i.productId))), [catalog.data, cats.data, tags.data, items]);
+  const photoNow = useMemo(() => new Map((catalog.data ?? []).flatMap((r) => [[r.master_product_id, r.image_path], [r.id, r.image_path]] as const)), [catalog.data]);
+  // Suggestions come from the bakeries already in the cart, so none of them starts another order.
+  const need = useMemo(() => alsoNeed(catalog.data, cats.data, tags.data, items.map((i) => i.tagIds), new Set(items.map((i) => i.productId)), 10, new Set(items.map((i) => i.dealerId).filter((d): d is string => !!d))), [catalog.data, cats.data, tags.data, items]);
 
   const back = () => {
     setVertical("bakery");
@@ -79,10 +83,14 @@ export default function BakeryCartScreen() {
   // The moment before the bakery basket is the one in front.
   if (active !== "bakery") return <View style={{ flex: 1, backgroundColor: c.ground }} />;
 
+  const parts = bill.parts;
+  const short = parts.find((p) => p.belowMin);
   const freeAbove = bill.freeAbove;
   const remaining = freeAbove != null ? Math.max(0, freeAbove - bill.itemTotal) : 0;
   const box = { borderRadius: 20, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border } as const;
   const picks = (i: CartItem) => [i.packSize, ...(i.choiceLines ?? []).map((l) => localName({ name: l.choice, name_ta: l.choiceTa }) + (l.extra ? ` (+₹${l.extra})` : "")), i.eggChoice ? t(i.eggChoice === "eggless" ? "bk_eggless" : "bk_withEgg") : null].filter(Boolean).join(" · ");
+  // Which minimum is not met: the basket's, or (with two bakeries) one bakery's part.
+  const minWords = short && parts.length > 1 ? t("bk_shopMin", { name: short.dealerName, n: bill.minOrder - short.itemTotal, min: bill.minOrder }) : t("addMoreToOrder", { n: bill.minOrder - bill.itemTotal, min: bill.minOrder });
   const ready = !!slot && !timing?.blocked;
   // Lines that are sold out for today and come from the next batch.
   const later = new Set((timing?.laterItems ?? []).map((l) => l.masterProductId));
@@ -102,22 +110,40 @@ export default function BakeryCartScreen() {
 
         <ScrollView contentContainerStyle={{ paddingVertical: 16, paddingTop: 4, gap: 12, paddingBottom: dockH + 16 }} showsVerticalScrollIndicator={false}>
           {/* Lines */}
-          <View style={{ ...box, marginHorizontal: 16 }}>
-            {items.map((item, i) => {
-              const img = groceryThumb(photoNow.get(item.productId) ?? item.imagePath);
+          {/* Lines: bakery by bakery when the cart has two, each an order of its own with its own delivery charge */}
+          {parts.length > 1 ? (
+            <View style={{ marginHorizontal: 16, flexDirection: "row", gap: 9, padding: 12, borderRadius: 16, backgroundColor: c.tintSoft, borderWidth: 1, borderColor: c.tint }}>
+              <Icon name="store" color={c.primary} size={20} />
+              <AppText variant="caption" style={{ flex: 1, lineHeight: 18 }}>{t("bk_twoShopsNote", { a: parts[0].dealerName, b: parts[1].dealerName })}</AppText>
+            </View>
+          ) : null}
+          {(parts.length > 0 ? parts.map((p) => ({ key: p.dealerId, part: p as ShopPart | null, list: p.items })) : [{ key: "all", part: null as ShopPart | null, list: items }]).map((g, gi, all) => (
+          <View key={g.key} style={{ ...box, marginHorizontal: 16 }}>
+            {g.part ? (
+              <Pressable onPress={() => router.push(`/bakery/shop/${g.part!.dealerId}` as Href)} accessibilityRole="button" style={{ flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 12, paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: c.surface2 }}>
+                <ShopLogo dealerId={g.part.dealerId} size={40} />
+                <View style={{ flex: 1 }}>
+                  <AppText variant="bodyBold" numberOfLines={1} style={{ fontSize: 16.5, lineHeight: 22 }}>{g.part.dealerName}</AppText>
+                  {all.length > 1 ? <AppText variant="caption" muted style={{ fontSize: 12.5 }}>{t("bk_partOf", { n: gi + 1, of: all.length })}</AppText> : null}
+                </View>
+                <Icon name="chevronRight" color={c.muted} size={15} />
+              </Pressable>
+            ) : null}
+            {g.list.map((item, i) => {
+              const img = groceryThumb((photoNow.get(item.productId) ?? photoNow.get(item.masterId ?? "")) ?? item.imagePath);
               const bulk = unitPrice(item) - (item.eggExtra ?? 0) - (item.choiceExtra ?? 0) < item.price;
               return (
                 <View key={item.productId} style={{ flexDirection: "row", gap: 12, padding: 12, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: c.surface2 }}>
                   <Pressable onPress={() => router.push(`/bakery/item/${item.productId}`)} accessibilityRole="button" accessibilityLabel={item.name} style={{ width: 68, height: 68, borderRadius: 14, backgroundColor: c.tintSoft, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
                     {img ? <ProductPhoto source={img} width={68} /> : <AppText variant="title" color={c.primary}>{item.name.charAt(0)}</AppText>}
-                    {later.has(item.productId) ? <SoldOutRibbon side={68} /> : null}
+                    {later.has(item.masterId ?? item.productId) ? <SoldOutRibbon side={68} /> : null}
                   </Pressable>
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                     <Pressable onPress={() => router.push(`/bakery/item/${item.productId}`)} accessibilityRole="button">
                       <AppText variant="bodyBold" numberOfLines={2} style={{ fontSize: 14, lineHeight: 18 }}>{localName({ name: item.name, name_ta: item.nameTa })}</AppText>
                       {picks(item) ? <AppText variant="caption" muted numberOfLines={2} style={{ lineHeight: 16 }}>{picks(item)}</AppText> : null}
                       {item.cakeMessage ? <AppText variant="caption" color={c.price} numberOfLines={1} style={{ lineHeight: 16 }}>{t("bk_messageOnCake")}: “{item.cakeMessage}”</AppText> : null}
-                      {later.has(item.productId) ? <AppText variant="caption" color={c.primary} numberOfLines={2} style={{ lineHeight: 16 }}>{t("bk_cartLater")}</AppText> : null}
+                      {later.has(item.masterId ?? item.productId) ? <AppText variant="caption" color={c.primary} numberOfLines={2} style={{ lineHeight: 16 }}>{t("bk_cartLater")}</AppText> : null}
                     </Pressable>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", height: 32, borderRadius: radius.pill, backgroundColor: c.primary }}>
@@ -141,13 +167,26 @@ export default function BakeryCartScreen() {
                 </View>
               );
             })}
-            <FreeLines quote={bill.shopOffers} />
-            <Pressable onPress={() => { setVertical("bakery"); router.push("/(tabs)"); }} accessibilityRole="button" style={{ padding: 10, borderTopWidth: 1, borderTopColor: c.surface2, alignItems: "center" }}>
-              <AppText variant="label" numberOfLines={1} style={{ fontSize: 13 }}>
-                {t("addMoreTitle")} <AppText variant="label" color={c.primary} style={{ fontSize: 13 }}>{t("addMoreItems")}</AppText>
-              </AppText>
-            </Pressable>
+            {/* With two bakeries: what this bakery's part comes to */}
+            {g.part && all.length > 1 ? (
+              <View style={{ paddingHorizontal: 12, paddingVertical: 10, borderTopWidth: 1, borderTopColor: c.surface2, gap: 4 }}>
+                <Row label={t("itemTotal")} value={`₹${g.part.itemTotal}`} />
+                <Row label={t("deliveryFee")} value={g.part.delivery === 0 ? t("free") : `₹${g.part.delivery}`} />
+                {g.part.belowMin ? <AppText variant="caption" color={c.danger} style={{ fontSize: 11.5, lineHeight: 16 }}>{t("bk_shopMin", { name: g.part.dealerName, n: bill.minOrder - g.part.itemTotal, min: bill.minOrder })}</AppText> : null}
+              </View>
+            ) : null}
+            {gi === all.length - 1 ? (
+              <>
+                <FreeLines quote={bill.shopOffers} />
+                <Pressable onPress={() => { setVertical("bakery"); router.push("/(tabs)"); }} accessibilityRole="button" style={{ padding: 10, borderTopWidth: 1, borderTopColor: c.surface2, alignItems: "center" }}>
+                  <AppText variant="label" numberOfLines={1} style={{ fontSize: 13 }}>
+                    {t("addMoreTitle")} <AppText variant="label" color={c.primary} style={{ fontSize: 13 }}>{t("addMoreItems")}</AppText>
+                  </AppText>
+                </Pressable>
+              </>
+            ) : null}
           </View>
+          ))}
 
           <BakeryRow title={t("bk_alsoNeed")} products={need} basket={basket} inset={16} />
 
@@ -170,19 +209,42 @@ export default function BakeryCartScreen() {
                 <AppText variant="subtitle">{t("billSummary")}</AppText>
               </View>
               <Row label={t("itemTotal")} value={`₹${bill.itemTotal}`} />
-              {bill.discount > 0 && bill.shopOffers?.coupon ? (
+              {bill.shopOffers?.coupons?.length ? (
+                bill.shopOffers.coupons.map((cp) => {
+                  const canMove = cp.paidBy === "app" && (bill.shopOffers?.appChoices?.length ?? 0) > 1;
+                  const other = canMove ? bill.shopOffers!.appChoices!.find((x) => x.dealerId !== cp.dealerId) : undefined;
+                  return (
+                    <View key={cp.id} style={{ gap: 2 }}>
+                      <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 10 }}>
+                        <AppText variant="caption" color={c.successText} style={{ fontSize: 13, flex: 1 }}>{cp.paidBy === "app" ? t("bk_offerApp", { n: cp.pct }) : t("bk_offerShop", { name: cp.shopName, n: cp.pct })}</AppText>
+                        <AppText variant="caption" color={c.successText} style={{ fontSize: 13 }}>− ₹{cp.discount}</AppText>
+                      </View>
+                      {cp.paidBy === "app" && parts.length > 1 ? (
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                          <AppText variant="caption" muted style={{ fontSize: 11.5, flexShrink: 1 }}>{t("bk_offerOn", { name: cp.shopName })}</AppText>
+                          {other ? (
+                            <Pressable onPress={() => setAppCoupon(other.dealerId)} hitSlop={8} accessibilityRole="button">
+                              <AppText variant="label" color={c.primary} style={{ fontSize: 11.5 }}>{t("bk_offerMove", { name: other.shopName })}</AppText>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })
+              ) : bill.discount > 0 && bill.shopOffers?.coupon ? (
                 <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 10 }}>
                   <AppText variant="caption" color={c.successText} style={{ fontSize: 13, flex: 1 }}>{t("go_couponLine", { n: bill.shopOffers.coupon.pct })}</AppText>
                   <AppText variant="caption" color={c.successText} style={{ fontSize: 13 }}>− ₹{bill.discount}</AppText>
                 </View>
               ) : null}
-              <Row label={t("deliveryFee")} value={bill.delivery === 0 ? t("free") : `₹${bill.delivery}`} />
-              {bill.firstFree ? (
+              {parts.length > 1 ? parts.map((p) => <Row key={p.dealerId} label={`${t("deliveryFee")} · ${p.dealerName}`} value={p.delivery === 0 ? t("free") : `₹${p.delivery}`} />) : <Row label={t("deliveryFee")} value={bill.delivery === 0 ? t("free") : `₹${bill.delivery}`} />}
+              {parts.length > 1 ? null : bill.firstFree ? (
                 <AppText variant="caption" color={c.primary} style={{ marginTop: -4, fontSize: 11.5 }}>{t("firstOrderFree")}</AppText>
               ) : bill.delivery > 0 && freeAbove != null && remaining > 0 ? (
                 <AppText variant="caption" color={c.primary} style={{ marginTop: -4, fontSize: 11.5 }}>{t("freeAbove", { n: freeAbove })} · {t("addNMore", { n: remaining })}</AppText>
               ) : null}
-              {bill.belowMin ? <AppText variant="caption" color={c.danger} style={{ fontSize: 11.5 }}>{t("addMoreToOrder", { n: bill.minOrder - bill.itemTotal, min: bill.minOrder })}</AppText> : null}
+              {bill.belowMin ? <AppText variant="caption" color={c.danger} style={{ fontSize: 11.5 }}>{minWords}</AppText> : null}
               <View style={{ height: 1, backgroundColor: c.border }} />
               <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
                 <AppText variant="bodyBold">{t("toPay")}</AppText>
@@ -197,7 +259,7 @@ export default function BakeryCartScreen() {
           <DeliverTo address={address} onChange={() => router.push("/checkout")} color={c.primary} />
           {/* Why the button is grey, said right above it. */}
           {bill.belowMin ? (
-            <AppText variant="label" color={c.danger} style={{ textAlign: "center", fontSize: 12.5 }}>{t("addMoreToOrder", { n: bill.minOrder - bill.itemTotal, min: bill.minOrder })}</AppText>
+            <AppText variant="label" color={c.danger} style={{ textAlign: "center", fontSize: 12.5 }}>{minWords}</AppText>
           ) : !ready && !timing?.blocked ? (
             <AppText variant="label" color={c.danger} style={{ textAlign: "center", fontSize: 12.5 }}>{t("bk_pickTime")}</AppText>
           ) : null}

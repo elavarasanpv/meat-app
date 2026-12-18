@@ -111,6 +111,10 @@ export class CatalogExtrasService {
     ]);
     if (pins.error) throw pins.error;
     if (shops.error) throw shops.error;
+    // Customers who asked for this section in a pincode with no shop yet (none before the 0082 database update).
+    const { data: asks } = await this.db.from("area_requests").select("pincode").eq("vertical", vertical);
+    const wanted = new Map<string, number>();
+    for (const r of asks ?? []) wanted.set(r.pincode as string, (wanted.get(r.pincode as string) ?? 0) + 1);
     const live = (shops.data ?? []).map((d) => ({ lat: d.lat as number | null, lng: d.lng as number | null, pincodes: ((d.dealer_pincodes as { pincode: string }[] | null) ?? []).map((x) => x.pincode) }));
     return (pins.data ?? [])
       .filter((z) => (z.zones as unknown as { is_active: boolean } | null)?.is_active !== false)
@@ -124,6 +128,7 @@ export class CatalogExtrasService {
           // The name the admin build before bakery reads.
           ...(vertical === "grocery" ? { groceryOn: on } : {}),
           shops: live.filter((s) => shopServes(s, { pincode: z.pincode, lat: z.lat, lng: z.lng }, SHOP_REGION_KM)).length,
+          wanted: wanted.get(z.pincode as string) ?? 0,
         };
       });
   }

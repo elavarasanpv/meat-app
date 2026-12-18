@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import type { AdminBroadcastInput, AdminRiderInput, AdminMarginInput, AdminMarketPriceInput, AdminMeatProductInput, AdminMeatStockInput, AdminSellPriceInput, AdminShopInput, AdminShopPriceInput } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
+import { ImagesService } from "../images/images.service";
 import { withProductShapes } from "../orders/item-shape";
 import { OrdersService } from "../orders/orders.service";
 import { AssignmentService } from "../dealer/assignment.service";
@@ -48,6 +49,7 @@ export class AdminOpsService {
     private readonly push: PushService,
     private readonly ring: RiderRingService,
     private readonly batch: BatchService,
+    private readonly images: ImagesService,
   ) {}
 
   // ───────────────────────── pricing ─────────────────────────
@@ -785,7 +787,7 @@ export class AdminOpsService {
     const [{ data: shops }, { data: today }] = await Promise.all([
       db
         .from("dealers")
-        .select("id, shop_name, store_type, is_open, is_active, closed_until, open_windows, weekly_off, work_days, show_specials, lat, lng, created_at, profiles(full_name, phone), dealer_pincodes(pincode), store_products(count), dealer_products(product_id)")
+        .select("id, shop_name, store_type, is_open, is_active, closed_until, open_windows, weekly_off, work_days, show_specials, cover_path, lat, lng, created_at, profiles(full_name, phone), dealer_pincodes(pincode), store_products(count), dealer_products(product_id)")
         .order("created_at"),
       db.from("orders").select("dealer_id, status, final_amount, est_amount").gte("created_at", today0).not("dealer_id", "is", null),
     ]);
@@ -798,6 +800,7 @@ export class AdminOpsService {
         id: s.id,
         name: s.shop_name,
         storeType: s.store_type ?? "meat",
+        logoPath: (s.cover_path as string | null) ?? null,
         owner: p?.full_name ?? null,
         phone: p?.phone ?? null,
         isActive: s.is_active,
@@ -822,7 +825,7 @@ export class AdminOpsService {
   async shopDetail(id: string) {
     const { data: s } = await this.db
       .from("dealers")
-      .select("id, shop_name, store_type, fssai_no, lat, lng, is_active, open_windows, weekly_off, work_days, show_specials, profiles(full_name, phone), dealer_pincodes(pincode), dealer_products(product_id, price_per_kg)")
+      .select("id, shop_name, store_type, fssai_no, cover_path, lat, lng, is_active, open_windows, weekly_off, work_days, show_specials, profiles(full_name, phone), dealer_pincodes(pincode), dealer_products(product_id, price_per_kg)")
       .eq("id", id)
       .maybeSingle();
     if (!s) throw new NotFoundException("Shop not found");
@@ -831,6 +834,7 @@ export class AdminOpsService {
       id: s.id,
       shopName: s.shop_name,
       storeType: s.store_type ?? "meat",
+      logoPath: (s.cover_path as string | null) ?? null,
       ownerName: p?.full_name ?? "",
       phone: (p?.phone ?? "").replace(/^91/, ""),
       fssaiNo: s.fssai_no,
@@ -1035,16 +1039,80 @@ export class AdminOpsService {
 
   // ───────────────────────────── riders ─────────────────────────────
 
+  /**
+   * The admin puts up, changes or takes off a rider's photo. Same rules as a
+   * shop logo (JPG/PNG/WebP, at least 200×200, up to 2 MB).
+   */
+  async setRiderPhoto(riderId: string, file: { buffer: Buffer; mimetype?: string; size: number } | null) {
+    const { data: r, error: readErr } = await this.db.from("delivery_partners").select("id, photo_path").eq("id", riderId).maybeSingle();
+    if (readErr) throw new BadRequestException(/photo_path/.test(readErr.message) ? "Rider photos need the 0080 database update first." : readErr.message);
+    if (!r) throw new NotFoundException("Rider not found");
+    if (file) await this.images.checkLogo(file);
+    const stored = file ? await this.images.store("rider", riderId, file) : null;
+    const { error } = await this.db.from("delivery_partners").update({ photo_path: stored?.path ?? null }).eq("id", riderId);
+    if (error) throw new BadRequestException(error.message);
+    if (r.photo_path && r.photo_path !== stored?.path) await this.images.remove(r.photo_path as string).catch(() => undefined);
+    return { photoPath: stored?.path ?? null };
+  }
+
+  // ───────────────────────── storage clean-up ─────────────────────────
+  /** Picture files nothing points at any more (database function 0081), with the reason. Read only. */
+  async unusedFiles() {
+    const { data, error } = await this.db.rpc("unused_storage_files", { min_age_days: 2 });
+    if (error) throw new BadRequestException(/unused_storage_files/.test(error.message) ? "Storage clean-up needs the 0081 database update first." : error.message);
+    return ((data ?? []) as { bucket: string; name: string; uploaded: string; bytes: number; why: string }[]).map((f) => ({ ...f, bytes: Number(f.bytes) }));
+  }
+
+  /**
+   * Delete the files the admin saw and confirmed. Every file is checked again
+   * here: one that is in use again, or was not on the unused list, is left alone.
+   * Deleted through Supabase's storage delete, so the files really go.
+   */
+  async deleteUnusedFiles(adminId: string, files: { bucket: string; name: string }[]) {
+    const now = await this.unusedFiles();
+    const still = new Set(now.map((f) => `${f.bucket}|${f.name}`));
+    const ok = files.filter((f) => still.has(`${f.bucket}|${f.name}`));
+    let deleted = 0;
+    let bytes = 0;
+    for (const bucket of [...new Set(ok.map((f) => f.bucket))]) {
+      const names = ok.filter((f) => f.bucket === bucket).map((f) => f.name);
+      for (let i = 0; i < names.length; i += 100) {
+        const part = names.slice(i, i + 100);
+        const { data, error } = await this.db.storage.from(bucket).remove(part);
+        if (error) throw new BadRequestException(`Stopped after ${deleted} files: ${error.message}`);
+        deleted += data?.length ?? 0;
+        bytes += now.filter((f) => f.bucket === bucket && part.includes(f.name)).reduce((t, f) => t + f.bytes, 0);
+      }
+    }
+    await this.audit.log(adminId, "storage.cleanup", undefined, { asked: files.length, deleted, kept: files.length - ok.length, bytes });
+    return { deleted, kept: files.length - ok.length, bytes };
+  }
+
+  /** Rider id → photo path. Empty before the 0080 database update, so nothing breaks while it is pending. */
+  async riderPhotos(): Promise<Record<string, string>> {
+    const { data, error } = await this.db.from("delivery_partners").select("id, photo_path").not("photo_path", "is", null);
+    if (error) return {};
+    return Object.fromEntries((data ?? []).map((r) => [r.id as string, r.photo_path as string]));
+  }
+
+  /** Each rider's usual pincodes (read on its own: before the 0082 database update there is no such column). */
+  private async riderPincodes(): Promise<Record<string, string[]>> {
+    const { data } = await this.db.from("delivery_partners").select("id, pincodes");
+    return Object.fromEntries((data ?? []).map((r) => [r.id as string, ((r as { pincodes?: string[] | null }).pincodes ?? []) as string[]]));
+  }
+
   async listRiders() {
     const db = this.db;
     const IST = 5.5 * 3600_000;
     const today0 = new Date(Math.floor((Date.now() + IST) / 86_400_000) * 86_400_000 - IST).toISOString();
-    const [{ data: riders }, { data: locs }, { data: trips }, { data: active }] = await Promise.all([
+    const [{ data: riders }, { data: locs }, { data: trips }, { data: active }, photos] = await Promise.all([
       db.from("delivery_partners").select("id, vehicle, is_online, is_active, cash_balance, created_at, profiles(full_name, phone)").order("created_at"),
       db.from("rider_locations").select("rider_id, lat, lng, updated_at"),
       db.from("trips").select("rider_id, total_km, trip_stops(delivered_at, failed_at)").gte("started_at", today0),
       db.from("orders").select("rider_id").in("status", ["RIDER_ASSIGNED", "PICKED_UP", "OUT_FOR_DELIVERY"]).not("rider_id", "is", null),
+      this.riderPhotos(),
     ]);
+    const pins = await this.riderPincodes();
     return (riders ?? []).map((r) => {
       const p = r.profiles as unknown as Name;
       const mine = (trips ?? []).filter((t) => t.rider_id === r.id);
@@ -1055,6 +1123,8 @@ export class AdminOpsService {
         name: p?.full_name ?? null,
         phone: p?.phone ?? null,
         vehicle: r.vehicle,
+        photoPath: photos[r.id as string] ?? null,
+        pincodes: pins[r.id as string] ?? [],
         isOnline: r.is_online,
         isActive: r.is_active,
         cash: Number(r.cash_balance),
@@ -1094,7 +1164,12 @@ export class AdminOpsService {
     }
     const { error } = await db.from("delivery_partners").update(patch).eq("id", riderId!);
     if (error) throw new BadRequestException(error.message);
-    await this.audit.log(admin.id, id ? "rider.update" : "rider.enrol", riderId, { name: input.name, phone: input.phone, vehicle: input.vehicle, active: input.isActive });
+    if (input.pincodes) {
+      const pins = [...new Set(input.pincodes)].sort();
+      const r = await db.from("delivery_partners").update({ pincodes: pins }).eq("id", riderId!);
+      if (r.error && pins.length) throw new BadRequestException("The rider's pincodes need the 0082 database update first.");
+    }
+    await this.audit.log(admin.id, id ? "rider.update" : "rider.enrol", riderId, { name: input.name, phone: input.phone, vehicle: input.vehicle, active: input.isActive, pincodes: input.pincodes });
     return { id: riderId };
   }
 

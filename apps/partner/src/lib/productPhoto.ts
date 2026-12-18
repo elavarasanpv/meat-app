@@ -40,3 +40,27 @@ export async function pickProductPhoto(from: "camera" | "gallery"): Promise<Pick
   }
   throw new PhotoError("tooBig");
 }
+
+/**
+ * A bakery's brand logo: cut square on the phone and made small (512 pixels),
+ * kept as a PNG so a logo with no background stays that way. Always well
+ * inside the 2 MB limit; a very busy picture falls back to a JPEG.
+ */
+export async function pickLogo(from: "camera" | "gallery"): Promise<PickedPhoto | null> {
+  if (from === "camera") {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) throw new PhotoError("denied");
+  }
+  const opts: ImagePicker.ImagePickerOptions = { mediaTypes: ["images"], allowsEditing: true, aspect: [1, 1], quality: 1 };
+  const res = from === "camera" ? await ImagePicker.launchCameraAsync(opts) : await ImagePicker.launchImageLibraryAsync(opts);
+  const a = res.canceled ? null : res.assets[0];
+  if (!a) return null;
+  const SIDE = 512;
+  for (const format of [SaveFormat.PNG, SaveFormat.JPEG]) {
+    const ctx = ImageManipulator.manipulate(a.uri);
+    if (a.width > SIDE || a.height > SIDE) ctx.resize(a.width >= a.height ? { width: SIDE } : { height: SIDE });
+    const small = await (await ctx.renderAsync()).saveAsync({ compress: 0.85, format });
+    if ((await sizeOf(small.uri)) <= 1_800_000) return format === SaveFormat.PNG ? { uri: small.uri, name: "logo.png", type: "image/png" } : { uri: small.uri, name: "logo.jpg", type: "image/jpeg" };
+  }
+  throw new PhotoError("tooBig");
+}

@@ -24,7 +24,9 @@ const BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:3001").replace(/
 
 type Vertical = { type: string; label: string; label_ta: string | null; sort: number; is_active: boolean };
 /** One delivery pincode: is grocery open there, and how many live grocery shops deliver to it. */
-type Area = { pincode: string; area: string | null; zone: string | null; on: boolean; shops: number };
+type Area = { pincode: string; area: string | null; zone: string | null; on: boolean; shops: number   /** Customers who tapped "bring it to my area" while no shop served this pincode. */
+  wanted?: number;
+};
 const AREAS_KEY = ["catalog", "areas"];
 type Category = { id: string; vertical_type: string; parent_id: string | null; name: string; name_ta: string | null; image_path: string | null; sort: number; is_active: boolean };
 
@@ -136,6 +138,11 @@ function SectionAreas({ section, live }: { section: Section; live: boolean }) {
                 <div className={a.shops === 0 ? "text-[11.5px] text-bad" : "text-[11.5px] text-muted"}>
                   {a.shops === 0 ? `No ${section} shop delivers here yet` : `${a.shops} ${section} ${a.shops === 1 ? "shop delivers" : "shops deliver"} here`}
                 </div>
+                {!!a.wanted && (
+                  <div className="text-[11.5px] font-bold text-primary">
+                    {a.wanted} {a.wanted === 1 ? "customer has" : "customers have"} asked for {section} here
+                  </div>
+                )}
               </div>
               <Chip tone={a.on ? (live ? "ok" : "mute") : "mute"}>{a.on ? "On" : "Off"}</Chip>
               <Btn kind={a.on ? "ghost" : "primary"} busy={set.isPending && set.variables?.pincode === a.pincode} onClick={() => void flip(a)}>

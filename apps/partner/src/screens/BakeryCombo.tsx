@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Image, Keyboard, Pressable, ScrollView, Switch, View } from "react-native";
+import { say } from "@/components/AppDialog";
+import { Image, Keyboard, Pressable, ScrollView, Switch, View } from "react-native";
 import { useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "@/components/Icon";
@@ -139,7 +140,7 @@ export function BakeryComboForm({ id }: { id: string }) {
       const p = await pickProductPhoto(from);
       if (p) setPhotos((list) => (list.length < MAX_PHOTOS ? [...list, { file: p }] : list));
     } catch (e) {
-      Alert.alert(t(e instanceof PhotoError && e.code === "denied" ? "cameraDenied" : e instanceof PhotoError ? "pErrPhotoBig" : "error"));
+      say(t(e instanceof PhotoError && e.code === "denied" ? "cameraDenied" : e instanceof PhotoError ? "pErrPhotoBig" : "error"));
     } finally {
       setPicking(false);
     }
@@ -183,7 +184,7 @@ export function BakeryComboForm({ id }: { id: string }) {
   };
 
   const remove = () =>
-    Alert.alert(t("cbRemove"), t("cbRemoveAsk"), [
+    say(t("cbRemove"), t("cbRemoveAsk"), [
       { text: t("cancel"), style: "cancel" },
       {
         text: t("cbRemove"),

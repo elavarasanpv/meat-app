@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
+import { api, upload } from "../lib/api";
+import { imageUrl } from "../ui/ImageField";
 import { PageHeader } from "../shell/Shell";
 import { IconEdit, IconMap, IconPhone, IconPlus } from "../ui/icons";
 import { RiderLiveMap, type LatLng, type Stop } from "../ui/RiderLiveMap";
@@ -14,6 +15,10 @@ type Rider = {
   name: string | null;
   phone: string | null;
   vehicle: string | null;
+  /** The photo the admin put up; riders cannot change it. */
+  photoPath?: string | null;
+  /** The rider's usual delivery pincodes: used only when the phone gives no location. */
+  pincodes?: string[];
   isOnline: boolean;
   isActive: boolean;
   cash: number;
@@ -89,7 +94,7 @@ export function Riders() {
             >
               <div className="flex min-w-0 items-center gap-3">
                 <span className="relative shrink-0">
-                  <Avatar name={r.name ?? "R"} size={36} />
+                  {r.photoPath ? <img src={imageUrl(r.photoPath, true) ?? ""} alt="" className="h-9 w-9 rounded-full border border-line object-cover" /> : <Avatar name={r.name ?? "R"} size={36} />}
                   <span className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-surface ${r.isOnline ? "bg-ok" : "bg-line"}`} />
                 </span>
                 <div className="min-w-0">
@@ -97,6 +102,7 @@ export function Riders() {
                   <div className="truncate text-[11.5px] text-muted">
                     {phone10(r.phone)}
                     {r.vehicle && ` · ${r.vehicle}`}
+                    {!!r.pincodes?.length && ` · ${r.pincodes.join(", ")}`}
                   </div>
                 </div>
               </div>
@@ -262,13 +268,50 @@ function RiderForm({ rider, onClose }: { rider: Rider | null; onClose: () => voi
   const [name, setName] = useState(rider?.name ?? "");
   const [vehicle, setVehicle] = useState(rider?.vehicle ?? "");
   const [active, setActive] = useState(rider?.isActive ?? true);
+  const [pincodes, setPincodes] = useState<string[]>(rider?.pincodes ?? []);
+  const areas = useQuery<{ pincodes: { pincode: string; area: string | null }[] }>({ queryKey: ["admin", "catalog"], queryFn: () => api("/admin/catalog"), staleTime: 300_000 });
   const [error, setError] = useState<string | null>(null);
+  // The rider's photo: a new picture waits here until Save; "remove" takes the saved one off. Only the admin sets it.
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoGone, setPhotoGone] = useState(false);
+  const [photoErr, setPhotoErr] = useState<string | null>(null);
+  const photoPick = useRef<HTMLInputElement>(null);
+  const photoPreview = useMemo(() => (photoFile ? URL.createObjectURL(photoFile) : null), [photoFile]);
+  /** The same limits the API keeps: 2 MB at most, 200 pixels each way at least. */
+  async function pickPhoto(f: File) {
+    setPhotoErr(null);
+    if (!/^image\/(jpeg|png|webp)$/.test(f.type)) return setPhotoErr("Use a JPG, PNG or WebP picture.");
+    if (f.size > 2_000_000) return setPhotoErr(`This picture is ${(f.size / 1_000_000).toFixed(1)} MB. Use one under 2 MB.`);
+    const size = await new Promise<{ w: number; h: number } | null>((done) => {
+      const img = new Image();
+      const url = URL.createObjectURL(f);
+      img.onload = () => { done({ w: img.naturalWidth, h: img.naturalHeight }); URL.revokeObjectURL(url); };
+      img.onerror = () => { done(null); URL.revokeObjectURL(url); };
+      img.src = url;
+    });
+    if (!size) return setPhotoErr("That file isn't a picture we can read.");
+    if (size.w < 200 || size.h < 200) return setPhotoErr(`This picture is ${size.w} × ${size.h} pixels. Use one at least 200 × 200.`);
+    setPhotoFile(f);
+    setPhotoGone(false);
+  }
   const save = useMutation({
-    mutationFn: () =>
-      api(rider ? `/admin/riders/${rider.id}` : "/admin/riders", {
+    mutationFn: async () => {
+      const saved = await api<{ id?: string } | null>(rider ? `/admin/riders/${rider.id}` : "/admin/riders", {
         method: rider ? "PATCH" : "POST",
-        body: { phone, name, vehicle: vehicle || null, ...(rider ? { isActive: active } : {}) },
-      }),
+        body: { phone, name, vehicle: vehicle || null, pincodes, ...(rider ? { isActive: active } : {}) },
+      });
+      // The photo goes up once the rider exists (a new rider has no id before this).
+      const riderId = rider?.id ?? saved?.id;
+      if (riderId && (photoFile || (photoGone && rider?.photoPath))) {
+        try {
+          if (photoFile) await upload(`/admin/riders/${riderId}/photo`, photoFile);
+          else await api(`/admin/riders/${riderId}/photo`, { method: "DELETE" });
+        } catch (e) {
+          throw new Error(`The rider is saved, but the photo was not: ${e instanceof Error ? e.message : "try again from Edit"}`);
+        }
+      }
+      return saved;
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["admin"] });
       onClose();
@@ -311,6 +354,54 @@ function RiderForm({ rider, onClose }: { rider: Rider | null; onClose: () => voi
           <Field label="Vehicle number (optional)">
             <input className={inputCls} value={vehicle} onChange={(e) => setVehicle(e.target.value.toUpperCase())} placeholder="TN 74 AB 1234" />
           </Field>
+          <Field label="Usual delivery area (pincodes)">
+            <div className="flex flex-wrap gap-1.5">
+              {(areas.data?.pincodes ?? []).map((p) => {
+                const on = pincodes.includes(p.pincode);
+                return (
+                  <button
+                    key={p.pincode}
+                    type="button"
+                    onClick={() => setPincodes(on ? pincodes.filter((x) => x !== p.pincode) : [...pincodes, p.pincode])}
+                    className={`rounded-lg border px-2.5 py-1 text-[12px] font-bold transition ${on ? "border-primary bg-tint text-primary" : "border-line bg-surface text-muted hover:text-ink"}`}
+                  >
+                    {p.pincode} {p.area && <span className="font-normal">· {p.area}</span>}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-1.5 text-[11px] text-muted">
+              A rider normally gets orders from shops within 5 km of where they are. These pincodes are used only when the rider's phone location is off: then the rider gets orders going to these pincodes.
+              {pincodes.length === 0 && " None picked: the pincodes the rider delivered to in the last 30 days are used."}
+            </div>
+          </Field>
+          {(() => {
+            const saved = !photoGone ? imageUrl(rider?.photoPath) : null;
+            const shown = photoPreview ?? saved;
+            return (
+              <div>
+                <div className="mb-1 text-[12px] font-bold text-muted">Photo</div>
+                <div className="flex items-center gap-3 rounded-xl border border-line bg-surface p-3">
+                  <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-surface-2 text-[22px] font-extrabold text-muted">
+                    {shown ? <img src={shown} alt="" className="h-full w-full object-cover" /> : (name.trim().charAt(0).toUpperCase() || "?")}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] text-muted">
+                      {photoFile ? "New photo picked. It is saved when you press Save." : photoGone && rider?.photoPath ? "The photo will be removed when you press Save." : shown ? "The rider sees this on their Profile. Only admins can change it." : "A clear face photo. The rider sees it on their Profile but cannot change it."}
+                    </div>
+                    <div className="mt-1 text-[11.5px] text-muted">JPG, PNG or WebP. At least 200 × 200 pixels, 2 MB at most.</div>
+                    {photoErr && <div className="mt-1 text-[12px] font-bold text-bad">{photoErr}</div>}
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Btn onClick={() => photoPick.current?.click()}>{shown ? "Change photo" : "Add photo"}</Btn>
+                      {shown && <Btn onClick={() => { setPhotoFile(null); setPhotoGone(true); setPhotoErr(null); }}>Remove</Btn>}
+                      {(photoFile || photoGone) && rider?.photoPath && <Btn onClick={() => { setPhotoFile(null); setPhotoGone(false); }}>Keep the saved photo</Btn>}
+                    </div>
+                  </div>
+                  <input ref={photoPick} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void pickPhoto(f); }} />
+                </div>
+              </div>
+            );
+          })()}
           {rider && (
             <label className="flex items-center gap-2 text-[12.5px]">
               <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />

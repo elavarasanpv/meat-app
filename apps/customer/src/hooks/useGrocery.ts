@@ -222,6 +222,10 @@ export type GroceryOffer = {
   max_discount: number | null;
   valid_days: number | null;
   ends_at: string;
+  /** Whose offer it is, and who pays for it: the shop, or Thanjozmart (missing on an older server). */
+  dealer_id?: string | null;
+  dealer_name?: string | null;
+  paid_by?: "shop" | "app" | null;
   master_product_id: string | null;
   name: string | null;
   name_ta: string | null;
@@ -276,7 +280,14 @@ export function useGroceryOffers(pincode?: string, vertical: "grocery" | "bakery
 
 /** What the shop offers do to this basket: free items, the coupon used, the coupon earned. */
 export type GroceryQuote = {
-  free: { masterProductId: string; name: string; nameTa: string | null; imagePath: string | null; qty: number; reason: "bogo" | "gift"; value: number }[];
+  free: { masterProductId: string; name: string; nameTa: string | null; imagePath: string | null; qty: number; reason: "bogo" | "gift"; value: number; dealerId?: string; paidBy?: "shop" | "app" }[];
+  /** Bakery bought at the bakeries the customer picked: the coupon on each bakery's part, and who pays for it. */
+  coupons?: { dealerId: string; shopName: string; id: string; pct: number; maxDiscount: number; discount: number; expiresAt: string; paidBy: "shop" | "app" }[];
+  /** The parts a Thanjozmart coupon can go on (a choice when there are two), and the one it is on. */
+  appChoices?: { dealerId: string; shopName: string; discount: number }[];
+  appAt?: string | null;
+  /** All the coupons together. */
+  discount?: number;
   giftHint: { need: number; minOrder: number; name: string; nameTa: string | null; imagePath: string | null } | null;
   coupon: { id: string; pct: number; maxDiscount: number; discount: number; expiresAt: string } | null;
   earns: { pct: number; maxDiscount: number; validDays: number } | null;
@@ -288,10 +299,10 @@ export type GroceryQuote = {
   saved: number;
 };
 
-export function useGroceryQuote(addressId: string | undefined, items: { productId: string; qty: number; eggChoice?: "egg" | "eggless"; choices?: Record<string, string> }[], enabled = true, vertical: "grocery" | "bakery" = "grocery") {
+export function useGroceryQuote(addressId: string | undefined, items: { productId: string; masterId?: string; dealerId?: string; qty: number; eggChoice?: "egg" | "eggless"; choices?: Record<string, string> }[], enabled = true, vertical: "grocery" | "bakery" = "grocery", appCouponDealerId?: string | null) {
   const key = items.map((i) => `${i.productId}:${i.qty}${i.eggChoice === "eggless" ? ":e" : ""}${i.choices ? `:${Object.values(i.choices).sort().join("+")}` : ""}`).sort().join(",");
   return useQuery({
-    queryKey: [vertical, "offer-quote", addressId ?? "none", key],
+    queryKey: [vertical, "offer-quote", addressId ?? "none", key, appCouponDealerId ?? ""],
     enabled: enabled && !!addressId && items.length > 0,
     staleTime: 30_000,
     placeholderData: (prev) => prev,
@@ -300,7 +311,7 @@ export function useGroceryQuote(addressId: string | undefined, items: { productI
       api<GroceryQuote>("/grocery/offers/quote", {
         method: "POST",
         body: vertical === "bakery"
-          ? { addressId, vertical, items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty, ...(i.eggChoice ? { eggChoice: i.eggChoice } : {}), ...(i.choices ? { choices: i.choices } : {}) })) }
+          ? { addressId, vertical, ...(appCouponDealerId ? { appCouponDealerId } : {}), items: items.map((i) => ({ masterProductId: i.masterId ?? i.productId.split("_")[0], qty: i.qty, ...(i.dealerId ? { dealerId: i.dealerId } : {}), ...(i.eggChoice ? { eggChoice: i.eggChoice } : {}), ...(i.choices ? { choices: i.choices } : {}) })) }
           : { addressId, items: items.map((i) => ({ masterProductId: i.productId, qty: i.qty })) },
       }),
   });

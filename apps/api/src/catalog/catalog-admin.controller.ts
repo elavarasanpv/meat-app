@@ -15,6 +15,7 @@ import {
   masterMergeSchema,
   masterProductSchema,
   masterReviewSchema,
+  shopPhotosRejectSchema,
   storeListingPatchSchema,
   storeListingSchema,
   verticalToggleSchema,
@@ -23,6 +24,7 @@ import { SupabaseService } from "../supabase.service";
 import { requireAdmin } from "../admin/admin.guard";
 import { ImagesService } from "../images/images.service";
 import { CatalogService } from "./catalog.service";
+import { ShopShelfService } from "./shop-shelf.service";
 import { CatalogExtrasService, MAX_PHOTOS } from "./catalog-extras.service";
 
 type Upload = { buffer: Buffer; originalname?: string; mimetype?: string; size: number };
@@ -51,6 +53,7 @@ export class CatalogAdminController {
     private readonly catalog: CatalogService,
     private readonly extras: CatalogExtrasService,
     private readonly images: ImagesService,
+    private readonly shelf: ShopShelfService,
   ) {}
 
   private guard(auth: string | undefined) {
@@ -305,6 +308,26 @@ export class CatalogAdminController {
   async mainMasterPhoto(@Headers("authorization") auth: string | undefined, @Param("id") id: string, @Param("index") index: string) {
     await this.guard(auth);
     return this.extras.mainPhoto(id, Number(index));
+  }
+
+  // ── photos a shop added to a Thanjozmart product ──
+  /** GET /admin/catalog/shop-photos — what is waiting for an answer. */
+  @Get("shop-photos")
+  async shopPhotos(@Headers("authorization") auth: string | undefined) {
+    await this.guard(auth);
+    return this.shelf.waitingPhotos();
+  }
+
+  @Post("shop-photos/:dealerId/:key/approve")
+  async approveShopPhotos(@Headers("authorization") auth: string | undefined, @Param("dealerId") dealerId: string, @Param("key") key: string) {
+    const admin = await this.guard(auth);
+    return this.shelf.decidePhotos(admin, dealerId, key, true, null, this.images);
+  }
+
+  @Post("shop-photos/:dealerId/:key/reject")
+  async rejectShopPhotos(@Headers("authorization") auth: string | undefined, @Param("dealerId") dealerId: string, @Param("key") key: string, @Body() body: unknown) {
+    const admin = await this.guard(auth);
+    return this.shelf.decidePhotos(admin, dealerId, key, false, parse(shopPhotosRejectSchema, body).reason, this.images);
   }
 
   @Post("master/:id/review")

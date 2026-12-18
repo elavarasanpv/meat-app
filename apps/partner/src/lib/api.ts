@@ -10,7 +10,8 @@ function baseUrl(): string {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, public status: number) {
+  /** `data` is the server's answer when it sent more than a message (a code, the orders in the way). */
+  constructor(message: string, public status: number, public data?: Record<string, unknown>) {
     super(message);
   }
 }
@@ -30,12 +31,14 @@ export async function api<T>(path: string, init: { method?: "GET" | "POST" | "PA
   const text = await res.text();
   if (!res.ok) {
     let message = text;
+    let data: Record<string, unknown> | undefined;
     try {
-      message = (JSON.parse(text) as { message?: string }).message ?? text;
+      data = JSON.parse(text) as Record<string, unknown>;
+      message = typeof data.message === "string" ? data.message : text;
     } catch {
       /* raw text */
     }
-    throw new ApiError(message || `HTTP ${res.status}`, res.status);
+    throw new ApiError(message || `HTTP ${res.status}`, res.status, data);
   }
   return (text ? JSON.parse(text) : null) as T;
 }

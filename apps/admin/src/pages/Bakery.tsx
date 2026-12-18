@@ -11,6 +11,7 @@ import { ask } from "../ui/confirm";
 import { SIZE_UNITS, parseSize, sizeLabel, sizeOrder, tidySizes, type ProductSize, type SizeUnit } from "@thanjozmart/shared";
 import { SectionSwitch } from "./Catalog";
 import { CakesTab } from "./BakeryCakes";
+import { SHOP_PHOTOS, ShopPhotosTab, loadShopPhotos } from "./BakeryShopPhotos";
 
 /**
  * Bakery products: its own page in the menu. The bakery main switch and area
@@ -146,10 +147,11 @@ export function BakeryPage() {
 
 function BakeryCatalog() {
   const [params, setParams] = useSearchParams();
-  const TABS = ["categories", "products", "occasions", "combos", "cakes"] as const;
+  const TABS = ["categories", "products", "occasions", "combos", "photos", "cakes"] as const;
   type Tab = (typeof TABS)[number];
   const tab = (TABS.find((t) => t === params.get("tab")) ?? "products") as Tab;
   const waiting = useQuery({ queryKey: [...COMBOS, "waiting"], queryFn: () => api<{ total: number }>(`/admin/catalog/master?vertical=${V}&kind=combo&status=pending&limit=1`) });
+  const photos = useQuery({ queryKey: SHOP_PHOTOS, queryFn: loadShopPhotos });
   return (
     <>
       <Segments
@@ -160,6 +162,7 @@ function BakeryCatalog() {
           { id: "products", label: "Products" },
           { id: "combos", label: "Combos", count: waiting.data?.total || undefined },
           { id: "occasions", label: "Flavours and occasions" },
+          { id: "photos", label: "Shop photos", count: photos.data?.length || undefined },
           { id: "cakes", label: "Custom cakes" },
         ]}
       />
@@ -168,6 +171,7 @@ function BakeryCatalog() {
         {tab === "products" && <ProductsTab />}
         {tab === "occasions" && <TilesTab />}
         {tab === "combos" && <CombosTab />}
+        {tab === "photos" && <ShopPhotosTab />}
         {tab === "cakes" && <CakesTab />}
       </div>
     </>

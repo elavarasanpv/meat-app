@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Alert, Pressable, RefreshControl, ScrollView, Switch, View } from "react-native";
+import { say } from "@/components/AppDialog";
+import { Pressable, RefreshControl, ScrollView, Switch, View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "@/components/Icon";
@@ -46,13 +47,13 @@ function OfferCard({ o }: { o: ShopOffer }) {
       await fn();
       await act.done();
     } catch (e) {
-      Alert.alert(t("error"), e instanceof Error ? e.message : undefined);
+      say(t("error"), e instanceof Error ? e.message : undefined);
     } finally {
       setBusy(false);
     }
   };
   const end = () =>
-    Alert.alert(t("offerEnd"), t("offerEndAsk"), [
+    say(t("offerEnd"), t("offerEndAsk"), [
       { text: t("cancel"), style: "cancel" },
       { text: t("offerEndYes"), style: "destructive", onPress: () => run(() => act.end(o.id)) },
     ]);

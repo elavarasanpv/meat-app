@@ -11,6 +11,7 @@ import { CrashScreen, OfflineScreen } from "@/components/OfflineScreen";
 import { PushBridge } from "@/components/PushBridge";
 import { WebShell } from "@/components/WebShell";
 import { WebSafeArea } from "@/components/WebSafeArea";
+import { BakeryShopAsk } from "@/components/BakeryShopAsk";
 import { ExpandSheet } from "@/components/ExpandSheet";
 import { BrandSplash } from "@/components/BrandSplash";
 import { useSplashDone } from "@/store/splash";
@@ -113,6 +114,8 @@ export default function RootLayout() {
       </Stack>
       {/* the cart bar grows into this sheet; it lives here so it covers the tab bar too */}
       <ExpandSheet />
+      {/* bakery: adding from a second bakery is asked about first */}
+      {session ? <BakeryShopAsk /> : null}
       {/* no internet: the whole screen says so (over the sheet and the tab bar), until it is back */}
       <OfflineScreen />
       {/* web app only (nothing on the phone): Home Screen / notifications card, browser dialogs */}

@@ -32,6 +32,8 @@ export type OrderSummary = {
   cake_request_id?: string | null;
   vertical_type: "meat" | "grocery" | "bakery";
   dealer_id: string | null;
+  /** The checkout it came from: a bakery checkout at two bakeries makes two orders with the same one. */
+  group_id?: string | null;
   est_amount: number;
   final_amount: number | null;
   payment_mode: "cod" | "upi_on_delivery" | "prepaid_upi";
@@ -97,6 +99,8 @@ export type OrderDetail = Omit<OrderSummary, "order_items"> & {
     notes: string | null;
     /** Added by a shop offer at no charge. */
     is_free?: boolean;
+    /** The shop could not supply it: taken off the bill. */
+    unavailable?: boolean;
     /** Bakery: what the customer picked in each choice group, egg or eggless, and the words for the cake. */
     /** extra: rupees the choice added to each one; extra_minutes: time it added. Both left out when none. */
     choices?: { name: string; name_ta?: string | null; choice: string; choice_ta?: string | null; extra?: number; extra_minutes?: number }[] | null;
@@ -371,7 +375,8 @@ export type BakeryOrderBody = {
   addressId: string;
   slot: { startsAt: string; endsAt: string };
   paymentMode: "cod" | "upi_on_delivery";
-  items: { masterProductId: string; qty: number; notes?: string; choices?: Record<string, string>; eggChoice?: "egg" | "eggless"; cakeMessage?: string }[];
+  appCouponDealerId?: string;
+  items: { masterProductId: string; dealerId?: string; qty: number; notes?: string; choices?: Record<string, string>; eggChoice?: "egg" | "eggless"; cakeMessage?: string }[];
   /** A large or bulk order: the customer agreed it cannot be cancelled once the shop starts preparing it. */
   agreeNoCancel?: boolean;
 };
@@ -417,7 +422,7 @@ export function useCancelOrder() {
   });
 }
 
-const SUMMARY = "id,display_id,status,vertical_type,dealer_id,cake_request_id,est_amount,final_amount,payment_mode,created_at,delivery_slots(starts_at,ends_at),order_ratings(order_id),order_items(id,product_id,master_product_id,requested_kg,unit_price_per_kg,size,unavailable,products(name,name_ta,unit,image_path,base_price_per_kg,is_active),master_products(name,name_ta,unit,image_path,is_active,status,min_qty,qty_step))";
+const SUMMARY = "id,display_id,status,vertical_type,dealer_id,group_id,cake_request_id,est_amount,final_amount,payment_mode,created_at,delivery_slots(starts_at,ends_at),order_ratings(order_id),order_items(id,product_id,master_product_id,requested_kg,unit_price_per_kg,size,unavailable,products(name,name_ta,unit,image_path,base_price_per_kg,is_active),master_products(name,name_ta,unit,image_path,is_active,status,min_qty,qty_step))";
 
 /** Orders fetched per step of "My orders": about one screenful. */
 const ORDERS_PAGE = 5;
@@ -514,10 +519,10 @@ export function useOrder(id: string | undefined) {
     queryFn: async () => {
       // PostgREST rejects whitespace in select and duplicate embeds, so build it compact.
       const select = [
-        "id,display_id,status,vertical_type,is_quick,dealer_id,est_amount,final_amount,delivery_fee,discount_amount,payment_mode,created_at,rider_id,arrived_at,cancel_reason,cancel_until,pickup_lat,pickup_lng,price_state,price_change,advance_paid,cake_request_id",
+        "id,display_id,status,vertical_type,is_quick,dealer_id,group_id,est_amount,final_amount,delivery_fee,discount_amount,payment_mode,created_at,rider_id,arrived_at,cancel_reason,cancel_until,pickup_lat,pickup_lng,price_state,price_change,advance_paid,cake_request_id",
         "delivery_slots(starts_at,ends_at)",
         "addresses(label,address_text,landmark,lat,lng)",
-        "order_items(id,requested_kg,actual_kg,unit_price_per_kg,size,notes,is_free,choices,egg_choice,cake_message,products(name,name_ta,unit),master_products(name,name_ta,unit,pack_size))",
+        "order_items(id,requested_kg,actual_kg,unit_price_per_kg,size,notes,is_free,unavailable,choices,egg_choice,cake_message,products(name,name_ta,unit),master_products(name,name_ta,unit,pack_size))",
         "order_status_history(to_status,created_at)",
       ].join(",");
       const { data, error } = await supabase.from("orders").select(select).eq("id", id!).single();
@@ -525,6 +530,51 @@ export function useOrder(id: string | undefined) {
       return normaliseItems(data as unknown as OrderDetail);
     },
   });
+}
+
+/** One bakery's part of what the customer placed as one order. */
+export type OrderPart = { id: string; display_id: string; status: OrderStatus; amount: number; dealer_id: string | null; shopName: string | null };
+
+/** The bakeries' names of the customer's own bakery orders, by order id (empty on a server from before shops were shown). */
+export function useOrderShopNames(orderIds: string[]) {
+  const ids = [...orderIds].sort();
+  return useQuery({
+    // "v2": saved answers from before were Maps
+    queryKey: ["orders", "shopNames", "v2", ids.join(",")],
+    enabled: ids.length > 0,
+    staleTime: 10 * 60_000,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("order_shop_names", { p_orders: ids });
+      // A plain object, not a Map: the app saves its data on the phone as JSON, and a Map would come back broken after a restart.
+      if (error) return {} as Record<string, string>;
+      return Object.fromEntries((data as { order_id: string; shop_name: string }[]).map((r) => [r.order_id, r.shop_name])) as Record<string, string>;
+    },
+  });
+}
+
+/**
+ * The parts of a bakery order bought at two bakeries: inside, each bakery has
+ * its own order; the customer sees one. Empty for an order from one shop.
+ */
+export function useOrderParts(o: { id: string; vertical_type: string; group_id?: string | null } | undefined) {
+  const gid = o?.vertical_type === "bakery" ? o.group_id : null;
+  const rows = useQuery({
+    queryKey: ["orders", "parts", gid],
+    enabled: !!gid,
+    refetchInterval: 20_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.from("orders").select("id,display_id,status,est_amount,final_amount,dealer_id,order_items(count)").eq("group_id", gid!).order("display_id");
+      if (error) throw error;
+      return data as unknown as { id: string; display_id: string; status: OrderStatus; est_amount: number; final_amount: number | null; dealer_id: string | null; order_items?: { count: number }[] }[];
+    },
+  });
+  const list = (rows.data?.length ?? 0) > 1 ? rows.data! : [];
+  const names = useOrderShopNames(list.map((r) => r.id));
+  const parts: OrderPart[] = list.map((r) => ({ id: r.id, display_id: r.display_id, status: r.status, amount: Number(r.final_amount ?? r.est_amount), dealer_id: r.dealer_id, shopName: names.data?.[r.id] ?? null }));
+  // Lines across both bakeries' parts (null until loaded).
+  const items = list.length ? list.reduce((n, r) => n + Number(r.order_items?.[0]?.count ?? 0), 0) : null;
+  return { parts, total: parts.reduce((n, p) => n + p.amount, 0), items };
 }
 
 /** This order's place in the rider's remaining stops (null when it's next or not on a trip). */
@@ -539,7 +589,7 @@ export function useRiderQueue(id: string | undefined, live: boolean) {
 
 /** Phone to call the assigned rider — through the server, so it can be masked later. */
 export function useRiderContact(id: string | undefined, hasRider: boolean) {
-  return useQuery<{ name: string | null; phone: string | null; vehicle: string | null } | null>({
+  return useQuery<{ name: string | null; phone: string | null; vehicle: string | null; photoPath?: string | null } | null>({
     queryKey: ["orders", "rider-contact", id],
     enabled: !!id && hasRider,
     staleTime: 5 * 60_000,
@@ -580,7 +630,7 @@ export function useOrderRating(orderId: string | undefined, enabled = true) {
 export function useRateOrder(orderId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { rider?: { stars: number; note?: string | null; tags?: string[] } | null; app?: { stars: number; note?: string | null } | null; items: { orderItemId: string; stars: number; note?: string | null }[] }) =>
+    mutationFn: (body: { rider?: { stars: number; note?: string | null; tags?: string[] } | null; app?: { stars: number; note?: string | null } | null; shop?: { stars: number } | null; items: { orderItemId: string; stars: number; note?: string | null }[] }) =>
       api<{ ok: true }>(`/orders/${orderId}/rating`, { method: "POST", body }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["orders"] }); // the rating itself and "Rate order" on My orders

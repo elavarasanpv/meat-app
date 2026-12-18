@@ -1,5 +1,5 @@
 import { Linking } from "react-native";
-import { Alert } from "react-native";
+import { say } from "@/components/AppDialog";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
@@ -86,7 +86,7 @@ let backgroundOn = false;
 /** Explain before asking for "Allow all the time" (Play Store requires a clear disclosure). */
 function askBackgroundDisclosure(title: string, body: string): Promise<boolean> {
   return new Promise((resolve) =>
-    Alert.alert(title, body, [
+    say(title, body, [
       { text: "Not now", style: "cancel", onPress: () => resolve(false) },
       { text: "Continue", onPress: () => resolve(true) },
     ]),
@@ -94,7 +94,27 @@ function askBackgroundDisclosure(title: string, body: string): Promise<boolean> 
 }
 
 const BG_ASKED_KEY = "rider-bg-location-asked";
-let starting: Promise<"background" | "foreground" | "denied"> | null = null;
+export type GpsMode = "background" | "foreground" | "denied" | "disabled";
+let starting: Promise<GpsMode> | null = null;
+
+/** Can this phone give a position right now? "disabled": the phone's Location switch is off; "denied": the app is not allowed. */
+export async function gpsBlock(): Promise<"denied" | "disabled" | null> {
+  try {
+    if (!(await Location.hasServicesEnabledAsync())) return "disabled";
+    if ((await Location.getForegroundPermissionsAsync()).status !== "granted") return "denied";
+  } catch {
+    // can't tell: leave tracking alone
+  }
+  return null;
+}
+
+/**
+ * Tell the server the phone gives no location, so it stops using the last
+ * known spot: the rider then gets orders for their usual pincodes instead.
+ */
+export function reportLocationOff() {
+  api("/rider/location-off", { method: "POST", body: {} }).catch(() => {});
+}
 
 /**
  * Start (or retune) tracking. `onTrip` sends every 20 s; idle-online every 60 s.
@@ -111,9 +131,14 @@ export function startGps(onTrip: boolean, text: { title: string; body: string; n
   return starting;
 }
 
-async function doStart(onTrip: boolean, text: { title: string; body: string; notifTitle: string; notifBody: string }): Promise<"background" | "foreground" | "denied"> {
+async function doStart(onTrip: boolean, text: { title: string; body: string; notifTitle: string; notifBody: string }): Promise<GpsMode> {
   const fg = await Location.requestForegroundPermissionsAsync();
   if (fg.status !== "granted") return "denied";
+  // Allowed, but the phone's own Location switch is off: nothing would arrive.
+  if (!(await Location.hasServicesEnabledAsync().catch(() => true))) {
+    stopWatcher();
+    return "disabled";
+  }
   const interval = onTrip ? ON_TRIP_MS : IDLE_MS;
 
   // 1. Foreground right away.
@@ -171,8 +196,13 @@ async function doStart(onTrip: boolean, text: { title: string; body: string; not
  * more, open this app's settings page. On Android 11+ the background request
  * itself opens the page with "Allow all the time".
  */
-export async function fixLocationAccess(mode: "foreground" | "denied") {
+export async function fixLocationAccess(mode: "foreground" | "denied" | "disabled") {
   try {
+    if (mode === "disabled") {
+      // Android's own "Turn on location" dialog; it throws when the rider says no.
+      await Location.enableNetworkProviderAsync();
+      return;
+    }
     if (mode === "denied") {
       const fg = await Location.requestForegroundPermissionsAsync();
       if (fg.status === "granted") return;

@@ -3,6 +3,7 @@ import { SupabaseService } from "../supabase.service";
 import { PushService } from "../push/push.service";
 import { TRIP_BUFFER_MIN, slotSendAt } from "@thanjozmart/shared";
 import { RiderRingService } from "./rider-ring.service";
+import { groupOfOrder } from "../orders/group";
 
 const SWEEP_MS = 60_000;
 const IST = 5.5 * 3600_000;
@@ -198,6 +199,11 @@ export class BatchService implements OnModuleInit, OnModuleDestroy {
 
   private async attachNow(orderId: string, dealerId: string, slot: { starts_at: string; ends_at: string }) {
     try {
+      // Bought at two bakeries: its trip is the two parts together, not this shop's orders for the slot.
+      if (await groupOfOrder(this.db, orderId)) {
+        console.log(`[batch] order ${orderId.slice(0, 8)} is part of a two-bakery order, goes with its other part`);
+        return null;
+      }
       const rules = await this.rules(slot.starts_at, await this.verticalOf(dealerId));
       if (Date.now() >= new Date(slot.ends_at).getTime() - rules.releaseMin * 60_000) {
         console.log(`[batch] order ${orderId.slice(0, 8)} too close to the slot, goes alone`);

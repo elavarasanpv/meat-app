@@ -4,12 +4,14 @@ import { useRouter } from "expo-router";
 import { Header } from "@/components/Header";
 import { Icon, type IconName } from "@/components/Icon";
 import { StopCard } from "@/components/StopCard";
+import { TwoShopCard, twoShopPending } from "@/components/TwoShopCard";
 import { DeliverBanner } from "@/components/DeliverBanner";
 import { ComingUp } from "@/components/ComingUp";
 import { KIND, KindTag, kindOf } from "@/components/KindTag";
 import { usePullRefreshKeys } from "@/hooks/usePullRefresh";
 import { amountDue, collectGroups, useAcceptOffer, useRiderMe, useRiderSummary, useSetOnline, useSkippedOffers, useTasks, useUnskipOffer } from "@/hooks/useRider";
 import { navigateTo } from "@/lib/maps";
+import { useKeyboardScroll } from "@/hooks/useKeyboardScroll";
 import { useT, type TKey } from "@/i18n";
 import { Btn, Txt, useC } from "@/ui";
 
@@ -37,6 +39,7 @@ export default function RiderHome() {
   }, [me.data?.isOnline]);
 
   const s = summary.data;
+  const keys = useKeyboardScroll();
   const orders = tasks.data?.orders ?? [];
   const trip = tasks.data?.trip ?? null;
   // The next stop: lowest open sequence on the trip, else the first order to collect.
@@ -45,8 +48,13 @@ export default function RiderHome() {
       .filter((o) => o.status === "OUT_FOR_DELIVERY")
       .sort((a, b) => (trip?.trip_stops.find((x) => x.order_id === a.id)?.seq ?? 0) - (trip?.trip_stops.find((x) => x.order_id === b.id)?.seq ?? 0))[0] ??
     orders.find((o) => o.status === "RIDER_ASSIGNED");
+  // A two-bakery order with a part still at its bakery comes first, as one card.
+  const twoShop = twoShopPending(orders)[0];
+  const inTwoShop = new Set((twoShop ?? []).map((o) => o.id));
+  // Both parts collected: the other part rides along on the same stop.
+  const nextAlso = next?.group_id ? orders.filter((o) => o.id !== next.id && o.group_id === next.group_id && o.status === next.status) : [];
   // Accepted orders still at the shops, one pickup per shop: Home shows the first.
-  const pickups = collectGroups(orders);
+  const pickups = collectGroups(orders.filter((o) => !inTwoShop.has(o.id)));
   const pick = pickups[0];
   const pickLater = pickups.slice(1).reduce((n, g) => n + g.orders.length, 0);
 
@@ -63,7 +71,7 @@ export default function RiderHome() {
   return (
     <View style={{ flex: 1 }}>
       <Header title={me.data?.name ? `${t(greeting())}, ${me.data.name.split(" ")[0]}` : t(greeting())} sub={me.data?.vehicle ?? t("riderApp")} />
-      <ScrollView contentContainerStyle={{ padding: 16, paddingTop: 6, gap: 14, paddingBottom: 32 }} refreshControl={refresh}>
+      <ScrollView ref={keys.ref} onScroll={keys.onScroll} scrollEventThrottle={32} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingTop: 6, gap: 14, paddingBottom: 32 + keys.pad }} refreshControl={refresh}>
         <DeliverBanner orders={orders} onPress={() => router.push("/rider/tasks")} />
         <View style={{ padding: 16, borderRadius: 22, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, flexDirection: "row", alignItems: "center", gap: 12 }}>
           <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: c.tint, alignItems: "center", justifyContent: "center" }}>
@@ -102,7 +110,9 @@ export default function RiderHome() {
             </Pressable>
           ) : null}
         </View>
-        {next && next.status === "RIDER_ASSIGNED" && pick ? (
+        {twoShop ? (
+          <TwoShopCard parts={twoShop} />
+        ) : next && next.status === "RIDER_ASSIGNED" && pick ? (
           // Accepted but not collected yet: the next move is the shop, not the customer.
           <View style={{ borderRadius: 22, borderWidth: 2, borderColor: KIND[pick.kind].color, backgroundColor: c.surface, padding: 16, gap: 12 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
@@ -124,7 +134,7 @@ export default function RiderHome() {
             </View>
           </View>
         ) : next ? (
-          <StopCard o={next} stop={trip?.trip_stops.find((x) => x.order_id === next.id)} canReturn={false} />
+          <StopCard o={next} also={nextAlso} stop={trip?.trip_stops.find((x) => x.order_id === next.id)} canReturn={false} />
         ) : (
           <View style={{ padding: 28, borderRadius: 22, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, alignItems: "center", gap: 8 }}>
             <Icon name="bell" color={c.muted} size={28} />

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 
-export type RiderMe = { id: string; name: string | null; phone: string | null; vehicle: string | null; isOnline: boolean; cashBalance: number };
+export type RiderMe = { id: string; name: string | null; phone: string | null; vehicle: string | null; isOnline: boolean; cashBalance: number; /** Put up by the admin only. */ photoPath?: string | null };
 
 export type RiderOrderItem = {
   id: string;
@@ -41,7 +41,14 @@ export type RiderOrder = {
   /** Offers only: one shop's orders for one slot, taken together with one accept. */
   batch_id?: string | null;
   batch_size?: number;
+  /** A bakery order bought at two bakeries: its parts share this. One rider collects both and delivers them together. */
+  group_id?: string | null;
+  /** Offers only: how many parts the job has (2). */
+  group_size?: number;
 };
+
+/** A job that is the two parts of one order (two bakeries, one customer). */
+export const isTwoShop = (orders: RiderOrder[]) => orders.length > 1 && !!orders[0].group_id && orders.every((o) => o.group_id === orders[0].group_id);
 
 export type TripStop = {
   order_id: string;
@@ -142,7 +149,7 @@ export function collectGroups(orders: RiderOrder[], first?: string | null): Coll
 export function offerJobs(offers: RiderOrder[]): OfferJob[] {
   const jobs = new Map<string, OfferJob>();
   for (const o of offers) {
-    const key = o.batch_id && (o.batch_size ?? 1) > 1 ? o.batch_id : o.id;
+    const key = o.group_id && (o.group_size ?? 1) > 1 ? `g:${o.group_id}` : o.batch_id && (o.batch_size ?? 1) > 1 ? o.batch_id : o.id;
     const job = jobs.get(key);
     if (job) job.orders.push(o);
     else jobs.set(key, { key, first: o, orders: [o] });

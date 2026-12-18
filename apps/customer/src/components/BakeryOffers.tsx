@@ -105,6 +105,8 @@ function OfferCard({ offer: o, width }: { offer: GroceryOffer; width: number }) 
     : t("go_nextSub", { min: o.min_order ?? 0, max: o.max_discount ?? 0 });
   const days = Math.ceil((new Date(o.ends_at).getTime() - Date.now()) / 86_400_000);
   const opens = many || (o.kind !== "next_order" && !!o.master_product_id);
+  // Whose offer: Thanjozmart's (it pays), or the bakery's own.
+  const giver = o.paid_by === "app" ? t("bk_offerByApp") : o.dealer_name ? t("bk_offerBy", { name: o.dealer_name }) : null;
   const H = 150;
   const seal = sealWords(o, t("free"));
   const plate = H - 18;
@@ -113,7 +115,7 @@ function OfferCard({ offer: o, width }: { offer: GroceryOffer; width: number }) 
     <View style={{ width, height: H, borderRadius: 22, backgroundColor: look.side, shadowColor: "#4A2614", shadowOpacity: 0.16, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 3 }}>
       <Pressable
         disabled={!opens}
-        onPress={() => router.push(many ? `/bakery/list?offer=${o.id}` : `/bakery/item/${o.master_product_id}`)}
+        onPress={() => router.push(many ? `/bakery/list?offer=${o.id}` : `/bakery/item/${o.master_product_id}${o.dealer_id ? `_${o.dealer_id}` : ""}`)}
         accessibilityRole={opens ? "button" : "text"}
         accessibilityLabel={`${words.headline}. ${sub}`}
         style={({ pressed }) => ({ flex: 1, borderRadius: 22, overflow: "hidden", backgroundColor: look.side, opacity: pressed ? 0.94 : 1 })}
@@ -142,7 +144,7 @@ function OfferCard({ offer: o, width }: { offer: GroceryOffer; width: number }) 
           <View style={{ gap: 2 }}>
             <AppText variant="title" color="#FFFFFF" numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.7} style={{ fontSize: 21, lineHeight: 25 }}>{words.headline}</AppText>
             {sub ? <AppText variant="label" color="rgba(255,255,255,0.85)" numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 16 }}>{sub}</AppText> : null}
-            <AppText variant="caption" color="rgba(255,255,255,0.65)" numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14 }}>{days <= 1 ? t("go_endsToday") : t("go_endsIn", { n: days })}</AppText>
+            <AppText variant="caption" color="rgba(255,255,255,0.65)" numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14 }}>{giver ? `${giver} · ` : ""}{days <= 1 ? t("go_endsToday") : t("go_endsIn", { n: days })}</AppText>
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
             {opens ? (

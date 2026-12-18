@@ -13,7 +13,8 @@ import { Photo } from "@/components/Photo";
 import { ProductPhoto } from "@/components/ProductPhoto";
 import { sourceIsCutout } from "@/lib/photo";
 import { ErrorState, Skeleton } from "@/components/States";
-import { alsoNeed, clock, comboView, fromShelf, groupProducts, makeMinutes, maxQtyOf, prepWords, priceOf, productOf, useBakeryCatalog, useBakeryCategories, useBakeryTags, type BakeryItem } from "@/hooks/useBakery";
+import { alsoNeed, clock, comboView, fromShelf, groupProducts, makeMinutes, maxQtyOf, prepWords, priceOf, productOf, useBakeryCatalog, useBakeryCategories, useBakeryTags, type BakeryItem, useBakeryShops } from "@/hooks/useBakery";
+import { SoldBy } from "@/components/BakeryShops";
 import { useBakeryBasket } from "@/hooks/useBakeryBasket";
 import { useGroceryItem } from "@/hooks/useGrocery";
 import { useKeyboardHeight } from "@/hooks/useKeyboard";
@@ -55,13 +56,14 @@ export default function BakeryItemScreen() {
   const cats = useBakeryCategories();
   const tags = useBakeryTags();
   const basket = useBakeryBasket();
+  const shops = useBakeryShops(pincode);
   const product = useMemo(() => productOf(catalog.data, id), [catalog.data, id]);
 
   // The size in front: the one the page was opened for while it is in stock, else the first that is.
   const [sizeId, setSizeId] = useState<string | null>(null);
-  const size = product?.sizes.find((s) => s.master_product_id === sizeId) ?? (product ? (product.sizes.find((s) => s.master_product_id === id && s.in_stock) ?? product.sizes.find((s) => s.in_stock) ?? product.lead) : undefined);
+  const size = product?.sizes.find((s) => s.id === sizeId) ?? (product ? (product.sizes.find((s) => (s.id === id || s.master_product_id === id) && s.in_stock) ?? product.sizes.find((s) => s.in_stock) ?? product.lead) : undefined);
   const detail = useGroceryItem(size?.master_product_id);
-  const line = size ? basket.inCart.get(size.master_product_id) : undefined;
+  const line = size ? basket.inCart.get(size.id) : undefined;
 
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [egg, setEgg] = useState<"egg" | "eggless" | undefined>(undefined);
@@ -78,7 +80,7 @@ export default function BakeryItemScreen() {
   const slidingTo = useRef<number | null>(null);
 
   // Opening a size that is already in the basket shows what was picked for it; a new size keeps the picks made so far.
-  const sizeKey = size?.master_product_id;
+  const sizeKey = size?.id;
   useEffect(() => {
     if (!line) return void setQty(1);
     setChoices(line.choices ?? {});
@@ -89,8 +91,9 @@ export default function BakeryItemScreen() {
 
   const others = useMemo(() => {
     if (!product || !catalog.data) return { need: [], alike: [] };
-    const skip = new Set([...basket.items.map((i) => i.productId), ...product.sizes.map((s) => s.master_product_id)]);
-    const need = alsoNeed(catalog.data, cats.data, tags.data, [product.lead.tag_ids, ...basket.items.map((i) => i.tagIds)], skip);
+    const skip = new Set([...basket.items.map((i) => i.productId), ...product.sizes.map((s) => s.id)]);
+    // "You might also need" comes from this product's own bakery, so adding one never starts another order.
+    const need = alsoNeed(catalog.data, cats.data, tags.data, [product.lead.tag_ids, ...basket.items.map((i) => i.tagIds)], skip, 10, product.lead.dealer_id ? new Set([product.lead.dealer_id]) : undefined);
     const shown = new Set(need.map((p) => p.key));
     const alike = groupProducts(catalog.data.filter((r) => r.category_id && r.category_id === product.lead.category_id && r.in_stock)).filter((p) => p.key !== product.key && !shown.has(p.key)).slice(0, 10);
     return { need, alike };
@@ -242,6 +245,9 @@ export default function BakeryItemScreen() {
                 </View>
               </View>
 
+              {/* Whose it is */}
+              {size.dealer_id && size.dealer_name ? <SoldBy dealerId={size.dealer_id} name={size.dealer_name} shop={shops.data?.find((s) => s.dealer_id === size.dealer_id)} /> : null}
+
               {/* When it can be ready */}
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                 {later ? <Pill text={t("bk_soldOutToday")} bg={c.tint} fg={c.primary} /> : null}
@@ -315,17 +321,17 @@ export default function BakeryItemScreen() {
                   <AppText variant="subtitle">{t(allWeights ? "bk_selectWeight" : "bk_selectSize")}</AppText>
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                     {product.sizes.map((s) => {
-                      const sel = s.master_product_id === size.master_product_id;
+                      const sel = s.id === size.id;
                       return (
-                        <Pressable key={s.master_product_id} onPress={() => { setSizeId(s.master_product_id); goPhoto(0, false); }} disabled={!s.in_stock} accessibilityRole="radio" accessibilityState={{ selected: sel, disabled: !s.in_stock }} style={[chip(sel, !s.in_stock), { minWidth: 76 }]}>
+                        <Pressable key={s.id} onPress={() => { setSizeId(s.id); goPhoto(0, false); }} disabled={!s.in_stock} accessibilityRole="radio" accessibilityState={{ selected: sel, disabled: !s.in_stock }} style={[chip(sel, !s.in_stock), { minWidth: 76 }]}>
                           <AppText variant="bodyBold" color={sel ? "#FFFFFF" : c.ink} style={{ fontSize: 14 }}>{s.pack_size ?? s.name}</AppText>
                           <AppText variant="caption" muted={!sel} color={sel ? "rgba(255,255,255,0.85)" : undefined} style={{ fontSize: 11.5, lineHeight: 15 }}>{s.in_stock ? `₹${s.selling_price}` : t("outOfStock")}</AppText>
                           {s.in_stock && !s.is_combo && (s.prep_minutes ?? 0) > 0 && Number(s.ready_qty ?? 0) > 0 ? (
                             <AppText variant="label" color={sel ? "#FFFFFF" : c.successText} numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14 }}>{t("bk_readyNow")}</AppText>
                           ) : null}
-                          {basket.qtyOf(s.master_product_id) > 0 ? (
+                          {basket.qtyOf(s.id) > 0 ? (
                             <View style={{ position: "absolute", top: -7, right: -7, minWidth: 20, height: 20, paddingHorizontal: 4, borderRadius: 10, borderWidth: 1.5, borderColor: c.surface, backgroundColor: c.primary, alignItems: "center", justifyContent: "center" }}>
-                              <AppText variant="label" color="#FFFFFF" style={{ fontSize: 10, lineHeight: 13 }}>{basket.qtyOf(s.master_product_id)}</AppText>
+                              <AppText variant="label" color="#FFFFFF" style={{ fontSize: 10, lineHeight: 13 }}>{basket.qtyOf(s.id)}</AppText>
                             </View>
                           ) : null}
                         </Pressable>

@@ -1,3 +1,4 @@
+import { useAppCoupon } from "@/store/shopAsk";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 import { AppText } from "./AppText";
@@ -28,9 +29,10 @@ export function useBill(pincode?: string, addressId?: string) {
   // Grocery: the shop offers on this basket (free items, the customer's own coupon, what the order earns).
   const chosen = useSelectedAddress();
   // Bakery shops make the same kinds of offer; its quote also carries the eggless charge and bulk prices.
-  const shopOffers = useGroceryQuote(addressId ?? chosen?.id, items, vertical !== "meat", vertical === "bakery" ? "bakery" : "grocery").data;
+  const appAt = useAppCoupon((s) => s.dealerId);
+  const shopOffers = useGroceryQuote(addressId ?? chosen?.id, items, vertical !== "meat", vertical === "bakery" ? "bakery" : "grocery", vertical === "bakery" ? appAt : null).data;
   const gq = vertical !== "meat" && items.length > 0 ? shopOffers : undefined;
-  const discount = vertical === "meat" ? quote.data?.discount ?? 0 : Math.min(gq?.coupon?.discount ?? 0, totals.itemTotal);
+  const discount = vertical === "meat" ? quote.data?.discount ?? 0 : Math.min(gq?.discount ?? gq?.coupon?.discount ?? 0, totals.itemTotal);
   // quickFee: set by the checkout when the customer picks quick delivery (null = a normal slot).
   return { ...totals, vertical, discount, quickFee: null as number | null, toPay: totals.itemTotal - discount + totals.delivery, quote: vertical === "meat" ? quote.data : undefined, quoting: vertical === "meat" && quote.isFetching, shopOffers: gq };
 }
@@ -41,6 +43,8 @@ export function BillSummary({ bill, beforeBill }: { bill: ReturnType<typeof useB
   const t = useT();
   const q = bill.quote;
   const row = { flexDirection: "row", justifyContent: "space-between", alignItems: "center" } as const;
+  const two = bill.parts.length > 1;
+  const short = bill.parts.find((p) => p.belowMin);
   return (
     <View style={{ gap: 12 }}>
       {bill.vertical === "meat" && <CouponCard quote={q} quoting={bill.quoting} />}
@@ -67,25 +71,37 @@ export function BillSummary({ bill, beforeBill }: { bill: ReturnType<typeof useB
             <AppText variant="bodyBold" color={c.success} style={{ fontSize: 13 }}>− ₹ {bill.discount}</AppText>
           </View>
         )}
-        <View style={row}>
-          <AppText variant="caption" muted>{t("deliveryFee")}</AppText>
-          {bill.firstFree ? (
-            <AppText variant="caption" color={c.successText}>{t("free")}</AppText>
-          ) : bill.delivery === 0 && bill.freeAbove != null && bill.itemTotal >= bill.freeAbove ? (
-            <AppText variant="caption" color={c.successText}>{t("freeAbove", { n: bill.freeAbove })}</AppText>
-          ) : bill.delivery === 0 ? (
-            <AppText variant="caption" color={c.successText}>{t("free")}</AppText>
-          ) : (
-            <AppText variant="bodyBold" style={{ fontSize: 13 }}>₹ {bill.delivery}</AppText>
-          )}
-        </View>
+        {/* Two bakeries: each part is its own order, with its own delivery charge */}
+        {two ? (
+          bill.parts.map((p) => (
+            <View key={p.dealerId} style={row}>
+              <AppText variant="caption" muted numberOfLines={1} style={{ flex: 1 }}>{t("deliveryFee")} · {p.dealerName}</AppText>
+              {p.delivery === 0 ? <AppText variant="caption" color={c.successText}>{t("free")}</AppText> : <AppText variant="bodyBold" style={{ fontSize: 13 }}>₹ {p.delivery}</AppText>}
+            </View>
+          ))
+        ) : (
+          <View style={row}>
+            <AppText variant="caption" muted>{t("deliveryFee")}</AppText>
+            {bill.firstFree ? (
+              <AppText variant="caption" color={c.successText}>{t("free")}</AppText>
+            ) : bill.delivery === 0 && bill.freeAbove != null && bill.itemTotal >= bill.freeAbove ? (
+              <AppText variant="caption" color={c.successText}>{t("freeAbove", { n: bill.freeAbove })}</AppText>
+            ) : bill.delivery === 0 ? (
+              <AppText variant="caption" color={c.successText}>{t("free")}</AppText>
+            ) : (
+              <AppText variant="bodyBold" style={{ fontSize: 13 }}>₹ {bill.delivery}</AppText>
+            )}
+          </View>
+        )}
         {bill.quickFee != null ? (
           <View style={row}>
             <AppText variant="caption" muted style={{ flex: 1 }}>{t("quickDelivery")}</AppText>
             {bill.quickFee > 0 ? <AppText variant="bodyBold" style={{ fontSize: 13 }}>₹ {bill.quickFee}</AppText> : <AppText variant="caption" color={c.successText}>{t("free")}</AppText>}
           </View>
         ) : null}
-        {bill.firstFree ? (
+        {two ? (
+          <AppText variant="caption" muted style={{ lineHeight: 16 }}>{t("bk_twoShopsNote", { a: bill.parts[0].dealerName, b: bill.parts[1].dealerName })}</AppText>
+        ) : bill.firstFree ? (
           <AppText variant="caption" color={c.successText} style={{ lineHeight: 16 }}>{t("firstOrderFree")}</AppText>
         ) : bill.delivery > 0 && bill.freeAbove != null && !bill.belowMin ? (
           <AppText variant="caption" color={c.price} style={{ lineHeight: 16 }}>{t("addMoreFree", { n: bill.freeAbove - bill.itemTotal })}</AppText>
@@ -101,7 +117,7 @@ export function BillSummary({ bill, beforeBill }: { bill: ReturnType<typeof useB
           </View>
         )}
         {bill.belowMin && (
-          <AppText variant="caption" color={c.danger} style={{ lineHeight: 16 }}>{t("addMoreToOrder", { n: bill.minOrder - bill.itemTotal, min: bill.minOrder })}</AppText>
+          <AppText variant="caption" color={c.danger} style={{ lineHeight: 16 }}>{two && short ? t("bk_shopMin", { name: short.dealerName, n: bill.minOrder - short.itemTotal, min: bill.minOrder }) : t("addMoreToOrder", { n: bill.minOrder - bill.itemTotal, min: bill.minOrder })}</AppText>
         )}
         <AppText variant="caption" muted style={{ lineHeight: 16 }}>{t(bill.vertical === "grocery" ? "groceryNote" : bill.vertical === "bakery" ? "bk_billNote" : "weightNote")}</AppText>
       </View>

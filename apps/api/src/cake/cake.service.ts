@@ -1,3 +1,4 @@
+import { ImagesService } from "../images/images.service";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { randomInt, randomUUID } from "node:crypto";
 import * as bcrypt from "bcryptjs";
@@ -31,6 +32,10 @@ const TOO_LATE_MIN = 120;
 const ADMIN_ALERT_MIN = 6 * 60;
 /** Requests one customer can have open at a time. */
 const MAX_OPEN = 3;
+/** A bakery is asked to say yes or no only in these hours (Indian time); a request sent at night starts its wait in the morning. */
+const OFFER_HOURS = { from: 7, until: 22 };
+/** How long a bakery has to say yes or no, when the admin has not set it. */
+const OFFER_MIN = 20;
 
 type Row = Record<string, unknown> & {
   id: string;
@@ -50,6 +55,11 @@ type Row = Record<string, unknown> & {
   rounds: number;
   advance_proof: string | null;
   order_id: string | null;
+  /** 'chosen' (the customer picked the bakery) or 'priority' (bakery by bakery, in the admin's order). */
+  route?: string;
+  /** When the bakery it is with said yes; null while it is still being asked. */
+  taken_at?: string | null;
+  offer_until?: string | null;
 };
 type Actor = "customer" | "shop" | "admin" | "system";
 type Shop = { id: string; profile_id: string; shop_name: string; store_type: string | null; custom_cakes: boolean; upi_id: string | null; upi_name: string | null; custom_notice_hours: number; custom_reply_hours: number; is_active: boolean };
@@ -73,6 +83,9 @@ const kg = (n: unknown) => `${Number(n)} kg`;
  * (create_cake_order). There is no payment gateway: the app never touches the
  * money, it only keeps the screenshot and the bakery's word.
  */
+/** shop_priority.pincode of the general order (one order of the bakeries for everywhere). */
+const ALL_AREAS = "*";
+
 @Injectable()
 export class CakeService implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setInterval>;
@@ -83,6 +96,7 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
     private readonly push: PushService,
     private readonly slots: SlotsService,
     private readonly batch: BatchService,
+    private readonly images: ImagesService,
   ) {}
 
   private get db() {
@@ -219,6 +233,13 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
       roundsLeft: Math.max(0, CAKE_MAX_ROUNDS - r.rounds),
       changeNote: r.change_note ?? null,
       replyBy: r.reply_by ?? null,
+      /** How it travels: to the bakery the customer picked, or bakery by bakery in the admin's order. */
+      route: (r.route as string | undefined) ?? "chosen",
+      /** The bakery it is with has said yes (false: it is still being asked, until offerUntil). */
+      taken: !("taken_at" in r) || r.taken_at != null,
+      offerUntil: r.offer_until ?? null,
+      /** The bakery the customer picked could not take it: the request can go to the other bakeries. */
+      canReroute: who === "customer" && r.status === "declined" && r.route === "chosen" && !r.order_id && r.closed_reason !== "rerouted",
       advanceProof: who === "customer" || who === "shop" || who === "admin" ? proof : null,
       advanceSentAt: r.advance_sent_at ?? null,
       advanceProblem: r.advance_problem ?? null,
@@ -250,6 +271,8 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
       rounds: r.rounds,
       changeNote: r.change_note ?? null,
       replyBy: r.reply_by ?? null,
+      taken: !("taken_at" in r) || r.taken_at != null,
+      offerUntil: r.offer_until ?? null,
       orderId: r.order_id,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
@@ -289,12 +312,125 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
     if (!a) throw new NotFoundException("Address not found");
     const { data: shops, error } = await this.db.from("dealers").select(SHOP_COLS).eq("store_type", "bakery").eq("is_active", true).eq("custom_cakes", true).not("upi_id", "is", null);
     if (error) throw new BadRequestException(error.message);
-    const out: { id: string; name: string; noticeHours: number; replyHours: number }[] = [];
+    const out: { id: string; name: string; noticeHours: number; replyHours: number; recommended: boolean }[] = [];
     for (const s of (shops ?? []) as Shop[]) {
       const { data: serves } = await this.db.rpc("dealer_serves", { p_dealer: s.id, p_pincode: a.pincode, p_lat: a.lat, p_lng: a.lng });
-      if (serves) out.push({ id: s.id, name: s.shop_name, noticeHours: s.custom_notice_hours, replyHours: s.custom_reply_hours });
+      if (serves) out.push({ id: s.id, name: s.shop_name, noticeHours: s.custom_notice_hours, replyHours: s.custom_reply_hours, recommended: false });
     }
+    // In the admin's general order; the bakeries not on the list after them, by name.
+    const { data: pr } = await this.db.from("shop_priority").select("dealer_id, rank").eq("pincode", ALL_AREAS);
+    const rank = new Map((pr ?? []).map((p) => [p.dealer_id as string, Number(p.rank)]));
+    out.sort((x, y) => (rank.get(x.id) ?? 1e9) - (rank.get(y.id) ?? 1e9) || x.name.localeCompare(y.name));
+    if (out[0]) out[0].recommended = true;
     return out;
+  }
+
+  /** Until when a bakery asked now has to say yes or no. Asked at night, its time starts in the morning. */
+  private async offerUntil(from = new Date()): Promise<string> {
+    const { data: v } = await this.db.from("verticals").select("cake_offer_minutes").eq("type", "bakery").maybeSingle();
+    const min = Number((v as { cake_offer_minutes?: number } | null)?.cake_offer_minutes ?? OFFER_MIN);
+    const ist = new Date(from.getTime() + 5.5 * 3600_000);
+    const hour = ist.getUTCHours();
+    let start = from.getTime();
+    if (hour < OFFER_HOURS.from || hour >= OFFER_HOURS.until) {
+      const morning = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + (hour >= OFFER_HOURS.until ? 1 : 0), OFFER_HOURS.from) - 5.5 * 3600_000;
+      start = morning;
+    }
+    return new Date(start + min * 60_000).toISOString();
+  }
+
+  /** Ask a bakery: it has until offer_until to say yes or no. Kept in cake_request_offers. */
+  private async ask(r: Row, first: boolean) {
+    await this.db.from("cake_request_offers").insert({ request_id: r.id, dealer_id: r.dealer_id });
+    const what = `${r.flavour}, ${kg(r.weight_kg)} · ${whenText(r.need_start, r.need_end)}`;
+    void this.tellShop(r, {
+      title: "New custom cake request",
+      body: `${r.display_id} · ${what}. Open it and say if you can make it.`,
+      ta: { title: "புதிய கஸ்டம் கேக் கோரிக்கை", body: `${r.display_id} · ${what}. திறந்து, செய்ய முடியுமா என்று சொல்லுங்கள்.` },
+    });
+    if (!first) await this.event(r.id, "system", "passed", null, { dealerId: r.dealer_id });
+  }
+
+  /** The answer of the bakery the request is with, written on its line in cake_request_offers. */
+  private async answer(r: Row, answer: "accepted" | "rejected" | "missed" | "passed", note?: string | null) {
+    await this.db.from("cake_request_offers").update({ answer, answered_at: new Date().toISOString(), note: note || null }).eq("request_id", r.id).eq("dealer_id", r.dealer_id).is("answer", null);
+  }
+
+  /**
+   * The bakery the request was with said no, or did not answer. By the admin's
+   * order: the next bakery that takes custom cakes here and has not been asked
+   * is asked; with none left the request is closed. A bakery the customer
+   * picked: the request is closed, and the customer can send it on to the others.
+   */
+  private async passOn(r: Row, why: "rejected" | "missed", note?: string | null) {
+    const from = await this.shop(r.dealer_id);
+    if (r.route === "priority") {
+      const [{ data: asked }, shops] = await Promise.all([this.db.from("cake_request_offers").select("dealer_id").eq("request_id", r.id), this.shopsFor(r.customer_id, r.address_id).catch(() => [])]);
+      const done = new Set((asked ?? []).map((x) => x.dealer_id as string));
+      const next = shops.find((s) => !done.has(s.id) && Date.parse(r.need_start) >= Date.now() + Math.min(s.noticeHours * 3600_000, TOO_LATE_MIN * 60_000));
+      if (next) {
+        const x = await this.move(r.id, ["sent"], { dealer_id: next.id, offer_until: await this.offerUntil(), taken_at: null, reply_by: null, price: null, advance: null, shop_note: null, quoted_at: null, deliver_start: null, deliver_end: null });
+        await this.ask(x, false);
+        return x;
+      }
+    }
+    const chosen = r.route !== "priority";
+    const x = await this.move(r.id, ["sent"], { status: "declined", offer_until: null, closed_reason: chosen ? note || (why === "missed" ? "no_reply" : "declined") : "no_bakery", closed_at: new Date().toISOString() });
+    await this.event(r.id, why === "missed" ? "system" : "shop", "declined", note);
+    this.tellCustomer(x, chosen
+      ? {
+          title: `Sorry, ${from.shop_name} cannot take this cake`,
+          body: `${r.display_id}${note ? ` · "${note.slice(0, 80)}"` : ""}. Open it to send the same request to other bakeries.`,
+          ta: { title: `மன்னிக்கவும், ${from.shop_name} இந்தக் கேக்கை எடுக்க முடியாது`, body: `${r.display_id}. இதே கோரிக்கையை மற்ற பேக்கரிகளுக்கு அனுப்ப திறக்கவும்.` },
+        }
+      : {
+          title: "Sorry, no bakery could take this cake",
+          body: `${r.display_id} · We asked the bakeries near you and none can make it for that time. You can send a new request for another time.`,
+          ta: { title: "மன்னிக்கவும், எந்த பேக்கரியாலும் இந்தக் கேக்கை எடுக்க முடியவில்லை", body: `${r.display_id} · அருகிலுள்ள பேக்கரிகளிடம் கேட்டோம்; அந்த நேரத்திற்கு யாராலும் செய்ய முடியவில்லை. வேறு நேரத்திற்கு புதிய கோரிக்கை அனுப்பலாம்.` },
+        });
+    return x;
+  }
+
+  /** The customer sends a request its chosen bakery could not take to the other bakeries, in the admin's order. */
+  async reroute(customerId: string, id: string) {
+    const before = await this.own(customerId, id);
+    if (before.status !== "declined" || before.route !== "chosen" || before.order_id) throw new ConflictException("This request cannot be sent to other bakeries.");
+    if (Date.parse(before.need_start) - Date.now() < TOO_LATE_MIN * 60_000) throw new ConflictException("The delivery time is too near now. Please send a new request for a later time.");
+    const [{ data: asked }, shops] = await Promise.all([this.db.from("cake_request_offers").select("dealer_id").eq("request_id", id), this.shopsFor(customerId, before.address_id)]);
+    const done = new Set([before.dealer_id, ...(asked ?? []).map((x) => x.dealer_id as string)]);
+    const next = shops.find((s) => !done.has(s.id));
+    if (!next) throw new ConflictException("Sorry, there is no other bakery that takes custom cakes for your address right now.");
+    const x = await this.move(id, ["declined"], { status: "sent", route: "priority", dealer_id: next.id, offer_until: await this.offerUntil(), taken_at: null, reply_by: null, closed_reason: null, closed_at: null, price: null, advance: null, shop_note: null, quoted_at: null, deliver_start: null, deliver_end: null });
+    await this.event(id, "customer", "rerouted");
+    await this.ask(x, false);
+    return this.view(x, "customer");
+  }
+
+  /** The bakery says yes: the request is its own now, to reply to with a price. */
+  async take(dealerId: string, id: string) {
+    const before = await this.theirs(dealerId, id);
+    if (before.status !== "sent") throw new ConflictException("This request is not waiting for your answer.");
+    if (before.taken_at == null) {
+      const shop = await this.shop(dealerId);
+      const r = await this.move(id, ["sent"], { taken_at: new Date().toISOString(), offer_until: null, reply_by: new Date(Date.now() + shop.custom_reply_hours * 3600_000).toISOString() });
+      await this.answer(r, "accepted");
+      await this.event(id, "shop", "taken");
+      this.tellCustomer(r, {
+        title: `${shop.shop_name} is looking at your cake`,
+        body: `${r.display_id} · The bakery has taken your request and will reply with its price.`,
+        ta: { title: `${shop.shop_name} உங்கள் கேக்கைப் பார்க்கிறது`, body: `${r.display_id} · பேக்கரி உங்கள் கோரிக்கையை ஏற்றது; விலையுடன் பதில் சொல்லும்.` },
+      });
+    }
+    return this.shopDetail(dealerId, id);
+  }
+
+  /** The bakery says no before taking it: the request goes on (see passOn). */
+  async reject(dealerId: string, id: string, note?: string | null) {
+    const before = await this.theirs(dealerId, id);
+    if (before.status !== "sent" || before.taken_at != null) throw new ConflictException("This request is not waiting for your answer.");
+    await this.answer(before, "rejected", note);
+    await this.passOn(before, "rejected", note);
+    return { ok: true };
   }
 
   /** The delivery times a customer can ask this bakery for. */
@@ -307,8 +443,9 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
 
   async create(customerId: string, input: CakeRequestInput) {
     const mine = await this.shopsFor(customerId, input.addressId);
-    const shop = mine.find((s) => s.id === input.dealerId);
-    if (!shop) throw new ConflictException("This bakery does not take custom cake orders for your address right now.");
+    // The bakery the customer picked; with none picked, the first in the admin's order that can make it in time.
+    const shop = input.dealerId ? mine.find((s) => s.id === input.dealerId) : (mine.find((s) => Date.parse(input.slot.startsAt) >= Date.now() + s.noticeHours * 3600_000) ?? mine[0]);
+    if (!shop) throw new ConflictException(input.dealerId ? "Sorry, this bakery does not take custom cake orders for your address right now." : "Sorry, no bakery takes custom cake orders for your address right now.");
     await this.checkTime(input.slot, shop.noticeHours);
     const { count } = await this.db.from("cake_requests").select("id", { count: "exact", head: true }).eq("customer_id", customerId).in("status", CAKE_REQUEST_OPEN);
     if ((count ?? 0) >= MAX_OPEN) throw new ConflictException("You already have custom cake requests waiting. Please finish or cancel one first.");
@@ -321,7 +458,9 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
       .insert({
         id,
         customer_id: customerId,
-        dealer_id: input.dealerId,
+        dealer_id: shop.id,
+        route: input.dealerId ? "chosen" : "priority",
+        offer_until: await this.offerUntil(),
         address_id: input.addressId,
         flavour: input.flavour,
         weight_kg: input.weightKg,
@@ -332,19 +471,13 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
         photos,
         need_start: new Date(input.slot.startsAt).toISOString(),
         need_end: new Date(input.slot.endsAt).toISOString(),
-        reply_by: new Date(Date.now() + shop.replyHours * 3600_000).toISOString(),
       })
       .select("*")
       .single();
     if (error) throw new BadRequestException(error.message);
     const r = data as Row;
     await this.event(r.id, "customer", "sent", input.note, { flavour: input.flavour, weightKg: input.weightKg, slot: input.slot });
-    const what = `${input.flavour}, ${kg(input.weightKg)} · ${whenText(r.need_start, r.need_end)}`;
-    void this.tellShop(r, {
-      title: "New custom cake request",
-      body: `${r.display_id} · ${what}. Open to see the design and reply with your price.`,
-      ta: { title: "புதிய கஸ்டம் கேக் கோரிக்கை", body: `${r.display_id} · ${what}. டிசைனைப் பார்த்து உங்கள் விலையைச் சொல்லுங்கள்.` },
-    });
+    await this.ask(r, true);
     return this.view(r, "customer");
   }
 
@@ -536,8 +669,11 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
     if (other) await this.checkTime(other, 0, true);
     const start = other?.startsAt ?? before.need_start;
     if (Date.parse(start) < Date.now() + TOO_LATE_MIN * 60_000) throw new ConflictException("That delivery time is too near. Please pick a later time.");
+    // A reply with a price is a yes (a bakery app from before the Accept button).
+    if (before.status === "sent" && before.taken_at == null && "taken_at" in before) await this.answer(before, "accepted");
     const r = await this.move(id, ["sent", "quoted"], {
       status: "quoted",
+      ...("taken_at" in before && before.taken_at == null ? { taken_at: new Date().toISOString(), offer_until: null } : {}),
       price: input.price,
       advance: input.advance,
       deliver_start: other ? new Date(other.startsAt).toISOString() : null,
@@ -560,6 +696,11 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
   async decline(dealerId: string, id: string, note?: string | null) {
     const before = await this.theirs(dealerId, id);
     if (!["sent", "quoted"].includes(before.status)) throw new ConflictException("This request cannot be declined now.");
+    // Not taken yet: a no, and the request goes on to the next bakery.
+    if (before.status === "sent" && "taken_at" in before && before.taken_at == null) {
+      await this.reject(dealerId, id, note);
+      return this.view(await this.row(id), "shop");
+    }
     const r = await this.move(id, ["sent", "quoted"], { status: "declined", closed_reason: note || "declined", closed_at: new Date().toISOString() });
     await this.event(id, "shop", "declined", note);
     this.tellCustomer(r, {
@@ -636,8 +777,124 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
     else if (status) q = q.eq("status", status);
     const { data, error } = await q;
     if (error) throw new BadRequestException(error.message);
-    const { data: shops } = await this.db.from("dealers").select(SHOP_COLS).eq("store_type", "bakery").order("shop_name");
-    return { requests: await this.cards((data ?? []) as Row[]), bakeries: ((shops ?? []) as Shop[]).map((s) => ({ id: s.id, name: s.shop_name, isActive: s.is_active, ...this.settingsOf(s) })) };
+    const { data: shops } = await this.db.from("dealers").select(`${SHOP_COLS}, cover_path, about`).eq("store_type", "bakery").order("shop_name");
+    const ids = (shops ?? []).map((s) => s.id as string);
+    const [{ data: photos }, { data: offers }] = await Promise.all([
+      ids.length ? this.db.from("dealer_photos").select("id, dealer_id, path").in("dealer_id", ids).order("sort").order("created_at") : Promise.resolve({ data: [] as { id: string; dealer_id: string; path: string }[] }),
+      ids.length ? this.db.from("cake_request_offers").select("dealer_id, answer").in("dealer_id", ids).gte("offered_at", new Date(Date.now() - 90 * 86400_000).toISOString()) : Promise.resolve({ data: [] as { dealer_id: string; answer: string | null }[] }),
+    ]);
+    // How each bakery answered the requests it was asked, in the last 90 days.
+    const stat = (id: string) => {
+      const mine = (offers ?? []).filter((o) => o.dealer_id === id);
+      const n = (a: string) => mine.filter((o) => o.answer === a).length;
+      return { asked: mine.length, accepted: n("accepted"), rejected: n("rejected"), missed: n("missed") };
+    };
+    return {
+      requests: await this.cards((data ?? []) as Row[]),
+      bakeries: ((shops ?? []) as (Shop & { cover_path: string | null; about: string | null })[]).map((s) => ({
+        id: s.id, name: s.shop_name, isActive: s.is_active, ...this.settingsOf(s),
+        coverPath: s.cover_path ?? null, about: s.about ?? null,
+        photos: (photos ?? []).filter((p) => p.dealer_id === s.id).map((p) => ({ id: p.id as string, path: p.path as string })),
+        answers: stat(s.id),
+      })),
+    };
+  }
+
+  // ───────────────────────── "bring a bakery to my area" ─────────────────────────
+
+  /**
+   * A customer whose pincode has no bakery yet asks for one. One row per
+   * customer and pincode; the admin sees the count per pincode (Bakery areas).
+   */
+  async wanted(customerId: string, addressId: string, add: boolean) {
+    const { data: a } = await this.db.from("addresses").select("pincode").eq("id", addressId).eq("user_id", customerId).maybeSingle();
+    if (!a?.pincode) throw new NotFoundException("Address not found");
+    if (add) {
+      const { error } = await this.db.from("area_requests").upsert({ vertical: "bakery", pincode: a.pincode, customer_id: customerId }, { onConflict: "vertical,pincode,customer_id", ignoreDuplicates: true });
+      if (error) throw new BadRequestException("Could not save your request. Please try again.");
+      return { asked: true };
+    }
+    const { data } = await this.db.from("area_requests").select("id").eq("vertical", "bakery").eq("pincode", a.pincode).eq("customer_id", customerId).maybeSingle();
+    return { asked: !!data };
+  }
+
+  // ───────────────────────── the admin's order of the bakeries, and each bakery's face ─────────────────────────
+
+  /**
+   * The bakeries in the admin's order: one order for everywhere. A customer
+   * sees only the bakeries that serve their address, in this order.
+   * Kept in the per-pincode shape the admin page reads, as one group ("all").
+   */
+  async adminPriority() {
+    const { data: v } = await this.db.from("verticals").select("cake_offer_minutes").eq("type", "bakery").maybeSingle();
+    const { data: shops } = await this.db.from("dealers").select("id, shop_name, custom_cakes, dealer_pincodes(pincode)").eq("store_type", "bakery").eq("is_active", true).order("shop_name");
+    const { data: pr } = await this.db.from("shop_priority").select("dealer_id, rank").eq("pincode", ALL_AREAS);
+    const rank = new Map((pr ?? []).map((p) => [p.dealer_id as string, Number(p.rank)]));
+    const list = (shops ?? [])
+      .map((s) => ({
+        id: s.id as string,
+        name: s.shop_name as string,
+        customCakes: !!s.custom_cakes,
+        rank: rank.get(s.id as string) ?? null,
+        areas: ((s.dealer_pincodes as { pincode: string }[] | null) ?? []).map((x) => x.pincode).sort(),
+      }))
+      .sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.name.localeCompare(b.name));
+    return {
+      offerMinutes: Number((v as { cake_offer_minutes?: number } | null)?.cake_offer_minutes ?? OFFER_MIN),
+      pincodes: list.length ? [{ pincode: "all", shops: list }] : [],
+    };
+  }
+
+  /** The bakeries in the order given: the first is shown first to customers it serves, and asked first for a custom cake. */
+  async setPriority(dealerIds: string[]) {
+    const { error: e1 } = await this.db.from("shop_priority").delete().eq("pincode", ALL_AREAS);
+    if (e1) throw new BadRequestException(e1.message);
+    if (dealerIds.length) {
+      const { error } = await this.db.from("shop_priority").insert(dealerIds.map((dealer_id, i) => ({ pincode: ALL_AREAS, dealer_id, rank: i + 1 })));
+      if (error) throw new BadRequestException(error.message);
+    }
+    return this.adminPriority();
+  }
+
+  async setOfferMinutes(minutes: number) {
+    const { error } = await this.db.from("verticals").update({ cake_offer_minutes: minutes }).eq("type", "bakery");
+    if (error) throw new BadRequestException(error.message);
+    return { offerMinutes: minutes };
+  }
+
+  /** The few words about a bakery on its page. */
+  async setAbout(dealerId: string, about: string | null) {
+    const { error } = await this.db.from("dealers").update({ about: about || null }).eq("id", dealerId).eq("store_type", "bakery");
+    if (error) throw new BadRequestException(error.message);
+    return { ok: true };
+  }
+
+  /** The bakery's brand logo, shown beside its name (null takes it off). From the admin or the bakery itself. */
+  async setCover(dealerId: string, file: { buffer: Buffer; mimetype?: string; size: number } | null) {
+    const { data: d } = await this.db.from("dealers").select("cover_path").eq("id", dealerId).eq("store_type", "bakery").maybeSingle();
+    if (!d) throw new NotFoundException("Bakery not found");
+    if (file) await this.images.checkLogo(file);
+    const stored = file ? await this.images.store("shop", dealerId, file) : null;
+    const { error } = await this.db.from("dealers").update({ cover_path: stored?.path ?? null }).eq("id", dealerId);
+    if (error) throw new BadRequestException(error.message);
+    if (d.cover_path && d.cover_path !== stored?.path) await this.images.remove(d.cover_path as string).catch(() => undefined);
+    return { coverPath: stored?.path ?? null };
+  }
+
+  /** A photo of a cake the bakery made, for its page. Eight at most. */
+  async addPhoto(dealerId: string, file: { buffer: Buffer; mimetype?: string; size: number }) {
+    const { count } = await this.db.from("dealer_photos").select("id", { count: "exact", head: true }).eq("dealer_id", dealerId);
+    if ((count ?? 0) >= 8) throw new ConflictException("A bakery can show eight photos. Take one off first.");
+    const stored = await this.images.store("shop", dealerId, file);
+    const { data, error } = await this.db.from("dealer_photos").insert({ dealer_id: dealerId, path: stored.path, sort: count ?? 0 }).select("id, path").single();
+    if (error) throw new BadRequestException(error.message);
+    return data as { id: string; path: string };
+  }
+
+  async removePhoto(dealerId: string, photoId: string) {
+    const { data } = await this.db.from("dealer_photos").delete().eq("id", photoId).eq("dealer_id", dealerId).select("path").maybeSingle();
+    if (data?.path) await this.images.remove(data.path as string).catch(() => undefined);
+    return { ok: true };
   }
 
   async adminDetail(id: string) {
@@ -700,6 +957,13 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
               .toRoles(["admin"], { title: "Custom cake: advance not confirmed", body: `${r.display_id} · The customer sent a payment screenshot hours ago and the bakery has not answered.`, data: { kind: "cake", requestId: r.id } })
               .catch(() => undefined);
           }
+          continue;
+        }
+        // Asked, and no yes or no in time: on to the next bakery.
+        if (r.status === "sent" && "taken_at" in r && r.taken_at == null && r.offer_until && now.getTime() > Date.parse(r.offer_until as string)) {
+          await this.answer(r, "missed");
+          await this.passOn(r, "missed");
+          void this.tellShop(r, { title: "Custom cake request moved on", body: `${r.display_id} · It was not answered in time, so it went to another bakery.`, ta: { title: "கஸ்டம் கேக் கோரிக்கை வேறு பேக்கரிக்குச் சென்றது", body: `${r.display_id} · சரியான நேரத்தில் பதில் இல்லாததால், வேறு பேக்கரிக்கு அனுப்பப்பட்டது.` } }, false);
           continue;
         }
         if (r.status === "sent" && replyBy != null && now.getTime() > replyBy) {

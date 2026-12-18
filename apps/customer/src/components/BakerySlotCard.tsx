@@ -34,13 +34,13 @@ export function BakerySlotCard({ slots, slot, timing, loading, onPick }: { slots
   const localName = useLocalName();
   const items = useCart((st) => st.baskets.bakery);
   // The item the delivery waits for, named with what was picked for it: "Black Forest Cake (1 kg, Heart)".
-  const slow = timing?.slowItem ? items.find((i) => i.productId === timing.slowItem) : undefined;
+  const slow = timing?.slowItem ? items.find((i) => (i.masterId ?? i.productId) === timing.slowItem) : undefined;
   const slowPicks = slow ? [slow.packSize, ...(slow.choiceLines ?? []).map((l) => localName({ name: l.choice, name_ta: l.choiceTa }))].filter(Boolean).join(", ") : "";
   const slowName = slow ? `${localName({ name: slow.name, name_ta: slow.nameTa })}${slowPicks ? ` (${slowPicks})` : ""}` : null;
   const first = slots?.[0];
   const fromShelf = !prep && (timing?.readyItems?.length ?? 0) > 0;
   // A limited item that is sold out for today: the order comes from its next batch.
-  const laterLine = timing?.laterItems?.length ? items.find((i) => timing.laterItems!.some((l) => l.masterProductId === i.productId)) : undefined;
+  const laterLine = timing?.laterItems?.length ? items.find((i) => timing.laterItems!.some((l) => l.masterProductId === (i.masterId ?? i.productId))) : undefined;
   const laterName = laterLine ? localName({ name: laterLine.name, name_ta: laterLine.nameTa }) : null;
 
   return (

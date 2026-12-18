@@ -1,5 +1,6 @@
-import { Linking, Pressable, ScrollView, View } from "react-native";
+import { Image, Linking, Pressable, ScrollView, View } from "react-native";
 import { Header } from "@/components/Header";
+import { supabase } from "@/lib/supabase";
 import { Icon, type IconName } from "@/components/Icon";
 import { useRiderMe } from "@/hooks/useRider";
 import { useAuth } from "@/store/auth";
@@ -13,6 +14,8 @@ export default function RiderProfile() {
   const c = useC();
   const t = useT();
   const me = useRiderMe();
+  const photoPath = me.data?.photoPath ?? null;
+  const photoUrl = photoPath ? supabase.storage.from("product-images").getPublicUrl(photoPath).data.publicUrl : null;
   const lang = useLang((s) => s.lang);
   const toggle = useLang((s) => s.toggle);
   const signOut = useAuth((s) => s.signOut);
@@ -33,9 +36,14 @@ export default function RiderProfile() {
       <Header title={t("tabProfile")} />
       <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }}>
         <View style={{ padding: 18, borderRadius: 22, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, flexDirection: "row", alignItems: "center", gap: 14 }}>
-          <View style={{ width: 56, height: 56, borderRadius: 18, backgroundColor: c.primary, alignItems: "center", justifyContent: "center" }}>
-            <Icon name="rider" color="#FFFFFF" size={38} />
-          </View>
+          {photoUrl ? (
+            // Put up by the admin; the rider cannot change it here.
+            <Image source={{ uri: photoUrl }} style={{ width: 64, height: 64, borderRadius: 32, borderWidth: 2, borderColor: c.border }} resizeMode="cover" />
+          ) : (
+            <View style={{ width: 56, height: 56, borderRadius: 18, backgroundColor: c.primary, alignItems: "center", justifyContent: "center" }}>
+              <Icon name="rider" color="#FFFFFF" size={38} />
+            </View>
+          )}
           <View style={{ flex: 1 }}>
             <Txt bold size={18} numberOfLines={1}>{me.data?.name ?? t("riderApp")}</Txt>
             <Txt size={13} muted>{t("yourVehicle")}: {me.data?.vehicle ?? "—"}</Txt>

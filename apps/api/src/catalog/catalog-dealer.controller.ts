@@ -7,6 +7,7 @@ import { requireUser } from "../auth";
 import { ImagesService } from "../images/images.service";
 import { CatalogService } from "./catalog.service";
 import { CatalogExtrasService, MAX_PHOTOS } from "./catalog-extras.service";
+import { ShopShelfService } from "./shop-shelf.service";
 import { ShopBakeryService } from "./shop-bakery.service";
 
 type Upload = { buffer: Buffer; originalname?: string; mimetype?: string; size: number };
@@ -27,6 +28,7 @@ export class CatalogDealerController {
     private readonly images: ImagesService,
     private readonly extras: CatalogExtrasService,
     private readonly bakery: ShopBakeryService,
+    private readonly shelf: ShopShelfService,
   ) {}
 
   /** Same rule as DealerService.resolveDealer (active shop owned by the caller),
@@ -153,6 +155,47 @@ export class CatalogDealerController {
     const s = await this.bakeryShop(auth);
     await this.catalog.assertOwned(s.dealerId, masterId);
     return this.extras.removePhoto(masterId, Number(index), this.images);
+  }
+
+  // ── bakery: my own photos of a Thanjozmart product (they wait for the admin's approval) ──
+  @Post("bakery/:masterId/shop-photos")
+  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: 1_000_000 } }))
+  async bakeryAddShopPhoto(@Headers("authorization") auth: string | undefined, @Param("masterId") masterId: string, @UploadedFile() file: Upload | undefined) {
+    const s = await this.bakeryShop(auth);
+    if (!file?.buffer?.length) throw new BadRequestException("No file");
+    return this.shelf.addShopPhoto(s.dealerId, masterId, file, this.images);
+  }
+
+  @Post("bakery/:masterId/shop-photos/:index/replace")
+  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: 1_000_000 } }))
+  async bakeryReplaceShopPhoto(@Headers("authorization") auth: string | undefined, @Param("masterId") masterId: string, @Param("index") index: string, @UploadedFile() file: Upload | undefined) {
+    const s = await this.bakeryShop(auth);
+    if (!file?.buffer?.length) throw new BadRequestException("No file");
+    return this.shelf.replaceShopPhoto(s.dealerId, masterId, Number(index), file, this.images);
+  }
+
+  @Delete("bakery/:masterId/shop-photos/:index")
+  async bakeryRemoveShopPhoto(@Headers("authorization") auth: string | undefined, @Param("masterId") masterId: string, @Param("index") index: string) {
+    const s = await this.bakeryShop(auth);
+    return this.shelf.removeShopPhoto(s.dealerId, masterId, Number(index), this.images);
+  }
+
+  /** DELETE /dealer/catalog/bakery/:masterId/shop-photos — back to the Thanjozmart photos. */
+  @Delete("bakery/:masterId/shop-photos")
+  async bakeryResetShopPhotos(@Headers("authorization") auth: string | undefined, @Param("masterId") masterId: string) {
+    const s = await this.bakeryShop(auth);
+    return this.shelf.resetShopPhotos(s.dealerId, masterId, this.images);
+  }
+
+  /**
+   * DELETE /dealer/catalog/bakery/:masterId?confirm=1 — take the product off my shop for good.
+   * Refused while an order I accepted has it. Orders still waiting for my answer lose the item
+   * (their customers are told) once I confirm.
+   */
+  @Delete("bakery/:masterId")
+  async bakeryRemove(@Headers("authorization") auth: string | undefined, @Param("masterId") masterId: string, @Query("confirm") confirm?: string) {
+    const s = await this.bakeryShop(auth);
+    return this.shelf.remove(s.dealerId, masterId, confirm === "1", s.user, this.images);
   }
 
   /** GET /dealer/catalog — my listings with the three prices and stock. */

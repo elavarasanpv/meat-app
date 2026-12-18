@@ -5,6 +5,8 @@ import { RIDER_MAX_ACTIVE_ORDERS } from "@thanjozmart/shared";
 import { Header } from "@/components/Header";
 import { Icon } from "@/components/Icon";
 import { StopCard } from "@/components/StopCard";
+import { PickupCheckSheet } from "@/components/PickupCheckSheet";
+import { TwoShopCard, twoShopPending } from "@/components/TwoShopCard";
 import { usePullRefreshKeys } from "@/hooks/usePullRefresh";
 import { DeliverBanner } from "@/components/DeliverBanner";
 import { OfferCard } from "@/components/OfferCard";
@@ -12,6 +14,7 @@ import { ComingUp } from "@/components/ComingUp";
 import { KIND, KindHeader, KindTag, kindOf, type Kind } from "@/components/KindTag";
 import { amountDue, collectGroups, offerJobs, useOffers, usePickup, useRiderMe, useTasks, type CollectGroup, type OfferJob, type RiderOrder } from "@/hooks/useRider";
 import { navigateTo } from "@/lib/maps";
+import { useKeyboardScroll } from "@/hooks/useKeyboardScroll";
 import { useT } from "@/i18n";
 import { Btn, Txt, useC } from "@/ui";
 
@@ -41,9 +44,13 @@ export default function TasksScreen() {
   const [firstShop, setFirstShop] = useState<string | null>(null);
   const [pickFailed, setPickFailed] = useState<{ key: string; text: string } | null>(null);
 
+  const keys = useKeyboardScroll();
   const orders = tasks.data?.orders ?? [];
   const trip = tasks.data?.trip ?? null;
-  const pickups = collectGroups(orders, firstShop);
+  // A two-bakery order with a part still at its bakery: shown as ONE card (both pickups, then the delivery), not as separate pieces.
+  const twoShop = twoShopPending(orders);
+  const inTwoShop = new Set(twoShop.flat().map((o) => o.id));
+  const pickups = collectGroups(orders.filter((o) => !inTwoShop.has(o.id)), firstShop);
   const stopOf = (o: RiderOrder) => trip?.trip_stops.find((s) => s.order_id === o.id);
   const onTrip = orders.filter((o) => o.status !== "RIDER_ASSIGNED" && stopOf(o)).sort((a, b) => (stopOf(a)!.seq ?? 0) - (stopOf(b)!.seq ?? 0));
   // Failed packets from a trip that has already closed still have to go back to the shop.
@@ -53,12 +60,15 @@ export default function TasksScreen() {
   const canReturn = openStops === 0;
 
   // Stops still to drop, in trip order: Google Maps gets them all as one route.
-  const ahead = onTrip.filter((o) => o.status === "OUT_FOR_DELIVERY");
+  // The two parts of a two-bakery order are one stop: count and route them once.
+  const ahead = onTrip.filter((o, i, all) => o.status === "OUT_FOR_DELIVERY" && (!o.group_id || all.findIndex((x) => x.group_id === o.group_id && x.status === "OUT_FOR_DELIVERY") === i));
   const openRoute = () => {
     const pts = ahead.map((o) => ({ lat: o.addresses?.lat, lng: o.addresses?.lng }));
     if (pts.length) navigateTo(pts[pts.length - 1], pts.slice(0, -1));
   };
 
+  // The pickup the rider is showing to the shop for a number check.
+  const [check, setCheck] = useState<CollectGroup | null>(null);
   async function onPickup(g: CollectGroup) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
     setPickFailed(null);
@@ -79,15 +89,25 @@ export default function TasksScreen() {
     const sameShop = !trip && !!j.first.dealer_id && pickups.some((g) => g.orders[0].dealer_id === j.first.dealer_id);
     return t(sameShop ? "offerSameShop" : "offerWaits");
   };
+  // A two-bakery order: its parts on the trip show as one stop; a part still at its bakery is collected before any delivery.
+  const groupOn = (o: RiderOrder) => (o.group_id ? onTrip.filter((x) => x.id !== o.id && x.group_id === o.group_id) : []);
+  const shown = onTrip.filter((o) => !inTwoShop.has(o.id) && (!o.group_id || onTrip.find((x) => x.group_id === o.group_id)!.id === o.id));
+  const stillAtShop = (o: RiderOrder) => (o.group_id ? orders.find((x) => x.status === "RIDER_ASSIGNED" && x.group_id === o.group_id)?.dealers?.shop_name ?? null : null);
+  /** This pickup is the second bakery of an order whose first part is already on the trip. */
+  const joinsTrip = (g: CollectGroup) => !!trip && g.orders.every((o) => !!o.group_id && onTrip.some((x) => x.group_id === o.group_id && x.status === "OUT_FOR_DELIVERY"));
+  const otherShop = (g: CollectGroup) => {
+    const gid = g.orders.find((o) => o.group_id)?.group_id;
+    return gid ? orders.find((x) => x.group_id === gid && !g.orders.includes(x))?.dealers?.shop_name ?? null : null;
+  };
   const offerKinds = [...new Set(jobs.map((j) => kindOf(j.first)))] as Kind[];
   const tripKind = onTrip.length ? kindOf(onTrip[0]) : null;
 
-  const empty = !pickups.length && !onTrip.length && !toReturn.length && !jobs.length;
+  const empty = !pickups.length && !onTrip.length && !toReturn.length && !jobs.length && !twoShop.length;
 
   return (
     <View style={{ flex: 1 }}>
       <Header title={t("tabTasks")} />
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 32 }} refreshControl={refresh}>
+      <ScrollView ref={keys.ref} onScroll={keys.onScroll} scrollEventThrottle={32} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 32 + keys.pad }} refreshControl={refresh}>
         <DeliverBanner orders={orders} />
 
         {jobs.length ? (
@@ -113,7 +133,7 @@ export default function TasksScreen() {
         <ComingUp online={me.data?.isOnline} />
 
         {onTrip.length && tripKind ? (
-          <StepStrip step={1} label={t("deliveringNow")} sub={onTrip[0].dealers?.shop_name} kind={tripKind} on />
+          <StepStrip step={1} label={t("deliveringNow")} sub={[...new Set(onTrip.map((o) => o.dealers?.shop_name).filter(Boolean))].join(" + ")} kind={tripKind} on />
         ) : null}
 
         {ahead.length > 1 ? (
@@ -127,10 +147,16 @@ export default function TasksScreen() {
           </View>
         ) : null}
 
-        {onTrip.map((o) => (
+        {twoShop.map((parts) => (
+          <TwoShopCard key={parts[0].group_id} parts={parts} />
+        ))}
+
+        {shown.map((o) => (
           <StopCard
             key={o.id}
             o={o}
+            also={groupOn(o).filter((x) => x.status === o.status)}
+            waitFor={o.status === "OUT_FOR_DELIVERY" ? stillAtShop(o) : null}
             stop={stopOf(o)}
             canReturn={canReturn}
             isNext={o.status !== "OUT_FOR_DELIVERY" || o.id === onTrip.find((x) => x.status === "OUT_FOR_DELIVERY")?.id}
@@ -150,10 +176,12 @@ export default function TasksScreen() {
                 key={g.key}
                 g={g}
                 step={i + (onTrip.length ? 2 : 1)}
-                state={trip ? "afterTrip" : i === 0 ? "now" : "next"}
+                state={joinsTrip(g) ? "now" : trip ? "afterTrip" : i === 0 ? "now" : "next"}
+                together={otherShop(g)}
+                joins={joinsTrip(g)}
                 loading={pickup.isPending}
                 failed={pickFailed?.key === g.key ? pickFailed.text : null}
-                onPickup={() => onPickup(g)}
+                onPickup={() => setCheck(g)}
                 onFirst={() => setFirstShop(g.key)}
               />
             ))}
@@ -171,6 +199,15 @@ export default function TasksScreen() {
           </View>
         ) : null}
       </ScrollView>
+      <PickupCheckSheet
+        orders={check?.orders ?? null}
+        onClose={() => setCheck(null)}
+        onConfirm={() => {
+          const g = check;
+          setCheck(null);
+          if (g) void onPickup(g);
+        }}
+      />
     </View>
   );
 }
@@ -214,7 +251,13 @@ function CollectCard({
   failed,
   onPickup,
   onFirst,
+  together,
+  joins,
 }: {
+  /** The other bakery of the same order, when this pickup is one half of a two-bakery order. */
+  together?: string | null;
+  /** The other half is already collected: this one is collected now, before delivering. */
+  joins?: boolean;
   g: CollectGroup;
   step: number;
   state: "now" | "next" | "afterTrip";
@@ -235,7 +278,7 @@ function CollectCard({
 
   return (
     <View style={{ borderRadius: 22, borderWidth: now ? 2 : 1.5, borderColor: now ? k.color : c.border, backgroundColor: c.surface, overflow: "hidden" }}>
-      <StepStrip step={step} label={now ? t("collectNow") : `${t("collectWaiting")} · ${t(state === "afterTrip" ? "collectAfterCurrent" : "collectNext")}`} kind={g.kind} on={now} inCard />
+      <StepStrip step={step} label={joins ? t("twoShopCollectNow") : now ? t("collectNow") : `${t("collectWaiting")} · ${t(state === "afterTrip" ? "collectAfterCurrent" : "collectNext")}`} kind={g.kind} on={now} inCard />
       <View style={{ padding: 16, gap: 12 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
           <View style={{ width: 40, height: 40, borderRadius: 13, backgroundColor: k.bg, alignItems: "center", justifyContent: "center" }}>
@@ -248,6 +291,11 @@ function CollectCard({
           </View>
           <Btn label={t("navigate")} icon="navigate" kind="soft" onPress={() => navigateTo({ lat: g.shop?.lat, lng: g.shop?.lng })} />
         </View>
+        {together ? (
+          <View style={{ borderRadius: 14, backgroundColor: c.infoBg, padding: 10 }}>
+            <Txt bold size={13} color={c.info}>{t("twoShopSame").replace("{shop}", together)}</Txt>
+          </View>
+        ) : null}
         <View style={{ gap: 6 }}>
           {g.orders.map((o) => (
             <View key={o.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, padding: 10, borderRadius: 14, backgroundColor: now ? k.soft : c.surface2 }}>

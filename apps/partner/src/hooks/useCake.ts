@@ -23,6 +23,9 @@ export type CakeCard = {
   advance: number | null;
   changeNote: string | null;
   replyBy: string | null;
+  /** false: the bakery is being asked and has not said yes yet (until offerUntil). Missing on an older server. */
+  taken?: boolean;
+  offerUntil?: string | null;
   orderId: string | null;
   createdAt: string;
   customerName: string;
@@ -50,6 +53,8 @@ export type CakeRequest = {
   rounds: number;
   changeNote: string | null;
   replyBy: string | null;
+  taken?: boolean;
+  offerUntil?: string | null;
   advanceProof: string | null;
   advanceProblem: string | null;
   closedReason: string | null;
@@ -89,6 +94,16 @@ export function useCakeShopActions(id?: string) {
       onSuccess: (s) => qc.setQueryData(["dealer", "cakeSettings"], s),
     }),
     quote: useMutation({ mutationFn: (b: { price: number; advance: number; slot: Window | null; note: string | null }) => post("quote", b), onSuccess: done }),
+    /** Yes, we can make it: the request is this bakery's to reply to. */
+    take: useMutation({ mutationFn: () => post("take", {}), onSuccess: done }),
+    /** No: it goes to the next bakery, and leaves this bakery's list. */
+    reject: useMutation({
+      mutationFn: (note: string | null) => api<{ ok: boolean }>(`/dealer/cake/requests/${id}/reject`, { method: "POST", body: { note } }),
+      onSuccess: () => {
+        qc.removeQueries({ queryKey: ["dealer", "cakeRequest", id] });
+        void qc.invalidateQueries({ queryKey: ["dealer", "cakeRequests"] });
+      },
+    }),
     decline: useMutation({ mutationFn: (note: string | null) => post("decline", { note }), onSuccess: done }),
     advance: useMutation({ mutationFn: (b: { received: boolean; note?: string | null }) => post("advance", b), onSuccess: done }),
   };

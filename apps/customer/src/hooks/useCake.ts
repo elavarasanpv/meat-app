@@ -6,7 +6,8 @@ import { api } from "@/lib/api";
 import type { BakerySlot } from "@/hooks/useBakery";
 
 /** A bakery that takes custom cakes for the chosen address. */
-export type CakeShop = { id: string; name: string; noticeHours: number; replyHours: number };
+/** In the admin's order for the address; the first is the one we recommend. */
+export type CakeShop = { id: string; name: string; noticeHours: number; replyHours: number; recommended?: boolean };
 type Window = { startsAt: string; endsAt: string };
 export type CakeEvent = { id: number; actor: "customer" | "shop" | "admin" | "system"; kind: string; note: string | null; data: Record<string, unknown> | null; created_at: string };
 
@@ -55,6 +56,13 @@ export type CakeRequest = {
   roundsLeft: number;
   changeNote: string | null;
   replyBy: string | null;
+  /** 'chosen': the customer picked the bakery; 'priority': bakery by bakery. Missing on an older server. */
+  route?: "chosen" | "priority";
+  /** false: the bakery it is with has not said yes yet. */
+  taken?: boolean;
+  offerUntil?: string | null;
+  /** The picked bakery could not take it: it can be sent to the others. */
+  canReroute?: boolean;
   advanceProof: string | null;
   advanceSentAt: string | null;
   advanceProblem: string | null;
@@ -102,7 +110,8 @@ export function useCakeRequest(id: string | undefined) {
 
 export type NewCake = {
   addressId: string;
-  dealerId: string;
+  /** Left out: any bakery, asked one at a time in the admin's order. */
+  dealerId?: string;
   flavour: string;
   weightKg: number;
   shape?: string | null;
@@ -127,6 +136,7 @@ export function useCakeActions(id?: string) {
     accept: useMutation({ mutationFn: () => post(`/${id}/accept`), onSuccess: done }),
     change: useMutation({ mutationFn: (input: { note: string; weightKg?: number; slot?: Window }) => post(`/${id}/change`, input), onSuccess: done }),
     cancel: useMutation({ mutationFn: () => post(`/${id}/cancel`), onSuccess: done }),
+    reroute: useMutation({ mutationFn: () => post(`/${id}/reroute`), onSuccess: done }),
     advance: useMutation({ mutationFn: (photo: string) => post(`/${id}/advance`, { photo }), onSuccess: done }),
   };
 }

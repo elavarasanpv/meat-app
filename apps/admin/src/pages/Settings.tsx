@@ -5,7 +5,7 @@ import type { AdminMe } from "../auth/Gate";
 import { api } from "../lib/api";
 import { supabase } from "../lib/supabase";
 import { PageHeader, displayName } from "../shell/Shell";
-import { IconCheck, IconCopy, IconHistory, IconLock, IconSliders, IconUser, IconUsers, IconX } from "../ui/icons";
+import { IconCheck, IconCopy, IconHistory, IconImage, IconLock, IconSliders, IconUser, IconUsers, IconX } from "../ui/icons";
 import { Avatar, Btn, Chip, Empty, ErrorBox, Field, Segments, ago, inputCls, inr, when } from "../ui/kit";
 import { ask } from "../ui/confirm";
 
@@ -15,6 +15,7 @@ const TABS = [
   { id: "team", label: "Admin team", Icon: IconUsers, sub: "Who can sign in here" },
   { id: "rules", label: "Business rules", Icon: IconSliders, sub: "Fees, timers and limits" },
   { id: "activity", label: "Activity log", Icon: IconHistory, sub: "Every change an admin made" },
+  { id: "storage", label: "Storage clean-up", Icon: IconImage, sub: "Old pictures nothing uses any more" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
@@ -52,6 +53,7 @@ export function Settings() {
           {tab === "team" && <TeamTab />}
           {tab === "rules" && <RulesTab />}
           {tab === "activity" && <ActivityTab />}
+          {tab === "storage" && <StorageTab />}
         </section>
       </div>
     </div>
@@ -304,6 +306,7 @@ const ACTION: Record<string, string> = {
   "delivery.rule.delete": "Removed a delivery rule",
   "delivery.first_free.on": "Switched on free first delivery",
   "delivery.first_free.off": "Switched off free first delivery",
+  "storage.cleanup": "Deleted unused pictures",
 };
 function describe(a: Activity) {
   const d = a.detail ?? {};
@@ -314,6 +317,7 @@ function describe(a: Activity) {
   if (typeof d.received === "number") bits.push(`counted ${inr(d.received)} of ${inr(Number(d.submitted ?? 0))}`);
   if (a.action.startsWith("admin.") && a.target && a.action !== "admin.profile") bits.push(a.target);
   if (d.active === false) bits.push("set inactive");
+  if (a.action === "storage.cleanup" && typeof d.deleted === "number") bits.push(`${d.deleted} files, ${(Number(d.bytes ?? 0) / 1048576).toFixed(2)} MB`);
   return bits.join(" · ");
 }
 
@@ -337,6 +341,76 @@ function ActivityTab() {
       </ol>
       {q.data && !q.data.length && <Empty>No changes yet.</Empty>}
       {q.isLoading && <Empty>Loading…</Empty>}
+    </div>
+  );
+}
+
+type UnusedFile = { bucket: string; name: string; uploaded: string; bytes: number; why: string };
+
+/**
+ * Pictures nothing in the database points at any more: photos of test orders
+ * that were deleted, old offer banners, retaken packing photos. Listed first,
+ * with the reason; deleted only when the admin presses Delete and confirms.
+ * The server checks every file again just before deleting it.
+ */
+function StorageTab() {
+  const qc = useQueryClient();
+  const q = useQuery<UnusedFile[]>({ queryKey: ["admin", "storage-unused"], queryFn: () => api("/admin/storage/unused"), enabled: false, retry: false });
+  const del = useMutation({
+    mutationFn: (files: UnusedFile[]) => api<{ deleted: number; kept: number; bytes: number }>("/admin/storage/unused/delete", { method: "POST", body: { files: files.map((f) => ({ bucket: f.bucket, name: f.name })) } }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["admin", "activity"] });
+      void q.refetch();
+    },
+  });
+  const list = q.data ?? [];
+  const mb = (b: number) => `${(b / 1048576).toFixed(2)} MB`;
+  const total = list.reduce((t, f) => t + f.bytes, 0);
+  const groups = [...new Set(list.map((f) => f.why))].map((why) => ({ why, files: list.filter((f) => f.why === why) }));
+  const run = async () => {
+    if (!list.length) return;
+    const yes = await ask({
+      title: `Delete ${list.length} unused ${list.length === 1 ? "file" : "files"}?`,
+      body: `${mb(total)} in all. Nothing in the app uses them, and each one is checked again just before it goes. This cannot be undone.`,
+      yes: "Delete",
+      danger: true,
+    });
+    if (yes) del.mutate(list);
+  };
+  return (
+    <div className="space-y-4">
+      <div className="text-[12.5px] text-muted">
+        Finds picture files that nothing in the app points at any more: photos from orders that were deleted, old offer banners, retaken packing photos. Every table is searched, so a
+        picture mentioned anywhere is kept. Files from the last 2 days are never listed. Nothing is deleted until you press Delete and confirm.
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Btn onClick={() => { del.reset(); void q.refetch(); }} busy={q.isFetching}>{q.data ? "Check again" : "Check for unused files"}</Btn>
+        {list.length > 0 && <Btn kind="primary" busy={del.isPending} onClick={run}>Delete {list.length} {list.length === 1 ? "file" : "files"} ({mb(total)})</Btn>}
+      </div>
+      <ErrorBox error={q.error ?? del.error} />
+      {del.data && (
+        <div className="rounded-xl border border-line bg-surface p-3 text-[12.5px]">
+          <span className="font-bold text-ok">Deleted {del.data.deleted} {del.data.deleted === 1 ? "file" : "files"} ({mb(del.data.bytes)}).</span>
+          {del.data.kept > 0 && <span className="text-muted"> {del.data.kept} kept: in use again since the list was made.</span>}
+        </div>
+      )}
+      {q.data && !list.length && !q.isFetching && <Empty>Nothing to clean up. Every stored picture is in use.</Empty>}
+      {groups.map((g) => (
+        <div key={g.why} className="rounded-xl border border-line">
+          <div className="flex items-center justify-between border-b border-line bg-surface-2/50 px-3 py-2 text-[12.5px] font-extrabold">
+            <span>{g.why}</span>
+            <span className="text-muted">{g.files.length} · {mb(g.files.reduce((t, f) => t + f.bytes, 0))}</span>
+          </div>
+          <ul className="max-h-56 overflow-auto px-3 py-1.5 text-[11.5px]">
+            {g.files.map((f) => (
+              <li key={f.bucket + f.name} className="flex justify-between gap-3 py-0.5">
+                <span className="truncate font-mono text-muted" title={`${f.bucket}/${f.name}`}>{f.name}</span>
+                <span className="shrink-0 text-muted">{when(f.uploaded)} · {Math.round(f.bytes / 1024)} KB</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
     </div>
   );
 }

@@ -21,7 +21,8 @@ import { DeliveredHero } from "@/components/DeliveredHero";
 import { TrackingMap } from "@/components/TrackingMap";
 import { useRiderLocation } from "@/hooks/useTracking";
 import { PriceChangeCard } from "@/components/PriceChangeCard";
-import { useCancelOrder, useOrder, useOrderOtp, useOrderRoute, useRiderContact, useRiderQueue } from "@/hooks/useOrders";
+import { useCancelOrder, useOrder, useOrderOtp, useOrderRoute, useRiderContact, useRiderQueue, useOrderParts } from "@/hooks/useOrders";
+import { OrderParts } from "@/components/OrderParts";
 import { usePullRefresh } from "@/hooks/usePullRefresh";
 import { dateTime, dayLabel, slotWindow } from "@/lib/format";
 import { useLocalName, useT, type TKey } from "@/i18n";
@@ -48,6 +49,7 @@ export default function OrderDetailScreen() {
   const { height: screenH } = useWindowDimensions();
   const { id, placed } = useLocalSearchParams<{ id: string; placed?: string }>();
   const order = useOrder(id);
+  const group = useOrderParts(order.data);
   const otp = useOrderOtp(id);
   const queue = useRiderQueue(id, order.data?.status === "OUT_FOR_DELIVERY");
   const riderContact = useRiderContact(id, !!order.data?.rider_id);
@@ -77,6 +79,8 @@ export default function OrderDetailScreen() {
   // A custom cake: the advance is already with the bakery, so only the rest is paid at the door.
   const advance = Number(o?.advance_paid ?? 0);
   const due = o ? Math.max(0, Number(o.final_amount ?? o.est_amount) - advance) : 0;
+  // What is paid at the door: one order bought at two bakeries is paid in one go, both parts together.
+  const doorDue = group.parts.length > 1 ? group.total : due;
   // Adding to a placed order (add_order_items) is meat-only; a grocery basket is one shop's listing.
   const canAddMore = canCancel && o?.vertical_type !== "grocery" && !bakeryOrder;
   const groceryOrder = o?.vertical_type === "grocery";
@@ -157,7 +161,7 @@ export default function OrderDetailScreen() {
             </View>
 
             {arrived ? (
-              <ArrivedPanel amount={due} paymentMode={o.payment_mode} otp={otp.data ?? null} riderPhone={riderContact.data?.phone ?? undefined} />
+              <ArrivedPanel amount={doorDue} paymentMode={o.payment_mode} otp={otp.data ?? null} riderPhone={riderContact.data?.phone ?? undefined} />
             ) : (
             <View style={{ marginTop: -36, marginHorizontal: 16, padding: 18, borderRadius: 24, backgroundColor: c.surface, elevation: 8, shadowColor: "#000", shadowOpacity: 0.12, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, gap: 12 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -200,7 +204,7 @@ export default function OrderDetailScreen() {
                   <Icon name="receipt" color={accent} size={20} />
                   <View style={{ flex: 1 }}>
                     <AppText variant="bodyBold" numberOfLines={1} style={{ fontSize: 14 }}>
-                      {t(o.payment_mode === "cod" ? "keepCashReady" : "payUpiAtDoor", { amount: Math.round(due) })}
+                      {t(o.payment_mode === "cod" ? "keepCashReady" : "payUpiAtDoor", { amount: Math.round(doorDue) })}
                     </AppText>
                     <AppText variant="caption" muted numberOfLines={1}>{t(o.payment_mode === "cod" ? "payCod" : "payUpi")}</AppText>
                   </View>
@@ -211,7 +215,7 @@ export default function OrderDetailScreen() {
               <View style={{ paddingTop: 12, borderTopWidth: 1, borderTopColor: c.border }}>
                 <RiderStrip
                   name={riderContact.data?.name}
-                  phone={riderContact.data?.phone}
+                  phone={riderContact.data?.phone} photoPath={riderContact.data?.photoPath}
                   sub={
                     queue.data && queue.data.position > 1
                       ? t("stopOf").replace("{n}", String(queue.data.position)).replace("{total}", String(queue.data.total)).replace("{before}", String(queue.data.position - 1))
@@ -250,6 +254,8 @@ export default function OrderDetailScreen() {
               <Skeleton style={{ height: 120, borderRadius: 22 }} />
             </>
           ) : null}
+          {/* Bought at two bakeries: one order for the customer, and where each bakery's part is */}
+          {o ? <OrderParts parts={group.parts} total={group.total} current={o.id} onOpen={(pid) => router.setParams({ id: pid })} /> : null}
           {!o && !queryState(order).loading ? (
             <ErrorState title={queryState(order).failed ? undefined : t("orderNotFound")} onRetry={queryState(order).failed ? () => order.refetch() : undefined} />
           ) : null}
@@ -281,7 +287,7 @@ export default function OrderDetailScreen() {
           {/* A rider has taken the order and is on the way to collect it */}
           {o && o.status === "RIDER_ASSIGNED" && o.rider_id ? (
             <View style={card}>
-              <RiderStrip name={riderContact.data?.name} phone={riderContact.data?.phone} sub={t("riderCollecting")} />
+              <RiderStrip name={riderContact.data?.name} phone={riderContact.data?.phone} photoPath={riderContact.data?.photoPath} sub={t("riderCollecting")} />
             </View>
           ) : null}
 
@@ -360,11 +366,13 @@ export default function OrderDetailScreen() {
                 const qty = Number(it.actual_kg ?? it.requested_kg);
                 const pack = (it.products as { pack_size?: string | null } | null)?.pack_size;
                 return (
-                  <View key={it.id} style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+                  <View key={it.id} style={{ flexDirection: "row", justifyContent: "space-between", gap: 12, opacity: it.unavailable ? 0.6 : 1 }}>
                     <View style={{ flex: 1 }}>
-                      <AppText variant="bodyBold" style={{ fontSize: 13 }}>
+                      <AppText variant="bodyBold" style={{ fontSize: 13, textDecorationLine: it.unavailable ? "line-through" : "none" }}>
                         {it.products ? localName(it.products) : "—"}
                       </AppText>
+                      {/* The shop could not supply it: it is off the bill */}
+                      {it.unavailable ? <AppText variant="caption" color={c.price}>{t("itemTakenOff")}</AppText> : null}
                       <AppText variant="caption" muted>
                         {unit === "kg" ? `${qty} kg` : `${qty} × `}
                         {unit === "kg" ? "" : pack || t("perPiece").replace("/", "")}
@@ -378,7 +386,7 @@ export default function OrderDetailScreen() {
                       ) : null}
                       {it.cake_message ? <AppText variant="caption" color={c.price}>{t("bk_messageOnCake")}: “{it.cake_message}”</AppText> : null}
                     </View>
-                    <AppText variant="bodyBold" numberOfLines={1} color={it.is_free ? c.successText : undefined} style={{ fontSize: 13 }}>{it.is_free ? t("free") : `₹ ${Math.round(Number(it.unit_price_per_kg) * qty)}`}</AppText>
+                    <AppText variant="bodyBold" numberOfLines={1} color={it.is_free ? c.successText : undefined} style={{ fontSize: 13 }}>{it.unavailable ? "₹ 0" : it.is_free ? t("free") : `₹ ${Math.round(Number(it.unit_price_per_kg) * qty)}`}</AppText>
                   </View>
                 );
               })}

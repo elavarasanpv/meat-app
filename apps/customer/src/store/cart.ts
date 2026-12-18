@@ -8,8 +8,10 @@ export type Vertical = "meat" | "grocery" | "bakery";
 export type FeeRule = { minOrder: number; fee: number; freeAbove: number | null; /** This customer's first order: no delivery fee. */ firstOrderFree?: boolean };
 
 export type CartItem = {
-  /** Meat: products.id. Grocery: master_products.id. */
+  /** Meat: products.id. Grocery: master_products.id. Bakery: the shop's listing of the product ("<product>_<shop>", see listingId). */
   productId: string;
+  /** Bakery: master_products.id, what the server is sent. */
+  masterId?: string;
   /** English name (also used to pick the image). */
   name: string;
   /** Tamil name, if the product has one. */
@@ -23,7 +25,7 @@ export type CartItem = {
   notes?: string;
   /** Missing on lines saved by older builds = meat. */
   vertical?: Vertical;
-  /** Left over from builds where a grocery basket was tied to one shop; ignored now. */
+  /** Bakery: the shop this line is bought from. (Grocery lines saved by old builds may carry one; it is ignored.) */
   dealerId?: string;
   dealerName?: string;
   mrp?: number | null;
@@ -111,7 +113,8 @@ export const useCart = create<CartState>()(
       upsert: (item) =>
         set((s) => {
           const active = item.vertical ?? "meat";
-          const items = [...s.baskets[active].filter((i) => i.productId !== item.productId), item];
+          // Bakery: a product is bought from one bakery in a checkout, so the same product picked at another bakery takes the place of the earlier line.
+          const items = [...s.baskets[active].filter((i) => i.productId !== item.productId && !(item.masterId && item.dealerId && i.masterId === item.masterId)), item];
           return { active, items, baskets: { ...s.baskets, [active]: items }, lastAdded: { name: item.name, nameTa: item.nameTa, at: Date.now() } };
         }),
       setQty: (productId, qty) =>
@@ -187,8 +190,36 @@ export function cartTotals(items: CartItem[], feeRule?: FeeRule | null) {
   const minOrder = rule.minOrder;
   const firstFree = !!rule.firstOrderFree && fee > 0 && itemTotal > 0;
   const delivery = itemTotal === 0 || firstFree || (freeAbove != null && itemTotal >= freeAbove) ? 0 : fee;
-  return { itemTotal, delivery, toPay: itemTotal + delivery, fee, freeAbove, minOrder, firstFree, belowMin: itemTotal > 0 && itemTotal < minOrder };
+  const parts = shopParts(items);
+  // Bakery, bought from the bakeries the customer picked: each bakery's part is an order of its own,
+  // with its own minimum and its own delivery charge. The first-order gift covers the first part only
+  // (the server's order: the part with the most lines, then the dearer one).
+  if (parts.length > 0) {
+    const priced = parts.map((p, i) => {
+      const free = (firstFree && i === 0) || (freeAbove != null && p.itemTotal >= freeAbove);
+      return { ...p, delivery: free ? 0 : fee, firstFree: firstFree && i === 0, belowMin: p.itemTotal < minOrder };
+    });
+    const sum = priced.reduce((n, p) => n + p.delivery, 0);
+    return { itemTotal, delivery: sum, toPay: itemTotal + sum, fee, freeAbove, minOrder, firstFree, belowMin: priced.some((p) => p.belowMin), parts: priced };
+  }
+  return { itemTotal, delivery, toPay: itemTotal + delivery, fee, freeAbove, minOrder, firstFree, belowMin: itemTotal > 0 && itemTotal < minOrder, parts: [] as ShopPart[] };
 }
+
+/** One bakery's part of a basket: what the customer sees as one order is, inside, an order for each bakery. */
+export type ShopPart = { dealerId: string; dealerName: string; items: CartItem[]; itemTotal: number; delivery: number; firstFree: boolean; belowMin: boolean };
+
+/** A bakery basket by the bakery each line is bought from, in the server's order. Empty when the lines carry no shop (meat, grocery, an older server). */
+export function shopParts(items: CartItem[]): Omit<ShopPart, "delivery" | "firstFree" | "belowMin">[] {
+  if (items.length === 0 || items.some((i) => i.vertical !== "bakery" || !i.dealerId)) return [];
+  const by = new Map<string, CartItem[]>();
+  for (const i of items) by.set(i.dealerId!, [...(by.get(i.dealerId!) ?? []), i]);
+  return [...by.entries()]
+    .map(([dealerId, list]) => ({ dealerId, dealerName: list[0].dealerName ?? "", items: list, itemTotal: list.reduce((n, i) => n + lineTotal(i), 0) }))
+    .sort((a, b) => b.items.length - a.items.length || b.itemTotal - a.itemTotal);
+}
+
+/** A checkout takes two bakeries at most. */
+export const MAX_SHOPS = 2;
 
 /** Step for the +/- controls: 0.5 kg or 1 piece for meat; the master's step for grocery. */
 export function qtyStep(unit: ProductUnit, step?: number): number {

@@ -3,6 +3,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import Svg, { Path } from "react-native-svg";
 import { useRouter } from "expo-router";
 import { AppText } from "@/components/AppText";
+import { Icon } from "@/components/Icon";
 import { OfferBadge } from "@/components/GroceryOffers";
 import { Photo } from "@/components/Photo";
 import { ProductPhoto } from "@/components/ProductPhoto";
@@ -68,14 +69,14 @@ function AddControl({ p, basket, onOpen }: { p: BakeryProduct; basket: Basket; o
   const h = 34;
   if (!p.in_stock) return null;
   const choose = needsChoosing(p);
-  const qty = choose ? basket.qtyOfProduct(p) : basket.qtyOf(r.master_product_id);
+  const qty = choose ? basket.qtyOfProduct(p) : basket.qtyOf(r.id);
   const lift = { shadowColor: "#000000", shadowOpacity: 0.18, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 4 };
   if (!choose && qty > 0) {
     return (
       <View style={[{ flexDirection: "row", alignItems: "center", borderRadius: radius.pill, backgroundColor: c.primary, height: h }, lift]}>
-        <Pressable onPress={() => basket.step(r.master_product_id, -1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="Less" style={{ width: 30, height: h, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 17, lineHeight: 19 }}>−</AppText></Pressable>
+        <Pressable onPress={() => basket.step(r.id, -1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="Less" style={{ width: 30, height: h, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 17, lineHeight: 19 }}>−</AppText></Pressable>
         <AppText variant="bodyBold" color="#FFFFFF" numberOfLines={1} style={{ fontSize: 13, minWidth: 18, textAlign: "center" }}>{qty}</AppText>
-        <Pressable onPress={() => basket.step(r.master_product_id, 1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="More" style={{ width: 30, height: h, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 17, lineHeight: 19 }}>+</AppText></Pressable>
+        <Pressable onPress={() => basket.step(r.id, 1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="More" style={{ width: 30, height: h, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 17, lineHeight: 19 }}>+</AppText></Pressable>
       </View>
     );
   }
@@ -93,10 +94,11 @@ function AddControl({ p, basket, onOpen }: { p: BakeryProduct; basket: Basket; o
 
 /**
  * The card both grids and rows use: a white card, the photo inset with round
- * corners, the name and the price centred under it, and the add button on the
- * photo's corner.
+ * corners, the name and the price under it, the add button on the photo's
+ * corner, and a tinted foot naming the bakery (where products of several
+ * bakeries are shown together).
  */
-function Card({ product: p, width, basket, small }: { product: BakeryProduct; width: number; basket: Basket; small?: boolean }) {
+function Card({ product: p, width, basket, small, hideShop }: { product: BakeryProduct; width: number; basket: Basket; small?: boolean; /** On the bakery's own page: its name is not repeated on every card. */ hideShop?: boolean }) {
   const { c } = useTheme();
   const t = useT();
   const localName = useLocalName();
@@ -104,7 +106,7 @@ function Card({ product: p, width, basket, small }: { product: BakeryProduct; wi
   const priceLine = usePriceLine();
   const r = p.lead;
   const img = groceryImage(r.image_path);
-  const open = () => router.push(`/bakery/item/${r.master_product_id}`);
+  const open = () => router.push(`/bakery/item/${r.id}`);
   const off = r.mrp && r.mrp > r.selling_price ? Math.round(((r.mrp - r.selling_price) / r.mrp) * 100) : 0;
   const sub = !p.in_stock ? t(r.stock_left === 0 ? "bk_soldOutToday" : "outOfStock") : p.sizes.length > 1 ? t("bk_nSizes", { n: p.sizes.length }) : r.pack_size ?? "";
   // Sold in a limited number per day: say when few are left, or that today's are gone.
@@ -114,8 +116,11 @@ function Card({ product: p, width, basket, small }: { product: BakeryProduct; wi
   const stock = !p.in_stock ? null : r.stock_later && p.sizes.every((z) => z.stock_later || !z.in_stock) ? t("bk_orderTomorrow") : left != null && left > 0 && left <= 5 ? t("bk_onlyLeft", { n: left }) : null;
   const pad = small ? 7 : 8;
   const side = width - pad * 2;
+  const round = small ? 20 : 24;
+  // Whose it is: the same cake at two bakeries is two cards. Not on the bakery's own page.
+  const shop = !hideShop && r.dealer_name ? r.dealer_name : null;
   return (
-    <Pressable onPress={open} accessibilityRole="button" accessibilityLabel={r.name} style={{ width, padding: pad, paddingBottom: small ? 10 : 12, borderRadius: small ? 20 : 24, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, opacity: p.in_stock ? 1 : 0.55 }}>
+    <Pressable onPress={open} accessibilityRole="button" accessibilityLabel={r.name} style={{ width, padding: pad, paddingBottom: shop ? 0 : small ? 10 : 12, borderRadius: round, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, opacity: p.in_stock ? 1 : 0.55 }}>
       <View style={{ width: side, height: Math.round(side * (small ? 0.86 : 0.9)), borderRadius: small ? 14 : 18, backgroundColor: c.tintSoft, alignItems: "center", justifyContent: "center" }}>
         <View style={{ width: "100%", height: "100%", borderRadius: small ? 14 : 18, overflow: "hidden", alignItems: "center", justifyContent: "center" }}>
           {img ? <ProductPhoto source={img} width={side} /> : <AppText variant="title" color={c.primary} style={{ fontSize: small ? 30 : 40, lineHeight: small ? 38 : 50, opacity: 0.55 }}>{r.name.charAt(0)}</AppText>}
@@ -136,21 +141,49 @@ function Card({ product: p, width, basket, small }: { product: BakeryProduct; wi
         {r.food_type ? <View style={soldOut ? { position: "absolute", left: 7, bottom: 7 } : { position: "absolute", top: 7, right: 7 }}><VegMark type={r.food_type} size={small ? 14 : 16} /></View> : null}
         <View style={{ position: "absolute", right: 6, bottom: 6 }}><AddControl p={p} basket={basket} onOpen={open} /></View>
       </View>
-      <View style={{ paddingTop: small ? 8 : 10, paddingHorizontal: 2, alignItems: "center", gap: 3 }}>
-        <AppText variant="bodyBold" numberOfLines={2} style={{ fontSize: small ? 12.5 : 13.5, lineHeight: small ? 16 : 18, minHeight: small ? 32 : 36, textAlign: "center" }}>{localName(r)}</AppText>
-        <AppText variant="price" color={c.price} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={{ fontSize: small ? 14.5 : 16, lineHeight: small ? 18 : 20, textAlign: "center" }}>{priceLine(p)}</AppText>
+      <View style={{ paddingTop: small ? 8 : 10, paddingHorizontal: 3, paddingBottom: shop ? (small ? 8 : 10) : 0, gap: 2 }}>
+        <AppText variant="bodyBold" numberOfLines={2} style={{ fontSize: small ? 12.5 : 13.5, lineHeight: small ? 16 : 18, minHeight: small ? 32 : 36 }}>{localName(r)}</AppText>
+        <View style={{ flexDirection: "row", alignItems: "baseline", gap: 5, marginTop: 1 }}>
+          <AppText variant="price" color={c.price} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={{ fontSize: small ? 14.5 : 16, lineHeight: small ? 18 : 20, flexShrink: 1 }}>{priceLine(p)}</AppText>
+          {off > 0 ? <AppText variant="caption" muted numberOfLines={1} style={{ fontSize: small ? 10.5 : 11.5, textDecorationLine: "line-through" }}>₹{r.mrp}</AppText> : null}
+        </View>
         {stock ? (
-          <AppText variant="label" color={c.price} numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, minHeight: 14, textAlign: "center" }}>{stock}</AppText>
+          <AppText variant="label" color={c.price} numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, minHeight: 14 }}>{stock}</AppText>
         ) : (
-          <AppText variant="caption" muted numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, minHeight: 14, textAlign: "center" }}>{sub}</AppText>
+          <AppText variant="caption" muted numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, minHeight: 14 }}>{sub}</AppText>
         )}
       </View>
+      {/* The foot of the card: the bakery it comes from. A tap there opens that bakery. */}
+      {shop ? (
+        <Pressable
+          onPress={r.dealer_id ? () => router.push(`/bakery/shop/${r.dealer_id}`) : open}
+          accessibilityRole="button"
+          accessibilityLabel={shop}
+          style={({ pressed }) => ({ marginHorizontal: -pad, height: small ? 30 : 34, paddingLeft: pad + 3, paddingRight: pad, flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: pressed ? c.tint : c.tintSoft, borderTopWidth: 1, borderTopColor: c.border, borderBottomLeftRadius: round - 1, borderBottomRightRadius: round - 1 })}
+        >
+          <Icon name="store" color={c.primary} size={small ? 13 : 14} />
+          <AppText variant="label" color={c.primary} numberOfLines={1} ellipsizeMode="tail" style={{ flex: 1, fontSize: small ? 11 : 12, lineHeight: small ? 15 : 16 }}>{shop}</AppText>
+          <Icon name="chevronRight" color={c.primary} size={small ? 11 : 12} />
+        </Pressable>
+      ) : null}
     </Pressable>
   );
 }
 
+/** "Anbu Bakery" with the shop front mark, on one line (cut with "…" when long): which bakery a product is from. */
+export function ShopName({ name, color, size = 12 }: { name: string; color?: string; size?: number }) {
+  const { c } = useTheme();
+  const ink = color ?? c.primary;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, maxWidth: "100%", height: size + 6, overflow: "hidden" }}>
+      <Icon name="store" color={ink} size={size + 2} />
+      <AppText variant="label" color={ink} numberOfLines={1} ellipsizeMode="tail" style={{ fontSize: size, lineHeight: size + 6, flexShrink: 1 }}>{name}</AppText>
+    </View>
+  );
+}
+
 /** 2-up product card of a category or list page. */
-export function BakeryCard(props: { product: BakeryProduct; width: number; basket: Basket }) {
+export function BakeryCard(props: { product: BakeryProduct; width: number; basket: Basket; hideShop?: boolean }) {
   return <Card {...props} />;
 }
 
@@ -192,7 +225,7 @@ export function SoldOutRibbon({ side }: { side: number }) {
 }
 
 /** Small card for a sideways row: a shelf on bakery Home, "You might also need". */
-export function BakeryMini(props: { product: BakeryProduct; width: number; basket: Basket }) {
+export function BakeryMini(props: { product: BakeryProduct; width: number; basket: Basket; hideShop?: boolean }) {
   return <Card {...props} small />;
 }
 
@@ -318,10 +351,11 @@ function ComboCard({ product: p, width, catalog, basket }: { product: BakeryProd
   const router = useRouter();
   const r = p.lead;
   const v = comboView(catalog, r);
-  const open = () => router.push(`/bakery/item/${r.master_product_id}`);
+  const open = () => router.push(`/bakery/item/${r.id}`);
   const choose = needsChoosing(p);
-  const qty = choose ? basket.qtyOfProduct(p) : basket.qtyOf(r.master_product_id);
-  const H = 136;
+  const qty = choose ? basket.qtyOfProduct(p) : basket.qtyOf(r.id);
+  // Tall enough for the label, the name, the bakery, the price and the button, each on a line of its own.
+  const H = 152;
   const L = COMBO_LIGHT;
   // What is in it, on plates: the items with a photo first (the dearest first), up to three; else the combo's own photo.
   const withPhoto = v.parts.filter((x) => !!x.image_path);
@@ -351,30 +385,31 @@ function ComboCard({ product: p, width, catalog, basket }: { product: BakeryProd
           <Spark size={8} color={L.accent} style={{ position: "absolute", right: 14, bottom: 34, opacity: 0.6 }} />
 
           {/* the words */}
-          <View style={{ flex: 1, paddingLeft: 14, paddingRight: 4, paddingTop: 12, paddingBottom: 16, justifyContent: "space-between" }}>
+          <View style={{ flex: 1, paddingLeft: 14, paddingRight: 4, paddingTop: 13, paddingBottom: 14, justifyContent: "space-between" }}>
             <View style={{ gap: 2 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                 <Spark size={10} color={L.accent} />
                 <AppText variant="label" color={L.accent} numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 14, letterSpacing: 1.6, textTransform: "uppercase" }}>{t("bk_combo")}</AppText>
                 <Spark size={10} color={L.accent} />
-              </View>
-              <AppText variant="title" color={L.ink} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={{ fontSize: 18, lineHeight: 22, letterSpacing: 0.3 }}>{localName(r).toUpperCase()}</AppText>
-            </View>
-            <View style={{ gap: 6 }}>
-              <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
-                <AppText variant="price" color={L.ink} style={{ fontSize: 18, lineHeight: 22 }}>₹{r.selling_price}</AppText>
-                {v.saves > 0 ? <AppText variant="caption" color={L.sub} style={{ fontSize: 12, textDecorationLine: "line-through" }}>₹{v.apart}</AppText> : null}
                 {v.saves > 0 ? (
-                  <View style={{ paddingHorizontal: 7, height: 19, borderRadius: 10, backgroundColor: L.saveBg, justifyContent: "center" }}>
-                    <AppText variant="label" color={L.save} numberOfLines={1} style={{ fontSize: 10.5, lineHeight: 13 }}>{t("bk_save", { n: v.saves })}</AppText>
+                  <View style={{ marginLeft: 3, paddingHorizontal: 7, height: 18, borderRadius: 9, backgroundColor: L.saveBg, justifyContent: "center", flexShrink: 1 }}>
+                    <AppText variant="label" color={L.save} numberOfLines={1} style={{ fontSize: 10, lineHeight: 13 }}>{t("bk_save", { n: v.saves })}</AppText>
                   </View>
                 ) : null}
               </View>
+              <AppText variant="title" color={L.ink} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={{ fontSize: 18, lineHeight: 22, letterSpacing: 0.3 }}>{localName(r).toUpperCase()}</AppText>
+              {r.dealer_name ? <View style={{ alignItems: "flex-start" }}><ShopName name={r.dealer_name} color={L.accent} /></View> : null}
+            </View>
+            <View style={{ gap: 6 }}>
+              <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
+                <AppText variant="price" color={L.ink} numberOfLines={1} style={{ fontSize: 18, lineHeight: 22 }}>₹{r.selling_price}</AppText>
+                {v.saves > 0 ? <AppText variant="caption" color={L.sub} numberOfLines={1} style={{ fontSize: 12, textDecorationLine: "line-through" }}>₹{v.apart}</AppText> : null}
+              </View>
               {!choose && qty > 0 ? (
                 <View style={{ alignSelf: "flex-start", flexDirection: "row", alignItems: "center", height: 32, borderRadius: 16, backgroundColor: L.button }}>
-                  <Pressable onPress={() => basket.step(r.master_product_id, -1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="Less" style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 18, lineHeight: 20 }}>−</AppText></Pressable>
+                  <Pressable onPress={() => basket.step(r.id, -1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="Less" style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 18, lineHeight: 20 }}>−</AppText></Pressable>
                   <AppText variant="bodyBold" color="#FFFFFF" numberOfLines={1} style={{ fontSize: 14, minWidth: 18, textAlign: "center" }}>{qty}</AppText>
-                  <Pressable onPress={() => basket.step(r.master_product_id, 1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="More" style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 18, lineHeight: 20 }}>+</AppText></Pressable>
+                  <Pressable onPress={() => basket.step(r.id, 1)} hitSlop={6} accessibilityRole="button" accessibilityLabel="More" style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}><AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 18, lineHeight: 20 }}>+</AppText></Pressable>
                 </View>
               ) : (
                 <Pressable onPress={choose ? open : () => basket.add(r)} hitSlop={6} accessibilityRole="button" accessibilityLabel={`${t("add")} ${r.name}`} style={({ pressed }) => ({ alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 6, height: 32, paddingLeft: 14, paddingRight: 8, borderRadius: 16, backgroundColor: pressed ? L.buttonPressed : L.button })}>
@@ -426,7 +461,7 @@ export function ComboRow({ products, catalog, basket, screen, inset = 20 }: { pr
 }
 
 /** A titled sideways row of small cards. Nothing when the list is empty. */
-export function BakeryRow({ title, products, basket, onAll, inset = 20 }: { title: string; products: BakeryProduct[]; basket: Basket; onAll?: () => void; inset?: number }) {
+export function BakeryRow({ title, products, basket, onAll, inset = 20, hideShop }: { title: string; products: BakeryProduct[]; basket: Basket; onAll?: () => void; inset?: number; hideShop?: boolean }) {
   const { c } = useTheme();
   const t = useT();
   if (products.length === 0) return null;
@@ -441,7 +476,7 @@ export function BakeryRow({ title, products, basket, onAll, inset = 20 }: { titl
         ) : null}
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: inset, gap: 10, paddingBottom: 4 }}>
-        {products.map((p) => <BakeryMini key={p.key} product={p} width={146} basket={basket} />)}
+        {products.map((p) => <BakeryMini key={p.key} product={p} width={146} basket={basket} hideShop={hideShop} />)}
       </ScrollView>
     </View>
   );

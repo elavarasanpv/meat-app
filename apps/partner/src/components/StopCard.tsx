@@ -23,7 +23,23 @@ const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour:
 /** Reasons a rider may jump a stop ahead; kept on the stop for the admin. */
 const REORDER_REASONS = ["r_road", "r_customer_asked", "r_closer", "r_other"] as const;
 
-export function StopCard({ o, stop, canReturn, isNext = true }: { o: RiderOrder; stop?: TripStop; canReturn: boolean; isNext?: boolean }) {
+export function StopCard({
+  o,
+  stop,
+  canReturn,
+  isNext = true,
+  also = [],
+  waitFor,
+}: {
+  o: RiderOrder;
+  stop?: TripStop;
+  canReturn: boolean;
+  isNext?: boolean;
+  /** The other part of a two-bakery order, on the same trip: shown and delivered with this one. */
+  also?: RiderOrder[];
+  /** The bakery whose part is still to be collected: no delivery until then. */
+  waitFor?: string | null;
+}) {
   const c = useC();
   const t = useT();
   const lang = useLang((s) => s.lang);
@@ -49,8 +65,10 @@ export function StopCard({ o, stop, canReturn, isNext = true }: { o: RiderOrder;
   const delivered = !!stop?.delivered_at;
   const failed = o.status === "DELIVERY_FAILED";
   const cod = o.payment_mode !== "prepaid_upi";
-  const due = amountDue(o);
-  const items = o.order_items.filter((i) => !i.unavailable);
+  const parts = [o, ...also];
+  const twoShop = parts.length > 1 || !!waitFor;
+  const due = parts.reduce((sum, x) => sum + amountDue(x), 0);
+  const items = parts.flatMap((x) => x.order_items.filter((i) => !i.unavailable));
   const waitLeft = o.arrived_at ? Math.max(0, FAIL_WAIT_MIN - Math.floor((now - new Date(o.arrived_at).getTime()) / 60_000)) : FAIL_WAIT_MIN;
   const tap = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
@@ -77,7 +95,7 @@ export function StopCard({ o, stop, canReturn, isNext = true }: { o: RiderOrder;
           {delivered ? <Icon name="check" color={c.success} size={20} strokeWidth={3} /> : failed ? <Icon name="x" color={c.danger} size={20} strokeWidth={3} /> : <Txt bold size={16} color="#FFFFFF">{stop?.seq ?? "•"}</Txt>}
         </View>
         <View style={{ flex: 1 }}>
-          <Txt bold size={16}>{contact.data?.name || o.addresses?.label || t("stop")} · {o.display_id}</Txt>
+          <Txt bold size={16}>{contact.data?.name || o.addresses?.label || t("stop")} · {parts.map((x) => x.display_id).join(" + ")}</Txt>
           <Txt size={13} muted>{o.addresses?.address_text}{o.addresses?.landmark ? ` · ${o.addresses.landmark}` : ""}</Txt>
         </View>
         <View style={{ alignItems: "flex-end", gap: 4 }}>
@@ -89,6 +107,14 @@ export function StopCard({ o, stop, canReturn, isNext = true }: { o: RiderOrder;
           ) : null}
         </View>
       </View>
+
+      {/* one order bought at two bakeries: say so, and where each part came from */}
+      {twoShop && !done ? (
+        <View style={{ borderRadius: 14, backgroundColor: waitFor ? c.warningBg : c.infoBg, padding: 12, gap: 4 }}>
+          <Txt bold size={13} color={waitFor ? c.warning : c.info}>{waitFor ? t("twoShopWait").replace("{shop}", waitFor) : t("twoShopStop")}</Txt>
+          {parts.length > 1 ? <Txt size={12} color={c.info}>{t("twoShopFrom")}: {parts.map((x) => x.dealers?.shop_name).filter(Boolean).join(" + ")} · {t("twoShopOneCode")}</Txt> : null}
+        </View>
+      ) : null}
 
       {/* ordered for someone else: who is at the door, and who placed it */}
       {contact.data?.orderedBy && !done ? (
@@ -193,7 +219,7 @@ export function StopCard({ o, stop, canReturn, isNext = true }: { o: RiderOrder;
             </View>
           ) : (
             <View style={{ gap: 8 }}>
-              <Btn label={t("deliver")} icon="check" kind="success" big onPress={() => setMode("otp")} />
+              <Btn label={t("deliver")} icon="check" kind="success" big onPress={() => setMode("otp")} disabled={!!waitFor} />
               {waitLeft > 0 ? (
                 <Txt size={12} muted style={{ textAlign: "center" }}>{t("cantDeliverHint")} · {t("waitBeforeFail").replace("{m}", String(waitLeft))}</Txt>
               ) : (

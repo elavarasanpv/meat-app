@@ -60,7 +60,7 @@ export default function HomeScreen() {
   const Stat = ({ icon, label, value, color, bg, onPress, warn }: { icon: IconName; label: TKey; value: number | string; color: string; bg: string; onPress?: () => void; warn?: string }) => (
     <Pressable onPress={onPress} disabled={!onPress} style={{ flex: 1, padding: 14, borderRadius: 18, backgroundColor: c.surface, borderWidth: warn ? 2 : 1, borderColor: warn ? c.danger : c.border, gap: 8 }}>
       <View style={{ width: 36, height: 36, borderRadius: 12, backgroundColor: bg, alignItems: "center", justifyContent: "center" }}>
-        <Icon name={icon} color={color} size={icon === "cut" ? 24 : 20} />
+        <Icon name={icon} color={color} size={icon === "cut" || icon === "baking" || icon === "packing" ? 24 : 20} />
       </View>
       <Txt bold size={24}>{value}</Txt>
       <Txt size={12} muted numberOfLines={1}>{t(label)}</Txt>
@@ -142,7 +142,7 @@ export default function HomeScreen() {
         {/* Stage counts */}
         <View style={{ flexDirection: "row", gap: 10 }}>
           <Stat icon="inbox" label="newOrders" value={s?.newCount ?? 0} color={c.primary} bg={c.tint} onPress={() => router.push({ pathname: "/(tabs)/orders", params: { seg: "new", at: String(Date.now()) } })} />
-          <Stat icon="cut" label="inProgress" value={s?.inProgressCount ?? 0} color={c.warning} bg={c.warningBg} warn={lateCount ? `${lateCount} ${t("late")}` : undefined} onPress={() => router.push({ pathname: "/(tabs)/orders", params: { seg: "progress", at: String(Date.now()) } })} />
+          <Stat icon={me.data?.store_type === "bakery" ? "baking" : me.data?.store_type === "grocery" ? "packing" : "cut"} label="inProgress" value={s?.inProgressCount ?? 0} color={c.warning} bg={c.warningBg} warn={lateCount ? `${lateCount} ${t("late")}` : undefined} onPress={() => router.push({ pathname: "/(tabs)/orders", params: { seg: "progress", at: String(Date.now()) } })} />
           <Stat icon="scooter" label="readyPickup" value={s?.readyCount ?? 0} color={c.success} bg={c.successBg} onPress={() => router.push({ pathname: "/(tabs)/orders", params: { seg: "ready", at: String(Date.now()) } })} />
         </View>
 

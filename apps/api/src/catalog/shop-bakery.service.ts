@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { CUSTOM_CAKE_PRODUCT_ID, parseSize, sizeLabel, sizeOrder, type ShopBakeryPricesInput, type ShopBakeryProductInput, type ShopComboInput, type ShopFlavourInput } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { CatalogExtrasService, tagKey } from "./catalog-extras.service";
+import { ShopShelfService } from "./shop-shelf.service";
 import { CatalogService, LIMIT_COLS, LISTING_COLS, MASTER_COLS, istToday, readyToday, type Listing, type Master, type StockLimit } from "./catalog.service";
 
 type Actor = { id: string };
@@ -25,6 +26,7 @@ export class ShopBakeryService {
     private readonly supabase: SupabaseService,
     private readonly catalog: CatalogService,
     private readonly extras: CatalogExtrasService,
+    private readonly shelf: ShopShelfService,
   ) {}
   private get db() {
     return this.supabase.admin;
@@ -280,6 +282,13 @@ export class ShopBakeryService {
     return (data ?? []) as unknown as Master[];
   }
 
+  /** Another shop's own product is open only to a shop that already sells it (prices only, as with catalogue products). */
+  private async mayOpen(dealerId: string, lead: Master, all: Master[]) {
+    if (lead.scope !== "store" || lead.owner_dealer_id === dealerId) return;
+    const { count } = await this.db.from("store_products").select("master_product_id", { count: "exact", head: true }).eq("dealer_id", dealerId).in("master_product_id", all.map((r) => r.id));
+    if (!count) throw new NotFoundException("Product not found");
+  }
+
   private own(dealerId: string, m: Master) {
     return m.scope === "store" && m.owner_dealer_id === dealerId;
   }
@@ -289,7 +298,7 @@ export class ShopBakeryService {
     const all = await this.rows(masterId);
     const lead = all.find((r) => r.id === masterId) ?? all[0];
     if (!lead || lead.vertical_type !== "bakery" || lead.status === "rejected") throw new NotFoundException("Product not found");
-    if (lead.scope === "store" && lead.owner_dealer_id !== dealerId) throw new NotFoundException("Product not found");
+    await this.mayOpen(dealerId, lead, all);
     const rows = all.filter((r) => r.is_active || r.id === lead.id);
     const [{ data: ls }, { data: lm }, { data: tg }, timing, { prep }] = await Promise.all([
       this.db.from("store_products").select(LISTING_COLS).eq("dealer_id", dealerId).in("master_product_id", rows.map((r) => r.id)),
@@ -307,9 +316,12 @@ export class ShopBakeryService {
       return s ? sizeOrder(s) : 0;
     };
     const more = (lead as unknown as { more_images: string[] | null }).more_images ?? [];
+    const mine = this.own(dealerId, lead);
     return {
       id: lead.id,
-      own: this.own(dealerId, lead) && !lead.is_combo,
+      /** A Thanjozmart product can carry photos of the shop's own (0083); null where that does not apply. */
+      shop_photos: mine || lead.is_combo ? null : await this.shelf.shopPhotos(dealerId, lead.variant_group ?? lead.id),
+      own: mine && !lead.is_combo,
       is_combo: lead.is_combo,
       name: lead.name,
       name_ta: lead.name_ta,
@@ -399,8 +411,21 @@ export class ShopBakeryService {
       const row = s.size ? byLabel.get(sizeLabel(s.size)) : rows.find((r) => r.id === keep);
       if (row) await this.price(dealerId, row.id, s, actor, input.limit);
     }
-    if (input.isActive !== undefined) await this.show(dealerId, rows.map((r) => r.id), input.isActive);
+    if (input.isActive !== undefined) await this.showOrHide(dealerId, rows, input.isActive, !!input.confirmOrders, actor);
     return keep;
+  }
+
+  /**
+   * Show or hide every size. Hiding a product that was showing first settles the orders still waiting
+   * for the shop's answer: the item is taken off them (the shop said yes to that), and the customers are told.
+   */
+  private async showOrHide(dealerId: string, rows: Master[], on: boolean, confirm: boolean, actor: Actor) {
+    const ids = rows.map((r) => r.id);
+    if (!on && ids.length) {
+      const { count } = await this.db.from("store_products").select("master_product_id", { count: "exact", head: true }).eq("dealer_id", dealerId).in("master_product_id", ids).eq("is_active", true);
+      if (count) await this.shelf.beforeOffShelf(dealerId, ids, rows[0], confirm, actor);
+    }
+    await this.show(dealerId, ids, on);
   }
 
   private async show(dealerId: string, ids: string[], on: boolean) {
@@ -436,7 +461,15 @@ export class ShopBakeryService {
     // Details first, so a size added now is born with them.
     await this.catalog.updateMaster(masterId, { name: input.name, nameTa: input.nameTa ?? null, description: input.description ?? null, descriptionTa: input.descriptionTa ?? null, categoryId: input.categoryId, foodType: input.foodType ?? null, options: input.options ?? null });
     const keep = await this.apply(dealerId, masterId, input, actor);
-    return this.product(dealerId, keep);
+    return this.withAccepted(dealerId, keep, input.isActive === false);
+  }
+
+  /** The saved product, and after hiding it the orders the shop accepted with it: those still have to be delivered. */
+  private async withAccepted(dealerId: string, masterId: string, hidden: boolean) {
+    const doc = await this.product(dealerId, masterId);
+    if (!hidden) return doc;
+    const { accepted } = await this.shelf.openOrders(dealerId, doc.sizes.map((x) => x.id));
+    return { ...doc, accepted_orders: accepted.map((o) => o.displayId) };
   }
 
   /** A product that is not the shop's own, or a combo: prices, eggless extra, ready count, shown or hidden. */
@@ -444,12 +477,13 @@ export class ShopBakeryService {
     const all = await this.rows(masterId);
     const lead = all.find((r) => r.id === masterId);
     if (!lead || lead.vertical_type !== "bakery") throw new NotFoundException("Product not found");
+    await this.mayOpen(dealerId, lead, all);
     const ids = new Set(all.map((r) => r.id));
     for (const s of input.sizes) {
       if (!ids.has(s.id)) throw new BadRequestException("That size is not of this product");
       await this.price(dealerId, s.id, s, actor, input.limit);
     }
-    if (input.isActive !== undefined) await this.show(dealerId, [...ids], input.isActive);
-    return this.product(dealerId, masterId);
+    if (input.isActive !== undefined) await this.showOrHide(dealerId, all, input.isActive, !!input.confirmOrders, actor);
+    return this.withAccepted(dealerId, masterId, input.isActive === false);
   }
 }
