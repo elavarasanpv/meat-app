@@ -408,9 +408,17 @@ export function comboView(catalog: BakeryItem[] | undefined, combo: BakeryItem) 
   return { parts, apart, saves, minutes: Math.max(Number(combo.prep_minutes ?? 0), ...parts.map((p) => p.prep_minutes)) };
 }
 
-/** The most of one size in one order: the limit the admin set, else 99. */
-export const maxQtyOf = (r: Pick<BakeryItem, "max_qty"> & { stock_left?: number | null }) => {
-  const most = r.max_qty != null && r.max_qty > 0 ? r.max_qty : 99;
+/** Sold loose by weight: the price is for 1 kg, and the quantity is kilos (from min_qty, in steps of qty_step). */
+export const byWeight = (r: { unit?: string | null }) => r.unit === "kg";
+/** A weight in kg as people say it: 0.2 → "200 g", 1.25 → "1.25 kg". */
+export const weightText = (kg: number) => {
+  const g = Math.round(kg * 1000);
+  return g < 1000 ? `${g} g` : `${Math.round(g) / 1000} kg`;
+};
+
+/** The most of one size in one order: the limit the admin set, else 99 (50 kg of what is sold by weight). */
+export const maxQtyOf = (r: Pick<BakeryItem, "max_qty"> & { stock_left?: number | null; unit?: string | null }) => {
+  const most = r.max_qty != null && r.max_qty > 0 ? r.max_qty : byWeight(r) ? 50 : 99;
   // Sold in a limited number per day: no more than what is left today (sold out, the next batch has room again).
   return r.stock_left != null && r.stock_left > 0 ? Math.min(most, r.stock_left) : most;
 };
@@ -434,13 +442,13 @@ export function bakeryLine(r: BakeryItem, qty: number, picks: BakeryPicks = {}):
     dealerName: r.dealer_name ?? undefined,
     name: r.name,
     nameTa: r.name_ta ?? undefined,
-    unit: "piece",
+    unit: byWeight(r) ? "kg" : "piece",
     price: r.selling_price,
     qty,
     vertical: "bakery",
     mrp: r.mrp,
-    step: 1,
-    minQty: 1,
+    step: byWeight(r) ? r.qty_step || 0.05 : 1,
+    minQty: byWeight(r) ? r.min_qty || r.qty_step || 0.05 : 1,
     imagePath: r.image_path,
     packSize: r.pack_size,
     choices: choiceLines.length ? Object.fromEntries(choiceLines.map((l) => [l.name, l.choice])) : undefined,
@@ -458,7 +466,8 @@ export function bakeryLine(r: BakeryItem, qty: number, picks: BakeryPicks = {}):
 
 /** True when a size cannot go into the basket from a card: the customer has something to choose first. */
 export function needsChoosing(p: BakeryProduct): boolean {
-  if (p.sizes.length > 1) return true;
+  // Sold by weight: how much is picked on its page.
+  if (p.sizes.length > 1 || byWeight(p.lead)) return true;
   const o = p.lead.options;
   return !!o && ((o.groups?.some((g) => g.choices.length > 0) ?? false) || o.egg === "both" || (o.message_max ?? 0) > 0);
 }

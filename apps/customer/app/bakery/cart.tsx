@@ -14,7 +14,7 @@ import { GlassDock } from "@/components/GlassDock";
 import { BasketPerks, FreeLines } from "@/components/GroceryOffers";
 import { Icon } from "@/components/Icon";
 import { ProductPhoto } from "@/components/ProductPhoto";
-import { alsoNeed, useBakeryCatalog, useBakeryCategories, useBakeryChosenSlot, useBakeryTags } from "@/hooks/useBakery";
+import { alsoNeed, weightText, useBakeryCatalog, useBakeryCategories, useBakeryChosenSlot, useBakeryTags } from "@/hooks/useBakery";
 import { useBakeryBasket } from "@/hooks/useBakeryBasket";
 import { useHomePincode } from "@/hooks/useOffers";
 import { useSelectedAddress } from "@/hooks/useOrders";
@@ -150,12 +150,12 @@ export default function BakeryCartScreen() {
                         <Pressable onPress={() => basket.step(item.productId, -1)} hitSlop={6} accessibilityRole="button" accessibilityLabel={`${t("remove")} ${item.name}`} style={{ width: 30, height: 32, alignItems: "center", justifyContent: "center" }}>
                           <AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 16, lineHeight: 18 }}>−</AppText>
                         </Pressable>
-                        <AppText variant="bodyBold" color="#FFFFFF" numberOfLines={1} style={{ minWidth: 24, textAlign: "center", fontSize: 12.5 }}>{item.qty}</AppText>
-                        <Pressable onPress={() => basket.step(item.productId, 1)} disabled={item.qty >= (item.maxQty ?? 99)} hitSlop={6} accessibilityRole="button" accessibilityLabel={`+ ${item.name}`} style={{ width: 30, height: 32, alignItems: "center", justifyContent: "center", opacity: item.qty >= (item.maxQty ?? 99) ? 0.4 : 1 }}>
+                        <AppText variant="bodyBold" color="#FFFFFF" numberOfLines={1} style={{ minWidth: 24, textAlign: "center", fontSize: 12.5 }}>{item.unit === "kg" ? weightText(item.qty) : item.qty}</AppText>
+                        <Pressable onPress={() => basket.step(item.productId, 1)} disabled={item.qty >= (item.maxQty ?? 99) - 0.0005} hitSlop={6} accessibilityRole="button" accessibilityLabel={`+ ${item.name}`} style={{ width: 30, height: 32, alignItems: "center", justifyContent: "center", opacity: item.qty >= (item.maxQty ?? 99) ? 0.4 : 1 }}>
                           <AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 16, lineHeight: 18 }}>+</AppText>
                         </Pressable>
                       </View>
-                      <AppText variant="caption" muted numberOfLines={1} style={{ flex: 1, fontSize: 11.5 }}>₹{unitPrice(item)} {t("bk_each")}{bulk ? ` · ${t("bk_bulkOn")}` : ""}</AppText>
+                      <AppText variant="caption" muted numberOfLines={1} style={{ flex: 1, fontSize: 11.5 }}>₹{unitPrice(item)}{item.unit === "kg" ? `/${t("unitKg")}` : ` ${t("bk_each")}`}{bulk ? ` · ${t("bk_bulkOn")}` : ""}</AppText>
                     </View>
                   </View>
                   <View style={{ alignItems: "flex-end", justifyContent: "space-between" }}>

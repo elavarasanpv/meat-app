@@ -62,6 +62,12 @@ export function parseSize(label: string | null | undefined): ProductSize | null 
   return normaliseSize({ qty, unit });
 }
 
+/** A weight in kg as people say it: 0.2 → "200 g", 1 → "1 kg", 1.25 → "1.25 kg". */
+export function weightLabel(kg: number): string {
+  const g = Math.round(kg * 1000);
+  return g < 1000 ? `${g} g` : `${round3(g / 1000)} kg`;
+}
+
 /** Sorts sizes and drops repeats (500 g and 0.5 kg are the same size). */
 export function tidySizes(sizes: ProductSize[]): ProductSize[] {
   const seen = new Map<string, ProductSize>();

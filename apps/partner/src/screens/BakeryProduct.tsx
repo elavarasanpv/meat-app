@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { say } from "@/components/AppDialog";
 import { ActivityIndicator, Image, Keyboard, Modal, Pressable, ScrollView, Switch, TextInput, View } from "react-native";
+import { keyRoom } from "@/hooks/useKeyboardScroll";
 import { useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "@/components/Icon";
@@ -19,6 +20,11 @@ type Photo = { old: number; path: string } | { file: PickedPhoto };
 type SizeRow = { key: string; id?: string; label?: string | null; qty: string; unit: SizeUnit; price: string; ready: string; eggless: string; locked: boolean; agreed: number | null };
 type ChoiceRow = { key: string; name: string; nameTa: string; price: string; time: Time };
 type GroupRow = { key: string; name: string; nameTa: string; choices: ChoiceRow[] };
+/** How the product is sold: one piece, one packet, fixed sizes, or loose by weight at a price per kg. */
+type SellMode = "piece" | "pack" | "sizes" | "weight";
+const STEPS_G = [50, 100, 250, 500];
+const MIN_CHIPS_G = [100, 200, 250, 500, 1000];
+const grams = (g: number) => (g < 1000 ? `${g} g` : `${Math.round(g) / 1000} kg`);
 type Err = "photo" | "name" | "category" | "subCategory" | "flavour" | "sizes" | "groups";
 
 let seq = 0;
@@ -127,7 +133,11 @@ export function BakeryProductForm({ id }: { id: string }) {
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [food, setFood] = useState<"veg" | "nonveg" | null>(null);
-  const [sized, setSized] = useState(false);
+  const [mode, setMode] = useState<SellMode>("piece");
+  const sized = mode === "pack" || mode === "sizes";
+  const weight = mode === "weight";
+  const [minG, setMinG] = useState("200");
+  const [stepG, setStepG] = useState(50);
   const [sizes, setSizes] = useState<SizeRow[]>([newSize()]);
   const [groups, setGroups] = useState<GroupRow[]>([]);
   const [egg, setEgg] = useState<"egg" | "eggless" | "both" | null>(null);
@@ -152,20 +162,22 @@ export function BakeryProductForm({ id }: { id: string }) {
   const [flavourBusy, setFlavourBusy] = useState(false);
   const [flavourErr, setFlavourErr] = useState<string | null>(null);
   // The keyboard is laid over the screen on Android, so the form gives it its room itself: it ends where the keys
-  // begin, and the Save bar steps aside while typing so more of the form shows.
+  // begin, and the Save bar sits just above them, slimmer while typing.
   const [keys, setKeys] = useState(0);
   const typing = keys > 0;
   const scroll = useRef<ScrollView>(null);
   const scrolledTo = useRef(0);
   // Where the keys begin on the screen; 0 while the keyboard is down.
   const keyTop = useRef(0);
+  // The Save bar's height: it sits on the keys, so a box is scrolled to above it.
+  const barH = useRef(0);
   // The box with the cursor, scrolled to sit a little above the keys (and below the header when it is hidden up there).
   const reveal = () => {
     const box = TextInput.State.currentlyFocusedInput() as unknown as { measureInWindow?: (cb: (x: number, y: number, w: number, h: number) => void) => void } | null;
     if (!box?.measureInWindow || !keyTop.current) return;
     box.measureInWindow((_x, y, _w, h) => {
       const room = 20;
-      const below = y + h + room - keyTop.current;
+      const below = y + h + room - (keyTop.current - barH.current);
       const above = insets.top + 70 - y;
       const by = below > 0 ? below : above > 0 ? -above : 0;
       if (by) scroll.current?.scrollTo({ y: Math.max(0, scrolledTo.current + by), animated: true });
@@ -176,7 +188,9 @@ export function BakeryProductForm({ id }: { id: string }) {
     const later = () => setTimeout(reveal, 120);
     const up = Keyboard.addListener("keyboardDidShow", (e) => {
       keyTop.current = e.endCoordinates.screenY;
-      setKeys(e.endCoordinates.height);
+      // The room the keys take from the bottom of the screen: their reported height leaves out the
+      // phone's own bar under them, so it is measured from where they start.
+      setKeys(keyRoom(e));
       later();
     });
     const down = Keyboard.addListener("keyboardDidHide", () => {
@@ -208,7 +222,11 @@ export function BakeryProductForm({ id }: { id: string }) {
     setCategoryId(p.category_id);
     setTagIds(p.tag_ids);
     setFood(p.food_type);
-    setSized(p.sizes.some((s) => s.size));
+    setMode(p.by_weight ? "weight" : p.packet ? "pack" : !p.sizes.some((s) => s.size) ? "piece" : p.sizes.length === 1 ? "pack" : "sizes");
+    if (p.by_weight) {
+      setMinG(String(p.by_weight.min_g));
+      setStepG(p.by_weight.step_g);
+    }
     setSizes(
       p.sizes.map((s) => ({
         key: key(),
@@ -244,9 +262,13 @@ export function BakeryProductForm({ id }: { id: string }) {
   // Made to order: its own time, or its category's. Only then is "ready today" a thing.
   const categoryPrep = own ? (picked?.prep_minutes ?? null) : (doc.data?.category_prep_minutes ?? null);
   const makeMinutes = (own ? minutesOf(prep) : (doc.data?.prep_minutes ?? null)) ?? categoryPrep ?? 0;
-  const toOrder = makeMinutes > 0 && !doc.data?.is_combo;
+  const byKg = own ? weight : !!doc.data?.by_weight;
+  // The ready count is in pieces: not for what is sold by weight.
+  const toOrder = makeMinutes > 0 && !doc.data?.is_combo && !byKg;
   const eggBoth = (own ? egg : doc.data?.options?.egg) === "both";
-  const rows = own && !sized ? sizes.slice(0, 1) : sizes;
+  const rows = own && mode !== "sizes" ? sizes.slice(0, 1) : sizes;
+  const minGrams = Number(digits(minG)) || 0;
+  const weightOk = minGrams >= 10 && minGrams <= 50000 && minGrams % stepG === 0;
 
   const pickCategory = (cid: string) => {
     setCategoryId(cid);
@@ -269,8 +291,9 @@ export function BakeryProductForm({ id }: { id: string }) {
     else if (children.length > 0 && categoryId === topId) errors.subCategory = "pErrSubCategory";
     else if (flavours.length && !flavours.some((f) => tagIds.includes(f.id))) errors.flavour = "bpErrFlavour";
     const keys = rows.map((s) => (num(s.qty) != null ? sizeKey(num(s.qty)!, s.unit) : ""));
-    if (rows.some((s) => (!s.locked && !num(s.price)) || (sized && !num(s.qty)))) errors.sizes = "bpErrSize";
-    else if (sized && new Set(keys).size !== keys.length) errors.sizes = "bpErrSameSize";
+    if (rows.some((s) => (!s.locked && !num(s.price)) || (mode === "sizes" && !num(s.qty)))) errors.sizes = "bpErrSize";
+    else if (mode === "sizes" && new Set(keys).size !== keys.length) errors.sizes = "bpErrSameSize";
+    else if (weight && !weightOk) errors.sizes = "bpErrWeight";
     const names = (list: { name: string }[]) => list.map((x) => x.name.trim().toLowerCase());
     if (groups.some((g) => !g.name.trim() || !g.choices.length || g.choices.some((ch) => !ch.name.trim()) || new Set(names(g.choices)).size !== g.choices.length) || new Set(names(groups)).size !== groups.length) errors.groups = "bpErrGroup";
   } else if (rows.some((s) => !s.locked && s.price.trim() && !num(s.price))) errors.sizes = "pErrPrice";
@@ -414,7 +437,9 @@ export function BakeryProductForm({ id }: { id: string }) {
           tagIds,
           prepMinutes: prep.n.trim() === "" ? null : (minutesOf(prep) ?? 0),
           // A price set by Thanjozmart is sent as it is: the server keeps it.
-          sizes: rows.map((s) => ({ size: sized ? { qty: num(s.qty)!, unit: s.unit } : null, price: num(s.price) ?? 1, ...extras(s) })),
+          sizes: rows.map((s) => ({ size: sized && num(s.qty) ? { qty: num(s.qty)!, unit: s.unit } : null, price: num(s.price) ?? 1, ...extras(s) })),
+          packet: mode === "pack" && !num(rows[0]?.qty ?? ""),
+          byWeight: weight ? { minG: minGrams, stepG } : null,
           isActive: active,
           ...(confirmOrders ? { confirmOrders } : {}),
         };
@@ -646,17 +671,25 @@ export function BakeryProductForm({ id }: { id: string }) {
             <View style={card}>
               <Label text={t("bpSizesPrices")} />
               {own ? (
-                <View style={{ flexDirection: "row", gap: 8 }}>
-                  <Chip label={t("bpOnePrice")} selected={!sized} onPress={() => setSized(false)} />
-                  <Chip label={t("bpBySize")} selected={sized} onPress={() => setSized(true)} />
+                <View style={{ gap: 8 }}>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                    <Chip label={t("bpPerPiece")} selected={mode === "piece"} onPress={() => setMode("piece")} />
+                    <Chip label={t("bpPerPacket")} selected={mode === "pack"} onPress={() => { setMode("pack"); setSizes((list) => (list[0].qty ? list : [{ ...list[0], unit: "pcs" }, ...list.slice(1)])); }} />
+                    <Chip label={t("bpBySize")} selected={mode === "sizes"} onPress={() => setMode("sizes")} />
+                    <Chip label={t("bpPerKg")} selected={weight} onPress={() => setMode("weight")} />
+                  </View>
+                  <Txt size={13} muted>{t(mode === "piece" ? "bpHintPiece" : mode === "pack" ? "bpHintPacket" : mode === "sizes" ? "bpHintSizes" : "bpHintKg")}</Txt>
                 </View>
+              ) : byKg && doc.data?.by_weight ? (
+                <Txt size={13} muted>{tv("bpSoldByWeight", grams(doc.data.by_weight.min_g))}</Txt>
               ) : null}
               {rows.map((s, i) => (
                 <View key={s.key} style={{ gap: 8, paddingTop: i ? 12 : 0, borderTopWidth: i ? 1 : 0, borderTopColor: c.border }}>
                   {own && sized ? (
                     <View style={{ gap: 8 }}>
+                      {mode === "pack" ? <Txt size={12} muted>{t("bpPacketHas")}</Txt> : null}
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                        <Box small value={s.qty} onChangeText={(v) => setSize(s.key, { qty: decimal(v).slice(0, 6) })} keyboardType="decimal-pad" placeholder={t("bpSize")} bad={tried && !num(s.qty)} style={{ width: 84 }} />
+                        <Box small value={s.qty} onChangeText={(v) => setSize(s.key, { qty: decimal(v).slice(0, 6) })} keyboardType="decimal-pad" placeholder={t("bpSize")} bad={tried && mode === "sizes" && !num(s.qty)} style={{ width: 84 }} />
                         <View style={{ flex: 1, flexDirection: "row", padding: 3, borderRadius: 12, backgroundColor: c.surface2 }}>
                           {UNITS.map((u) => (
                             <Pressable key={u} onPress={() => setSize(s.key, { unit: u })} accessibilityRole="button" accessibilityState={{ selected: s.unit === u }} style={{ flex: 1, height: 40, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: s.unit === u ? c.surface : "transparent" }}>
@@ -664,7 +697,7 @@ export function BakeryProductForm({ id }: { id: string }) {
                             </Pressable>
                           ))}
                         </View>
-                        {sizes.length > 1 ? (
+                        {mode === "sizes" && sizes.length > 1 ? (
                           <Pressable onPress={() => setSizes((list) => list.filter((x) => x.key !== s.key))} hitSlop={8} accessibilityRole="button" accessibilityLabel={t("bpRemove")} style={{ width: 36, height: 40, alignItems: "center", justifyContent: "center" }}>
                             <Icon name="x" color={c.danger} size={18} strokeWidth={2.6} />
                           </Pressable>
@@ -676,7 +709,7 @@ export function BakeryProductForm({ id }: { id: string }) {
                   ) : null}
                   <View style={{ flexDirection: "row", gap: 8 }}>
                     <View style={{ flex: 1.2, gap: 4 }}>
-                      <Txt size={12} muted>{t("bpPrice")}</Txt>
+                      <Txt size={12} muted>{t(byKg ? "bpKgPrice" : !own ? "bpPrice" : mode === "pack" ? "bpPacketPrice" : mode === "piece" ? "bpPiecePrice" : "bpPrice")}</Txt>
                       <Box small value={s.price} onChangeText={(v) => setSize(s.key, { price: decimal(v).slice(0, 8) })} editable={!s.locked} keyboardType="decimal-pad" placeholder="₹" bad={tried && !s.locked && !num(s.price) && (own || !!s.price.trim())} />
                     </View>
                     {eggBoth ? (
@@ -695,8 +728,29 @@ export function BakeryProductForm({ id }: { id: string }) {
                   {s.locked ? <Txt size={12} muted>{t("bpLocked")}</Txt> : s.agreed != null && num(s.price) ? <Txt size={12} muted>{tv("bpYouGet", Math.min(s.agreed, num(s.price)!))}</Txt> : null}
                 </View>
               ))}
+              {own && weight ? (
+                <View style={{ gap: 10 }}>
+                  <View style={{ gap: 6 }}>
+                    <Txt size={12} muted>{t("bpMinOrder")}</Txt>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <Box small value={minG} onChangeText={(v) => setMinG(digits(v).slice(0, 5))} keyboardType="number-pad" placeholder="200" bad={tried && !weightOk} style={{ width: 96 }} />
+                      <Txt size={14} muted>{t("bpGrams")}</Txt>
+                    </View>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                      {MIN_CHIPS_G.map((g) => <Chip key={g} label={grams(g)} selected={minGrams === g} onPress={() => { setMinG(String(g)); if (g % stepG) setStepG(STEPS_G.filter((x) => g % x === 0).pop() ?? 50); }} />)}
+                    </View>
+                  </View>
+                  <View style={{ gap: 6 }}>
+                    <Txt size={12} muted>{t("bpStep")}</Txt>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                      {STEPS_G.map((g) => <Chip key={g} label={grams(g)} selected={stepG === g} onPress={() => setStepG(g)} />)}
+                    </View>
+                  </View>
+                  {weightOk ? <Txt size={13} muted>{tv("bpWeightEg", [0, 1, 2].map((i) => grams(minGrams + i * stepG)).join(", "))}</Txt> : null}
+                </View>
+              ) : null}
               {err("sizes") ? <Txt size={13} color={c.danger}>{err("sizes")}</Txt> : null}
-              {own && sized ? (
+              {own && mode === "sizes" ? (
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                   {sizes.length < 12 ? (
                     <Pressable onPress={() => setSizes((list) => [...list, newSize("", list[list.length - 1]?.unit ?? "g")])} accessibilityRole="button" style={add}>
@@ -823,12 +877,11 @@ export function BakeryProductForm({ id }: { id: string }) {
               </View>
             ) : null}
           </ScrollView>
-          {typing ? null : (
-            <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: Math.max(insets.bottom, 12), gap: 8, backgroundColor: c.ground, borderTopWidth: 1, borderTopColor: c.border }}>
-              {failed && (failed !== t("pFix") || Object.keys(errors).length) ? <Txt size={14} color={c.danger} style={{ textAlign: "center" }}>{failed}</Txt> : null}
-              <Btn label={t("save")} big kind="success" onPress={() => void save()} loading={busy} />
-            </View>
-          )}
+          {/* Save stays in reach while typing too: a slimmer bar sits just above the keys. */}
+          <View onLayout={(e) => (barH.current = e.nativeEvent.layout.height)} style={{ paddingHorizontal: 16, paddingTop: typing ? 6 : 10, paddingBottom: typing ? 6 : Math.max(insets.bottom, 12), gap: 8, backgroundColor: c.ground, borderTopWidth: 1, borderTopColor: c.border }}>
+            {failed && (failed !== t("pFix") || Object.keys(errors).length) ? <Txt size={14} color={c.danger} style={{ textAlign: "center" }}>{failed}</Txt> : null}
+            <Btn label={t("save")} big={!typing} kind="success" onPress={() => { Keyboard.dismiss(); void save(); }} loading={busy} />
+          </View>
 
           {/* One of the shop's own photos: put another in its place, or remove it */}
           <Modal visible={photoMenu !== null} transparent animationType="slide" onRequestClose={() => setPhotoMenu(null)} statusBarTranslucent>

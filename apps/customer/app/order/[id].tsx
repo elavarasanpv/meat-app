@@ -374,7 +374,7 @@ export default function OrderDetailScreen() {
                       {/* The shop could not supply it: it is off the bill */}
                       {it.unavailable ? <AppText variant="caption" color={c.price}>{t("itemTakenOff")}</AppText> : null}
                       <AppText variant="caption" muted>
-                        {unit === "kg" ? `${qty} kg` : `${qty} × `}
+                        {unit === "kg" ? (bakeryOrder && qty < 1 ? `${Math.round(qty * 1000)} g` : `${qty} kg`) : `${qty} × `}
                         {unit === "kg" ? "" : pack || t("perPiece").replace("/", "")}
                         {it.size ? ` · ${t(it.size === "small" ? "sizeSmall" : it.size === "medium" ? "sizeMedium" : "sizeLarge")}` : ""}
                       </AppText>

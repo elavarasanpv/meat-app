@@ -403,6 +403,10 @@ export type BakeryProductDoc = {
   name: string; name_ta: string | null; description: string | null; description_ta: string | null;
   category_id: string | null; food_type: "veg" | "nonveg" | null; options: BakeryOptions | null;
   photos: string[]; tag_ids: string[];
+  /** Sold loose by weight: the price is for 1 kg, from min_g grams up in steps of step_g. null or missing = by the piece or in sizes. */
+  by_weight?: { min_g: number; step_g: number } | null;
+  /** Sold by the packet, with nothing said about what a packet holds. */
+  packet?: boolean;
   /** Its own making time; null = it follows the category (category_prep_minutes). */
   prep_minutes: number | null; category_prep_minutes: number | null;
   sizes: {
@@ -436,6 +440,10 @@ export type BakeryProductBody = {
   options: { groups: { name: string; nameTa: string | null; choices: { name: string; nameTa: string | null; extraMinutes: number | null; extraPrice: number | null }[] }[]; egg: "egg" | "eggless" | "both" | null; messageMax: number | null };
   tagIds: string[]; prepMinutes: number | null;
   sizes: (SizeBody & { size: { qty: number; unit: SizeUnit } | null })[];
+  /** Sold loose by weight (the one price is for 1 kg); null = by the piece or in sizes. */
+  byWeight: { minG: number; stepG: number } | null;
+  /** A packet whose contents are not given. */
+  packet: boolean;
   isActive: boolean;
   /** Hiding while orders wait for the shop's answer: yes, take it off them. */
   confirmOrders?: boolean;

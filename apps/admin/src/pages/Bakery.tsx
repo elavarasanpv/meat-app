@@ -8,7 +8,7 @@ import { IconCheck, IconPlus, IconX } from "../ui/icons";
 import { Btn, Chip, Empty, ErrorBox, Field, Modal, Segments, inputCls, inr } from "../ui/kit";
 import { Check, Select } from "../ui/pickers";
 import { ask } from "../ui/confirm";
-import { FESTIVAL_DESIGNS, FESTIVAL_LOOKUP, FESTIVAL_THEMES, guessFestivalDesign, SIZE_UNITS, type FestivalDesign, parseSize, sizeLabel, sizeOrder, tidySizes, type ProductSize, type SizeUnit } from "@thanjozmart/shared";
+import { WEIGHT_STEPS_G, FESTIVAL_DESIGNS, FESTIVAL_LOOKUP, FESTIVAL_THEMES, guessFestivalDesign, SIZE_UNITS, type FestivalDesign, parseSize, sizeLabel, sizeOrder, tidySizes, type ProductSize, type SizeUnit } from "@thanjozmart/shared";
 import { SectionSwitch } from "./Catalog";
 import { CakesTab } from "./BakeryCakes";
 import { SHOP_PHOTOS, ShopPhotosTab, loadShopPhotos } from "./BakeryShopPhotos";
@@ -53,6 +53,10 @@ type Options = { groups?: ChoiceGroup[]; egg?: "egg" | "eggless" | "both" | null
 type Part = { master_product_id: string; qty: number; name: string; pack_size: string | null; in_stock: boolean; /** What the shop sells it for alone. */ price?: number | null };
 export type BakeryMaster = {
   id: string;
+  /** "kg" = sold loose by weight: the price is for 1 kg, from min_qty kg up in steps of qty_step. */
+  unit?: "piece" | "pack" | "kg";
+  min_qty?: number;
+  qty_step?: number;
   vertical_type?: string;
   category_id: string | null;
   name: string;
@@ -946,6 +950,11 @@ type ProductDraft = {
   foodType: "" | "veg" | "nonveg" | "none";
   /** The sizes it is sold in; none = sold by the piece. */
   sizes: ProductSize[];
+  /** Sold loose by weight: the shop's price is for 1 kg and the customer picks how much. */
+  byWeight: boolean;
+  /** By weight: the smallest order and the step it goes up in, in grams. */
+  minG: string;
+  stepG: number;
   egg: "" | "egg" | "eggless" | "both";
   groups: GroupDraft[];
   message: boolean;
@@ -975,6 +984,9 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
     ownerDealerId: first?.owner_dealer_id ?? "",
     foodType: first ? (first.food_type ?? "none") : "",
     sizes: tidySizes((group ?? []).map((r) => parseSize(r.pack_size)).filter((x): x is ProductSize => !!x)),
+    byWeight: first?.unit === "kg",
+    minG: String(first?.unit === "kg" ? Math.round(Number(first.min_qty ?? 0.2) * 1000) : 200),
+    stepG: first?.unit === "kg" ? Math.round(Number(first.qty_step ?? 0.05) * 1000) : 50,
     egg: first?.options?.egg ?? "",
     groups: groupDrafts(first?.options?.groups),
     message: !!first?.options?.message_max,
@@ -1017,6 +1029,7 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
     : !d.categoryId ? "Pick a category."
     : !d.foodType ? "Choose veg or non-veg."
     : flavours.length && !flavours.some((f) => tagIds.includes(f.id)) ? "Pick the flavour. Customers find this category's products by flavour."
+    : d.byWeight && !(Number(d.minG) >= 10 && Number(d.minG) <= 50000 && Number(d.minG) % d.stepG === 0) ? "Give the smallest order in grams, a multiple of the step."
     : groupsProblem(d.groups) ? groupsProblem(d.groups)
     : d.message && !(Number(d.messageMax) >= 1 && Number(d.messageMax) <= 30) ? "A cake message is 1 to 30 letters."
     : tProblem;
@@ -1029,12 +1042,12 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
         categoryId: d.categoryId || null,
         ownerDealerId: d.ownerDealerId || null,
         foodType: d.foodType === "veg" || d.foodType === "nonveg" ? d.foodType : null,
-        unit: "piece",
+        ...(d.byWeight ? { unit: "kg", minQty: Number(d.minG) / 1000, qtyStep: d.stepG / 1000 } : { unit: first?.unit === "pack" && !d.sizes.length ? "pack" : "piece", minQty: 1, qtyStep: 1 }),
         description: d.description.trim() || null,
         descriptionTa: d.descriptionTa.trim() || null,
         options: hasOptions ? { egg: d.egg || null, groups: groupsBody(d.groups), messageMax: d.message ? Number(d.messageMax) : null } : null,
         tagIds,
-        sizes: d.sizes,
+        sizes: d.byWeight ? [] : d.sizes,
       };
       const made = d.id ? await api<BakeryMaster>(`/admin/catalog/master/${d.id}`, { method: "PATCH", body }) : await api<BakeryMaster>("/admin/catalog/master", { method: "POST", body: { ...body, verticalType: V } });
       if (!d.id) set({ id: made.id });
@@ -1159,9 +1172,34 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
         )}
 
         <div className="rounded-xl border border-line p-3">
-          <div className="text-[13px] font-extrabold">Sizes</div>
+          <div className="text-[13px] font-extrabold">How it is sold</div>
+          <div className="mb-2 mt-1.5 flex flex-wrap gap-1.5">
+            {([[false, "By the piece, packet or in fixed sizes"], [true, "By weight (price for 1 kg)"]] as const).map(([w, label]) => (
+              <button key={String(w)} type="button" aria-pressed={d.byWeight === w} onClick={() => set({ byWeight: w })} className={`h-8 rounded-full border px-3 text-[12px] font-bold ${d.byWeight === w ? "border-primary bg-tint text-primary" : "border-line text-muted hover:text-ink"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {d.byWeight && (
+            <div>
+              <div className="mb-2 text-[11.5px] text-muted">The shop gives the price for 1 kg and the customer chooses how much: from the smallest order, going up in steps. Example: ₹400 for 1 kg, from 200 g in steps of 50 g.</div>
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="block">
+                  <span className="mb-1 block text-[11.5px] font-bold text-muted">Smallest order (grams)</span>
+                  <input className={`${inputCls} !w-28`} inputMode="numeric" value={d.minG} onChange={(e) => set({ minG: e.target.value.replace(/[^0-9]/g, "").slice(0, 5) })} />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11.5px] font-bold text-muted">Goes up in steps of</span>
+                  <select className={`${inputCls} !w-28`} value={d.stepG} onChange={(e) => set({ stepG: Number(e.target.value) })}>
+                    {[...new Set([...WEIGHT_STEPS_G, d.stepG])].sort((a, b) => a - b).map((g) => <option key={g} value={g}>{g} g</option>)}
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
+          {!d.byWeight && (<>
           <div className="mb-2 mt-0.5 text-[11.5px] text-muted">
-            Tick the sizes this product is sold in; a size not shown is added under Custom size. The customer picks one; each size gets its own price at the shop. No size ticked = sold by the piece at one price.
+            Tick the sizes this product is sold in; a size not shown is added under Custom size. The customer picks one; each size gets its own price at the shop. No size ticked = sold by the piece at one price. A packet is a size too: "10 pcs" is a packet of 10.
           </div>
           {kinds.length > 1 && (
             <div className="mb-2 flex flex-wrap items-center gap-1.5">
@@ -1180,6 +1218,7 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
             units={KIND_UNITS[kind]}
           />
           {!!group && group.length > 1 && <div className="mt-1.5 text-[11px] text-muted">A size taken off stops being sold.</div>}
+          </>)}
         </div>
 
         <div className="rounded-xl border border-line p-3">

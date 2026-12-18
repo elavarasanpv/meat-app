@@ -736,6 +736,14 @@ export const adminStoreTypeSchema = z.object({ storeType: verticalSchema });
  * the customer pays for one; the shop gets the same unless a lower shop price
  * was agreed with Thanjoz Mart, which is kept.
  */
+/** Loose by weight: the least a customer can order and the step it goes up in, both in grams (200 and 50: 200 g, 250 g, 300 g ...). */
+export const byWeightSchema = z
+  .object({ minG: z.number().int().min(10).max(50_000), stepG: z.number().int().min(10).max(5_000) })
+  .refine((w) => w.minG % w.stepG === 0, { path: ["minG"], message: "The smallest order must be a multiple of the step" });
+export type ByWeight = z.infer<typeof byWeightSchema>;
+/** The steps a shop picks from, in grams. */
+export const WEIGHT_STEPS_G = [50, 100, 250, 500] as const;
+
 export const shopBakerySizeSchema = z.object({
   /** null = sold by the piece, no size. */
   size: productSizeSchema.nullable(),
@@ -767,8 +775,16 @@ export const shopBakeryProductSchema = z
     confirmOrders: z.boolean().optional(),
     /** Sold in a limited number per day (left out = as it is). */
     limit: stockLimitSchema.optional(),
+    /**
+     * Sold loose by weight: the one price is for 1 kg and the customer picks how much, from `minG` grams
+     * up in steps of `stepG`. null = by the piece or in its sizes. Left out (an older shop app) = as it is.
+     */
+    byWeight: byWeightSchema.nullable().optional(),
+    /** Sold by the packet, where the shop did not say what a packet holds (with a size, the size says it). Left out = as it is. */
+    packet: z.boolean().optional(),
   })
-  .refine((p) => p.sizes.length === 1 || p.sizes.every((s) => s.size), { path: ["sizes"], message: "Give every size its weight or count" });
+  .refine((p) => p.sizes.length === 1 || p.sizes.every((s) => s.size), { path: ["sizes"], message: "Give every size its weight or count" })
+  .refine((p) => !p.byWeight || (p.sizes.length === 1 && !p.sizes[0].size), { path: ["sizes"], message: "A product sold by weight has one price, for 1 kg" });
 export type ShopBakeryProductInput = z.infer<typeof shopBakeryProductSchema>;
 
 /** A bakery adding a flavour to a category that is browsed by flavour (Cakes: Chocolate, Red Velvet ...). */

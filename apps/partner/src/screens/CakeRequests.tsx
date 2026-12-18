@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Image, Keyboard, Modal, Pressable, ScrollView, Switch, View } from "react-native";
+import { keyRoom } from "@/hooks/useKeyboardScroll";
 import { useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { defaultCakeAdvance } from "@thanjozmart/shared";
@@ -67,7 +68,7 @@ function TopBar({ title, right }: { title: string; right?: string }) {
 function useKeys() {
   const [keys, setKeys] = useState(0);
   useEffect(() => {
-    const up = Keyboard.addListener("keyboardDidShow", (e) => setKeys(e.endCoordinates.height));
+    const up = Keyboard.addListener("keyboardDidShow", (e) => setKeys(keyRoom(e)));
     const down = Keyboard.addListener("keyboardDidHide", () => setKeys(0));
     return () => {
       up.remove();

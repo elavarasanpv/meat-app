@@ -13,7 +13,7 @@ import { Photo } from "@/components/Photo";
 import { ProductPhoto } from "@/components/ProductPhoto";
 import { sourceIsCutout } from "@/lib/photo";
 import { ErrorState, Skeleton } from "@/components/States";
-import { alsoNeed, clock, comboView, fromShelf, groupProducts, makeMinutes, maxQtyOf, prepWords, priceOf, productOf, useBakeryCatalog, useBakeryCategories, useBakeryTags, type BakeryItem, useBakeryShops } from "@/hooks/useBakery";
+import { alsoNeed, clock, comboView, fromShelf, groupProducts, makeMinutes, maxQtyOf, prepWords, priceOf, productOf, useBakeryCatalog, useBakeryCategories, useBakeryTags, type BakeryItem, useBakeryShops, byWeight, weightText } from "@/hooks/useBakery";
 import { SoldBy } from "@/components/BakeryShops";
 import { useBakeryBasket } from "@/hooks/useBakeryBasket";
 import { useGroceryItem } from "@/hooks/useGrocery";
@@ -25,6 +25,9 @@ import { lineTotal } from "@/store/cart";
 import { Accent, fonts, radius, useTheme, withAccent } from "@/theme";
 
 const LONG_DESC = 180;
+
+/** Kilos kept to the gram, so steps of 50 g never drift. */
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
 /** Days of notice a size needs because of its weight ("above 2 kg: 1 day"), 0 when none. */
 function noticeDays(r: BakeryItem): number {
@@ -68,7 +71,11 @@ export default function BakeryItemScreen() {
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [egg, setEgg] = useState<"egg" | "eggless" | undefined>(undefined);
   const [message, setMessage] = useState("");
-  const [qty, setQty] = useState(1);
+  // Sold by weight: the quantity is kilos, from the smallest order up in the product's steps. Else pieces.
+  const kg = !!size && byWeight(size);
+  const minQty = kg ? size!.min_qty || size!.qty_step || 0.05 : 1;
+  const stepQty = kg ? size!.qty_step || 0.05 : 1;
+  const [qty, setQty] = useState(minQty);
   const [missing, setMissing] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [photo, setPhoto] = useState(0);
@@ -82,7 +89,7 @@ export default function BakeryItemScreen() {
   // Opening a size that is already in the basket shows what was picked for it; a new size keeps the picks made so far.
   const sizeKey = size?.id;
   useEffect(() => {
-    if (!line) return void setQty(1);
+    if (!line) return void setQty(minQty);
     setChoices(line.choices ?? {});
     setEgg(line.eggChoice);
     setMessage(line.cakeMessage ?? "");
@@ -131,6 +138,8 @@ export default function BakeryItemScreen() {
   const makeMin = makeMinutes(timed, qty, { choices, eggChoice: egg });
   const onShelf = madeToOrder && !size.is_combo && Number(size.ready_qty ?? 0) > 0;
   const total = Math.round(each * qty);
+  // Weights to pick with one tap: the smallest order, then the usual ones it allows.
+  const weights = kg ? [...new Set([minQty, 0.25, 0.5, 0.75, 1, 1.5, 2].filter((w) => w >= minQty - 0.0005 && w <= max && Math.abs(w / stepQty - Math.round(w / stepQty)) < 0.001))].slice(0, 6) : [];
   const hasMrp = size.mrp != null && size.mrp > size.selling_price;
   const off = hasMrp ? Math.round(((size.mrp! - size.selling_price) / size.mrp!) * 100) : 0;
   const ownPhotos = [size.image_path, ...(size.more_images ?? [])].filter((p): p is string => !!p).slice(0, 3);
@@ -147,7 +156,7 @@ export default function BakeryItemScreen() {
   const basketTotal = basket.items.reduce((sum, i) => sum + lineTotal(i), 0);
 
   // What the basket holds for this size is what the page shows: nothing to save.
-  const same = !!line && line.qty === qty && (line.eggChoice ?? undefined) === (bothEgg ? egg : undefined) && (line.cakeMessage ?? "") === message.trim() && groups.every((g) => line.choices?.[g.name] === choices[g.name]);
+  const same = !!line && Math.abs(line.qty - qty) < 0.0005 && (line.eggChoice ?? undefined) === (bothEgg ? egg : undefined) && (line.cakeMessage ?? "") === message.trim() && groups.every((g) => line.choices?.[g.name] === choices[g.name]);
 
   function addToCart() {
     const gap = groups.find((g) => !choices[g.name]);
@@ -241,7 +250,7 @@ export default function BakeryItemScreen() {
                 <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 10 }}>
                   <AppText variant="price" color={c.primary} style={{ fontSize: 28, lineHeight: 34 }}>₹{each}</AppText>
                   {hasMrp && each === size.selling_price ? <AppText variant="body" muted style={{ textDecorationLine: "line-through" }}>₹{size.mrp}</AppText> : null}
-                  {size.pack_size ? <AppText variant="caption" muted>/ {size.pack_size}</AppText> : null}
+                  {kg ? <AppText variant="caption" muted>/ 1 {t("unitKg")}</AppText> : size.pack_size || size.unit === "pack" ? <AppText variant="caption" muted>/ {size.pack_size ?? t("bk_packet")}</AppText> : null}
                 </View>
               </View>
 
@@ -334,6 +343,26 @@ export default function BakeryItemScreen() {
                               <AppText variant="label" color="#FFFFFF" style={{ fontSize: 10, lineHeight: 13 }}>{basket.qtyOf(s.id)}</AppText>
                             </View>
                           ) : null}
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+              {/* Sold by weight: how much */}
+              {kg ? (
+                <View style={{ gap: 8 }}>
+                  <View style={{ gap: 2 }}>
+                    <AppText variant="subtitle">{t("bk_howMuch")}</AppText>
+                    <AppText variant="caption" muted>{t("bk_weightHint", { price: each, v: weightText(minQty) })}</AppText>
+                  </View>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                    {weights.map((w) => {
+                      const sel = Math.abs(w - qty) < 0.0005;
+                      return (
+                        <Pressable key={w} onPress={() => setQty(w)} accessibilityRole="radio" accessibilityState={{ selected: sel }} style={[chip(sel, false), { minWidth: 76 }]}>
+                          <AppText variant="bodyBold" color={sel ? "#FFFFFF" : c.ink} style={{ fontSize: 14 }}>{weightText(w)}</AppText>
+                          <AppText variant="caption" muted={!sel} color={sel ? "rgba(255,255,255,0.85)" : undefined} style={{ fontSize: 11.5, lineHeight: 15 }}>₹{Math.round(priceOf(size, w, egg, choices) * w)}</AppText>
                         </Pressable>
                       );
                     })}
@@ -450,11 +479,11 @@ export default function BakeryItemScreen() {
             {missing ? <AppText variant="caption" color={c.danger} style={{ textAlign: "center" }}>{missing}</AppText> : null}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
               <View style={{ flexDirection: "row", alignItems: "center", height: 52, borderRadius: 26, borderWidth: 1.5, borderColor: c.primary, backgroundColor: c.surface }}>
-                <Pressable onPress={() => setQty((q) => Math.max(1, q - 1))} disabled={qty <= 1} hitSlop={6} accessibilityRole="button" accessibilityLabel="Less" style={{ width: 44, height: 52, alignItems: "center", justifyContent: "center", opacity: qty <= 1 ? 0.35 : 1 }}>
+                <Pressable onPress={() => setQty((q) => Math.max(minQty, r3(q - stepQty)))} disabled={qty <= minQty + 0.0005} hitSlop={6} accessibilityRole="button" accessibilityLabel="Less" style={{ width: 44, height: 52, alignItems: "center", justifyContent: "center", opacity: qty <= minQty + 0.0005 ? 0.35 : 1 }}>
                   <AppText variant="bodyBold" color={c.primary} style={{ fontSize: 22, lineHeight: 24 }}>−</AppText>
                 </Pressable>
-                <AppText variant="bodyBold" style={{ minWidth: 28, textAlign: "center", fontSize: 16 }}>{qty}</AppText>
-                <Pressable onPress={() => setQty((q) => Math.min(max, q + 1))} disabled={qty >= max} hitSlop={6} accessibilityRole="button" accessibilityLabel="More" style={{ width: 44, height: 52, alignItems: "center", justifyContent: "center", opacity: qty >= max ? 0.35 : 1 }}>
+                <AppText variant="bodyBold" numberOfLines={1} style={{ minWidth: kg ? 62 : 28, textAlign: "center", fontSize: 16 }}>{kg ? weightText(qty) : qty}</AppText>
+                <Pressable onPress={() => setQty((q) => Math.min(max, r3(q + stepQty)))} disabled={qty >= max} hitSlop={6} accessibilityRole="button" accessibilityLabel="More" style={{ width: 44, height: 52, alignItems: "center", justifyContent: "center", opacity: qty >= max ? 0.35 : 1 }}>
                   <AppText variant="bodyBold" color={c.primary} style={{ fontSize: 22, lineHeight: 24 }}>+</AppText>
                 </Pressable>
               </View>
@@ -466,7 +495,7 @@ export default function BakeryItemScreen() {
                 )}
               </View>
             </View>
-            {qty >= max ? <AppText variant="caption" muted style={{ textAlign: "center" }}>{t("bk_maxQty", { n: max })}</AppText> : null}
+            {qty >= max ? <AppText variant="caption" muted style={{ textAlign: "center" }}>{t("bk_maxQty", { n: kg ? `${max} ${t("unitKg")}` : max })}</AppText> : null}
           </View>
         )}
       </View>

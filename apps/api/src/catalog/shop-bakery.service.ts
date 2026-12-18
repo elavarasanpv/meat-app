@@ -20,6 +20,9 @@ type LimitIn = { on: boolean; mode?: "manual" | "daily"; time?: string; next?: "
  * one) can be changed whole. On any other product, and on a combo, the shop
  * changes its prices and ready count only.
  */
+/** How a product without sizes is sold: loose by weight (the price is for 1 kg) or by the piece. */
+const sellBy = (w: { minG: number; stepG: number } | null, packet = false) => (w ? { unit: "kg" as const, minQty: w.minG / 1000, qtyStep: w.stepG / 1000 } : { unit: packet ? ("pack" as const) : ("piece" as const), minQty: 1, qtyStep: 1 });
+
 @Injectable()
 export class ShopBakeryService {
   constructor(
@@ -330,6 +333,10 @@ export class ShopBakeryService {
       category_id: lead.category_id,
       food_type: lead.food_type,
       options: lead.options,
+      /** Sold loose by weight: the price is for 1 kg, from min_g grams up in steps of step_g. null = by the piece or in sizes. */
+      by_weight: lead.unit === "kg" ? { min_g: Math.round(Number(lead.min_qty) * 1000), step_g: Math.round(Number(lead.qty_step) * 1000) } : null,
+      /** Sold by the packet, with nothing said about what a packet holds. */
+      packet: lead.unit === "pack",
       photos: [lead.image_path, ...more].filter((p): p is string => !!p),
       tag_ids: (tg ?? []).map((t) => t.tag_id as string),
       /** The product's own making time; null = it follows its category (category_prep_minutes). */
@@ -438,7 +445,7 @@ export class ShopBakeryService {
   async create(dealerId: string, input: ShopBakeryProductInput, actor: Actor) {
     await this.checkDetails(input);
     const m = await this.catalog.createMaster(
-      { verticalType: "bakery", name: input.name, nameTa: input.nameTa, description: input.description, descriptionTa: input.descriptionTa, categoryId: input.categoryId, foodType: input.foodType, options: input.options, unit: "piece", ownerDealerId: dealerId },
+      { verticalType: "bakery", name: input.name, nameTa: input.nameTa, description: input.description, descriptionTa: input.descriptionTa, categoryId: input.categoryId, foodType: input.foodType, options: input.options, ...sellBy(input.byWeight ?? null, !!input.packet), ownerDealerId: dealerId },
       actor,
     );
     try {
@@ -461,6 +468,8 @@ export class ShopBakeryService {
     // Details first, so a size added now is born with them.
     await this.catalog.updateMaster(masterId, { name: input.name, nameTa: input.nameTa ?? null, description: input.description ?? null, descriptionTa: input.descriptionTa ?? null, categoryId: input.categoryId, foodType: input.foodType ?? null, options: input.options ?? null });
     const keep = await this.apply(dealerId, masterId, input, actor);
+    // By weight or by the piece, set last: giving a product sizes makes it sold by the piece. An older app says nothing: as it is.
+    if ((input.byWeight !== undefined || input.packet !== undefined) && !input.sizes.some((s) => s.size)) await this.catalog.updateMaster(keep, sellBy(input.byWeight ?? null, !!input.packet));
     return this.withAccepted(dealerId, keep, input.isActive === false);
   }
 

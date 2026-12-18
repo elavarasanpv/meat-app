@@ -8,7 +8,7 @@ import { OfferBadge } from "@/components/GroceryOffers";
 import { Photo } from "@/components/Photo";
 import { ProductPhoto } from "@/components/ProductPhoto";
 import { offerBadge } from "@/hooks/useGrocery";
-import { comboView, needsChoosing, type BakeryItem, type BakeryProduct } from "@/hooks/useBakery";
+import { comboView, needsChoosing, type BakeryItem, type BakeryProduct, byWeight, weightText } from "@/hooks/useBakery";
 import type { useBakeryBasket } from "@/hooks/useBakeryBasket";
 import { useLocalName, useT } from "@/i18n";
 import { groceryImage } from "@/lib/images";
@@ -53,7 +53,7 @@ export function PictureTile({ name, imagePath, width, cell, onPress, round, sele
 /** "From ₹250" for a product with sizes, "₹40" for one size. */
 function usePriceLine() {
   const t = useT();
-  return (p: BakeryProduct) => (p.sizes.length > 1 ? t("bk_from", { n: p.lead.selling_price }) : `₹${p.lead.selling_price}`);
+  return (p: BakeryProduct) => (p.sizes.length > 1 ? t("bk_from", { n: p.lead.selling_price }) : byWeight(p.lead) ? `₹${p.lead.selling_price}/${t("unitKg")}` : `₹${p.lead.selling_price}`);
 }
 
 /**
@@ -85,7 +85,7 @@ function AddControl({ p, basket, onOpen }: { p: BakeryProduct; basket: Basket; o
       <AppText variant="bodyBold" color="#FFFFFF" style={{ fontSize: 20, lineHeight: 22 }}>+</AppText>
       {choose && qty > 0 ? (
         <View style={{ position: "absolute", top: -5, right: -5, minWidth: 18, height: 18, paddingHorizontal: 4, borderRadius: 9, backgroundColor: c.surface, borderWidth: 1.5, borderColor: c.primary, alignItems: "center", justifyContent: "center" }}>
-          <AppText variant="label" color={c.primary} style={{ fontSize: 10, lineHeight: 13 }}>{qty}</AppText>
+          <AppText variant="label" color={c.primary} numberOfLines={1} style={{ fontSize: 10, lineHeight: 13 }}>{byWeight(r) ? weightText(qty) : qty}</AppText>
         </View>
       ) : null}
     </Pressable>
@@ -108,7 +108,7 @@ function Card({ product: p, width, basket, small, hideShop, flag }: { product: B
   const img = groceryImage(r.image_path);
   const open = () => router.push(`/bakery/item/${r.id}`);
   const off = r.mrp && r.mrp > r.selling_price ? Math.round(((r.mrp - r.selling_price) / r.mrp) * 100) : 0;
-  const sub = !p.in_stock ? t(r.stock_left === 0 ? "bk_soldOutToday" : "outOfStock") : p.sizes.length > 1 ? t("bk_nSizes", { n: p.sizes.length }) : r.pack_size ?? "";
+  const sub = !p.in_stock ? t(r.stock_left === 0 ? "bk_soldOutToday" : "outOfStock") : p.sizes.length > 1 ? t("bk_nSizes", { n: p.sizes.length }) : byWeight(r) ? t("bk_fromWeight", { v: weightText(r.min_qty) }) : r.pack_size ?? (r.unit === "pack" ? t("bk_packet") : "");
   // Sold in a limited number per day: say when few are left, or that today's are gone.
   const left = p.in_stock && p.sizes.length === 1 ? r.stock_left : null;
   // Today's are gone in every size: the ribbon across the photo says so.

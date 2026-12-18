@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import * as Haptics from "expo-haptics";
-import { bakeryLine, maxQtyOf, type BakeryItem, type BakeryPicks, type BakeryProduct } from "@/hooks/useBakery";
+import { bakeryLine, byWeight, maxQtyOf, type BakeryItem, type BakeryPicks, type BakeryProduct } from "@/hooks/useBakery";
 import { MAX_SHOPS, useCart } from "@/store/cart";
 import { useShopAsk } from "@/store/shopAsk";
 
@@ -21,7 +21,7 @@ export function useBakeryBasket() {
     if (s.active !== "bakery") s.setActive("bakery");
     return s;
   };
-  function add(r: BakeryItem, qty = 1, picks?: BakeryPicks) {
+  function add(r: BakeryItem, qty = byWeight(r) ? r.min_qty : 1, picks?: BakeryPicks) {
     const line = bakeryLine(r, Math.min(qty, maxQtyOf(r)), picks);
     // From a bakery the cart does not have yet: ask first (a separate order, its own delivery charge; two at most).
     const shops = [...new Map(useCart.getState().baskets.bakery.filter((i) => i.dealerId).map((i) => [i.dealerId!, { dealerId: i.dealerId!, dealerName: i.dealerName ?? "" }])).values()];
@@ -35,10 +35,14 @@ export function useBakeryBasket() {
   }
   function setQty(id: string, qty: number) {
     const line = inCart.get(id);
-    front().setQty(id, Math.min(Math.max(0, Math.round(qty)), line?.maxQty ?? 99));
+    // Sold by weight: kilos in the line's steps, and less than its smallest order takes it out.
+    const kg = line?.unit === "kg";
+    const q = kg ? Math.round(qty * 1000) / 1000 : Math.round(qty);
+    front().setQty(id, kg && q < (line?.minQty ?? 0) - 0.0005 ? 0 : Math.min(Math.max(0, q), line?.maxQty ?? (kg ? 50 : 99)));
   }
+  const stepOf = (id: string) => (inCart.get(id)?.unit === "kg" ? inCart.get(id)?.step ?? 0.05 : 1);
   const qtyOf = (id: string) => inCart.get(id)?.qty ?? 0;
   /** Every size of the product together: what a card shows on its corner. */
   const qtyOfProduct = (p: BakeryProduct) => p.sizes.reduce((n, s) => n + qtyOf(s.id), 0);
-  return { items, inCart, add, setQty, step: (id: string, dir: 1 | -1) => setQty(id, qtyOf(id) + dir), qtyOf, qtyOfProduct };
+  return { items, inCart, add, setQty, step: (id: string, dir: 1 | -1) => setQty(id, qtyOf(id) + dir * stepOf(id)), qtyOf, qtyOfProduct };
 }

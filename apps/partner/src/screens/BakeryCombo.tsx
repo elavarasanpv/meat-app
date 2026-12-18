@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { say } from "@/components/AppDialog";
 import { Image, Keyboard, Pressable, ScrollView, Switch, View } from "react-native";
+import { keyRoom } from "@/hooks/useKeyboardScroll";
 import { useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "@/components/Icon";
@@ -83,7 +84,7 @@ export function BakeryComboForm({ id }: { id: string }) {
   const [cakeNote, setCakeNote] = useState(false);
   const [keys, setKeys] = useState(0);
   useEffect(() => {
-    const up = Keyboard.addListener("keyboardDidShow", (e) => setKeys(e.endCoordinates.height));
+    const up = Keyboard.addListener("keyboardDidShow", (e) => setKeys(keyRoom(e)));
     const down = Keyboard.addListener("keyboardDidHide", () => setKeys(0));
     return () => {
       up.remove();
@@ -356,14 +357,13 @@ export function BakeryComboForm({ id }: { id: string }) {
 
             {!isNew ? <Btn label={t("cbRemove")} kind="outlineDanger" onPress={remove} disabled={busy} /> : null}
           </ScrollView>
-          {keys > 0 ? null : (
-            <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: Math.max(insets.bottom, 12), gap: 8, backgroundColor: c.ground, borderTopWidth: 1, borderTopColor: c.border }}>
-              {/* The list is long: what has been added so far stays in view down here. */}
-              {pieces > 0 ? <Txt size={13.5} muted style={{ textAlign: "center" }}>{fill("cbItemsCount", pieces)} · {fill("cbApart", rupees(apart))}</Txt> : null}
-              {failed ? <Txt size={14} color={c.danger} style={{ textAlign: "center" }}>{failed}</Txt> : null}
-              <Btn label={t("save")} big kind="success" onPress={save} loading={busy} />
-            </View>
-          )}
+          {/* Save stays in reach while typing too: a slimmer bar sits just above the keys. */}
+          <View style={{ paddingHorizontal: 16, paddingTop: keys > 0 ? 6 : 10, paddingBottom: keys > 0 ? 6 : Math.max(insets.bottom, 12), gap: 8, backgroundColor: c.ground, borderTopWidth: 1, borderTopColor: c.border }}>
+            {/* The list is long: what has been added so far stays in view down here. */}
+            {pieces > 0 && keys === 0 ? <Txt size={13.5} muted style={{ textAlign: "center" }}>{fill("cbItemsCount", pieces)} · {fill("cbApart", rupees(apart))}</Txt> : null}
+            {failed ? <Txt size={14} color={c.danger} style={{ textAlign: "center" }}>{failed}</Txt> : null}
+            <Btn label={t("save")} big={keys === 0} kind="success" onPress={() => { Keyboard.dismiss(); save(); }} loading={busy} />
+          </View>
         </View>
       )}
     </View>
