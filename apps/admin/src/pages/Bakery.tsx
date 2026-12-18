@@ -8,7 +8,7 @@ import { IconCheck, IconPlus, IconX } from "../ui/icons";
 import { Btn, Chip, Empty, ErrorBox, Field, Modal, Segments, inputCls, inr } from "../ui/kit";
 import { Check, Select } from "../ui/pickers";
 import { ask } from "../ui/confirm";
-import { SIZE_UNITS, parseSize, sizeLabel, sizeOrder, tidySizes, type ProductSize, type SizeUnit } from "@thanjozmart/shared";
+import { FESTIVAL_DESIGNS, FESTIVAL_LOOKUP, FESTIVAL_THEMES, guessFestivalDesign, SIZE_UNITS, type FestivalDesign, parseSize, sizeLabel, sizeOrder, tidySizes, type ProductSize, type SizeUnit } from "@thanjozmart/shared";
 import { SectionSwitch } from "./Catalog";
 import { CakesTab } from "./BakeryCakes";
 import { SHOP_PHOTOS, ShopPhotosTab, loadShopPhotos } from "./BakeryShopPhotos";
@@ -80,8 +80,10 @@ export type BakeryMaster = {
   parts?: Part[];
   listing?: { shop_price: number; selling_price: number; eggless_extra: number | null; out_of_stock_until: string | null; is_active?: boolean } | null;
 };
-type TagKind = "occasion" | "taste" | "shelf";
-type Tag = { id: string; kind: TagKind; category_id: string | null; search_words?: string | null; name: string; name_ta: string | null; image_path: string | null; sort: number; is_active: boolean; products: number };
+type TagKind = "occasion" | "taste" | "shelf" | "festival";
+type Theme = (typeof FESTIVAL_THEMES)[number];
+type Tag = { id: string; kind: TagKind; category_id: string | null; search_words?: string | null; name: string; name_ta: string | null; image_path: string | null; sort: number; is_active: boolean; products: number; /** Festival cards: the day, the first day shown (empty = 10 days before), the colour, and how many products shops put on it. */ festival_day?: string | null; show_from?: string | null; theme?: Theme | null; /** Which festival's drawing the card wears (0085); null = only its colour. */ design?: FestivalDesign | null; shop_picks?: number };
+type ShopPick = { dealer_id: string; shop_name: string; product_key: string; name: string; pack_size: string | null; image_path: string | null; added_at: string };
 type Shop = { id: string; name: string; storeType: string };
 type Listing = { master_product_id: string; /** Pieces ready on the shelf today. */ ready_qty?: number | null; shop_price: number; selling_price: number; eggless_extra: number | null; bulk_shop_price: number | null; bulk_selling_price: number | null; is_active: boolean; out_of_stock_until: string | null; product: BakeryMaster };
 
@@ -1221,6 +1223,7 @@ export function BakeryProductEditor({ group, onClose, onChanged }: { group: Bake
           </div>
           {tagRow("occasion", "By occasion", "No occasions yet.")}
           {tagRow("shelf", "Home shelves", "No home shelves yet.")}
+          {(tags.data ?? []).some((tg) => tg.kind === "festival") && tagRow("festival", "Festival cards (shown from every bakery selling it)", "")}
         </div>
 
         <div className="grid gap-3 md:grid-cols-2">
@@ -1389,6 +1392,7 @@ export function ShopPricesModal({ rows, dealerId: fixedDealer, onClose, onDone }
 const TILES: Record<TagKind, { title: string; sub: string; one: string; ph: [string, string] }> = {
   taste: { title: "Flavours", one: "flavour", ph: ["Red Velvet", "ரெட் வெல்வெட்"], sub: "The flavours of a category: Red Velvet, Chocolate, Black Forest for Cakes. Once a category has flavours, every product in it must be given one. The customer can open the flavours as a full screen of picture tiles and pick, so give each a photo." },
   occasion: { title: "Occasions", one: "occasion", ph: ["Pongal", "பொங்கல்"], sub: 'Marks on products, not categories: a cake can be for Birthday and Anniversary at once. Search uses them (a customer who types "birthday cake" gets the cakes ticked Birthday), and so does "You might also need" (Birthday caps under a Birthday cake). Switch a seasonal one (Christmas, New Year) on when its time comes.' },
+  festival: { title: "Festival cards", one: "festival card", ph: ["New Year", "புத்தாண்டு"], sub: "A card on the bakery home while a festival is near: Christmas, New Year, Pongal. You make the card here, with its day and colour. Each bakery then puts its own specials on it from the shop app, and you can tick products onto it for every bakery from the product form. The card shows by itself from its first day until the festival's day, and only when it has products." },
   shelf: { title: "Home shelves", one: "shelf", ph: ["Hot this season", "சீசன் ஸ்பெஷல்"], sub: "Rows of products on the bakery home: Best sellers, Hot this season. Tick products into a shelf from the product form. Switched off, the row is not shown." },
 };
 function TilesTab() {
@@ -1406,13 +1410,22 @@ function TilesTab() {
   const tags = { ...all, data: all.data?.filter((t) => t.kind === kind && (kind !== "taste" || t.category_id === cat)) };
   const refresh = () => void qc.invalidateQueries({ queryKey: TAGS });
   const [editing, setEditing] = useState<Partial<Tag> | null>(null);
+  const [picksOf, setPicksOf] = useState<Tag | null>(null);
+  const festivalBody = (t: Partial<Tag>) => (kind === "festival" ? { festivalDay: t.festival_day || null, showFrom: t.show_from || null, theme: t.theme ?? "gold", design: t.design ?? null } : {});
+  /** Picking a festival from the list: a new card takes its names, colour, words and (when it is fixed) its next day; a card being changed only takes the drawing. */
+  const pickFestival = (d: FestivalDesign | null) => {
+    if (!editing) return;
+    if (!d || editing.id) return setEditing({ ...editing, design: d });
+    const f = FESTIVAL_LOOKUP[d];
+    setEditing({ ...editing, design: d, name: f.name, name_ta: f.nameTa, theme: f.theme, search_words: f.searchWords, festival_day: f.fixed ? nextDay(f.fixed) : editing.festival_day ?? null });
+  };
   const flip = useMutation({ mutationFn: (t: Tag) => api(`/admin/catalog/tags/${t.id}`, { method: "PATCH", body: { isActive: !t.is_active } }), onSuccess: refresh });
   const remove = useMutation({ mutationFn: (id: string) => api(`/admin/catalog/tags/${id}`, { method: "DELETE" }), onSuccess: refresh });
   const save = useMutation({
     mutationFn: (t: Partial<Tag>) =>
       t.id
-        ? api(`/admin/catalog/tags/${t.id}`, { method: "PATCH", body: { name: t.name, nameTa: t.name_ta || null, sort: t.sort ?? 0, searchWords: t.search_words?.trim() || null, ...(kind === "taste" && t.category_id ? { categoryId: t.category_id } : {}) } })
-        : api("/admin/catalog/tags", { method: "POST", body: { verticalType: V, kind, name: t.name, nameTa: t.name_ta || null, sort: t.sort ?? 0, searchWords: t.search_words?.trim() || null, ...(kind === "taste" ? { categoryId: t.category_id } : {}) } }),
+        ? api(`/admin/catalog/tags/${t.id}`, { method: "PATCH", body: { name: t.name, nameTa: t.name_ta || null, sort: t.sort ?? 0, searchWords: t.search_words?.trim() || null, ...(kind === "taste" && t.category_id ? { categoryId: t.category_id } : {}), ...festivalBody(t) } })
+        : api("/admin/catalog/tags", { method: "POST", body: { verticalType: V, kind, name: t.name, nameTa: t.name_ta || null, sort: t.sort ?? 0, searchWords: t.search_words?.trim() || null, ...(kind === "taste" ? { categoryId: t.category_id } : {}), ...festivalBody(t) } }),
     onSuccess: () => {
       setEditing(null);
       refresh();
@@ -1425,7 +1438,7 @@ function TilesTab() {
           <div className="card-title">{T.title}</div>
           <div className="card-sub">{T.sub}</div>
         </div>
-        <Btn kind="primary" onClick={() => setEditing({ sort: (tags.data?.length ?? 0) + 1, category_id: kind === "taste" ? cat : null })}>
+        <Btn kind="primary" onClick={() => setEditing({ sort: (tags.data?.length ?? 0) + 1, category_id: kind === "taste" ? cat : null, ...(kind === "festival" ? { theme: "gold" as Theme } : {}) })}>
           <IconPlus size={14} /> Add {T.one}
         </Btn>
       </div>
@@ -1433,7 +1446,7 @@ function TilesTab() {
         <Segments
           value={kind}
           onChange={(k) => setKind(k as TagKind)}
-          items={(["taste", "occasion", "shelf"] as const).map((k) => ({ id: k, label: TILES[k].title, count: all.data?.filter((t) => t.kind === k).length || undefined }))}
+          items={(["taste", "occasion", "festival", "shelf"] as const).map((k) => ({ id: k, label: TILES[k].title, count: all.data?.filter((t) => t.kind === k).length || undefined }))}
         />
       </div>
       {kind === "taste" && (
@@ -1448,27 +1461,37 @@ function TilesTab() {
       <ul className="divide-y divide-line">
         {(tags.data ?? []).map((t) => (
           <li key={t.id} className="flex flex-wrap items-center gap-3 py-2.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-surface-2 text-[9px] font-bold text-muted">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-surface-2 text-[9px] font-bold text-muted" style={kind === "festival" ? { borderColor: THEME_INK[t.theme ?? "gold"], borderWidth: 2 } : undefined}>
               {imageUrl(t.image_path, true) ? <img src={imageUrl(t.image_path, true)!} alt="" className="h-full w-full object-cover" /> : "no photo"}
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-extrabold">
                 {t.name} {t.name_ta && <span className="ml-1 text-[12px] font-bold text-muted">{t.name_ta}</span>}
               </div>
-              <div className="text-[11.5px] text-muted">
-                {t.products === 0 ? "No products yet" : `${t.products} ${t.products === 1 ? "product" : "products"}`}
-                {t.search_words && <span> · also found by: {t.search_words}</span>}
-              </div>
+              {kind === "festival" ? (
+                <div className="text-[11.5px] text-muted">
+                  {t.design ? `${FESTIVAL_LOOKUP[t.design].name} drawing · ` : ""}
+                  {t.festival_day ? `${festDay(t.festival_day)} · shown from ${festDay(festivalFrom(t)!)}` : "No day set"}
+                  <span> · {t.products === 0 ? "none ticked by you" : `${t.products} ticked by you`}</span>
+                  <span> · {t.shop_picks ? `${t.shop_picks} added by shops` : "none added by shops"}</span>
+                </div>
+              ) : (
+                <div className="text-[11.5px] text-muted">
+                  {t.products === 0 ? "No products yet" : `${t.products} ${t.products === 1 ? "product" : "products"}`}
+                  {t.search_words && <span> · also found by: {t.search_words}</span>}
+                </div>
+              )}
             </div>
-            <Chip tone={t.is_active ? "ok" : "mute"}>{t.is_active ? "On" : "Off"}</Chip>
+            {kind === "festival" && t.is_active && festivalState(t) ? <Chip tone={festivalState(t)!.tone}>{festivalState(t)!.text}</Chip> : <Chip tone={t.is_active ? "ok" : "mute"}>{t.is_active ? "On" : "Off"}</Chip>}
+            {kind === "festival" && <Btn onClick={() => setPicksOf(t)}>Shop products{t.shop_picks ? ` (${t.shop_picks})` : ""}</Btn>}
             <Btn kind={t.is_active ? "ghost" : "primary"} busy={flip.isPending && flip.variables?.id === t.id} onClick={() => flip.mutate(t)}>
               {t.is_active ? "Switch off" : "Switch on"}
             </Btn>
-            <Btn onClick={() => setEditing(t)}>Edit</Btn>
+            <Btn onClick={() => setEditing(kind === "festival" && t.design === undefined ? { ...t, design: guessFestivalDesign(t.name, t.name_ta) } : t)}>Edit</Btn>
             <Btn
               kind="danger"
               onClick={async () => {
-                if (await ask({ title: `Remove ${t.name}?`, body: t.products ? `It comes off ${t.products} ${t.products === 1 ? "product" : "products"}. To keep it for next season, switch it off instead.` : "It is removed from the list.", yes: "Remove", danger: true })) remove.mutate(t.id);
+                if (await ask({ title: `Remove ${t.name}?`, body: t.products || t.shop_picks ? `It comes off ${t.products + (t.shop_picks ?? 0)} ${t.products + (t.shop_picks ?? 0) === 1 ? "product" : "products"}. To keep it for next season, switch it off instead.` : "It is removed from the list.", yes: "Remove", danger: true })) remove.mutate(t.id);
               }}
             >
               Remove
@@ -1495,8 +1518,48 @@ function TilesTab() {
             <Field label="Name (Tamil)">
               <input className={inputCls} value={editing.name_ta ?? ""} onChange={(e) => setEditing({ ...editing, name_ta: e.target.value })} placeholder={T.ph[1]} />
             </Field>
+            {kind === "festival" && (
+              <Field label="Which festival" hint="Its drawing goes on the card: Christmas trees and lights, the new year in big figures, the Pongal pot and kolam. A new card also gets its names, colour and (for a fixed day) its date.">
+                <div className="flex flex-wrap gap-1.5">
+                  {[...FESTIVAL_DESIGNS, null].map((d) => {
+                    const on = (editing.design ?? null) === d;
+                    return (
+                      <button key={d ?? "none"} type="button" aria-pressed={on} onClick={() => pickFestival(d)} className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[12px] font-bold ${on ? "border-primary bg-tint text-primary" : "border-line text-muted hover:text-ink"}`}>
+                        {on && <IconCheck size={12} />}
+                        {d ? FESTIVAL_LOOKUP[d].name : "Another festival (colour only)"}
+                      </button>
+                    );
+                  })}
+                </div>
+              </Field>
+            )}
+            {kind === "festival" && (
+              <>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <Field label="Festival day" hint="The card shows until the end of this day.">
+                    <input className={inputCls} type="date" value={editing.festival_day ?? ""} onChange={(e) => setEditing({ ...editing, festival_day: e.target.value || null })} />
+                  </Field>
+                  <Field label="First day shown (optional)" hint="Left empty, it starts 10 days before the festival.">
+                    <input className={inputCls} type="date" max={editing.festival_day ?? undefined} value={editing.show_from ?? ""} onChange={(e) => setEditing({ ...editing, show_from: e.target.value || null })} />
+                  </Field>
+                </div>
+                <Field label="Colour of the card">
+                  <div className="flex flex-wrap gap-2">
+                    {FESTIVAL_THEMES.map((th) => {
+                      const on = (editing.theme ?? "gold") === th;
+                      return (
+                        <button key={th} type="button" aria-pressed={on} onClick={() => setEditing({ ...editing, theme: th })} className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-bold capitalize ${on ? "border-primary bg-tint text-primary" : "border-line text-muted hover:text-ink"}`}>
+                          <span className="h-3.5 w-3.5 rounded-full" style={{ background: THEME_INK[th] }} />
+                          {th}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </Field>
+              </>
+            )}
             <Field label="Other words customers type (optional)" hint="Separated by commas. Search finds its products by these words too, besides the name.">
-              <input className={inputCls} maxLength={300} value={editing.search_words ?? ""} onChange={(e) => setEditing({ ...editing, search_words: e.target.value })} placeholder={kind === "occasion" ? "bday, b'day, பர்த்டே" : kind === "taste" ? "choco, chocolate truffle" : "trending, popular"} />
+              <input className={inputCls} maxLength={300} value={editing.search_words ?? ""} onChange={(e) => setEditing({ ...editing, search_words: e.target.value })} placeholder={kind === "occasion" ? "bday, b'day, பர்த்டே" : kind === "festival" ? "xmas, plum cake" : kind === "taste" ? "choco, chocolate truffle" : "trending, popular"} />
             </Field>
             <Field label="Order in the list">
               <input className={inputCls} type="number" value={editing.sort ?? 0} onChange={(e) => setEditing({ ...editing, sort: Number(e.target.value) })} />
@@ -1504,14 +1567,79 @@ function TilesTab() {
             <ErrorBox error={save.error} />
             <div className="flex justify-end gap-2">
               <Btn onClick={() => setEditing(null)}>Cancel</Btn>
-              <Btn kind="primary" busy={save.isPending} disabled={!editing.name?.trim() || (kind === "taste" && !editing.category_id)} onClick={() => save.mutate(editing)}>
+              <Btn kind="primary" busy={save.isPending} disabled={!editing.name?.trim() || (kind === "taste" && !editing.category_id) || (kind === "festival" && !editing.festival_day)} onClick={() => save.mutate(editing)}>
                 Save
               </Btn>
             </div>
           </div>
         </Modal>
       )}
+      {picksOf && <ShopPicksModal tag={picksOf} onClose={() => setPicksOf(null)} onChanged={refresh} />}
     </section>
+  );
+}
+
+/** The deep tone of each festival colour, as the customer app draws it. */
+const THEME_INK: Record<Theme, string> = { green: "#14573D", blue: "#232861", orange: "#B9570C", pink: "#B02357", gold: "#A47A1E", brown: "#6B3A1E" };
+const festDay = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+/** The next time a fixed day (month, day) comes round, today included, as "2026-12-25". */
+const nextDay = ([m, d]: [number, number]) => {
+  const today = todayIndia();
+  const y = Number(today.slice(0, 4));
+  const iso = (yy: number) => `${yy}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  return iso(y) >= today ? iso(y) : iso(y + 1);
+};
+/** Today's date in India, "2026-12-18". */
+const todayIndia = () => new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+/** The first day a festival card shows: its own, or 10 days before the festival. */
+const festivalFrom = (t: Partial<Tag>) => (t.festival_day ? t.show_from ?? new Date(new Date(`${t.festival_day}T00:00:00Z`).getTime() - 10 * 86_400_000).toISOString().slice(0, 10) : null);
+function festivalState(t: Tag): { text: string; tone: "ok" | "mute" | "warn" } | null {
+  if (!t.festival_day) return null;
+  const today = todayIndia();
+  if (today > t.festival_day) return { text: "Over", tone: "mute" };
+  if (today < festivalFrom(t)!) return { text: `Starts ${festDay(festivalFrom(t)!)}`, tone: "warn" };
+  return t.products + (t.shop_picks ?? 0) > 0 ? { text: "Showing now", tone: "ok" } : { text: "No products yet", tone: "warn" };
+}
+
+/** What bakeries put on a festival card from the shop app; the admin can take one off. */
+function ShopPicksModal({ tag, onClose, onChanged }: { tag: Tag; onClose: () => void; onChanged: () => void }) {
+  const qc = useQueryClient();
+  const key = ["catalog", V, "festivalPicks", tag.id];
+  const picks = useQuery({ queryKey: key, queryFn: () => api<ShopPick[]>(`/admin/catalog/tags/${tag.id}/shop-picks`) });
+  const remove = useMutation({
+    mutationFn: (p: ShopPick) => api(`/admin/catalog/tags/${tag.id}/shop-picks/${p.dealer_id}/${p.product_key}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: key });
+      onChanged();
+    },
+  });
+  return (
+    <Modal pad title={`${tag.name}: products added by shops`} onClose={onClose}>
+      <div className="space-y-3">
+        <div className="text-[11.5px] text-muted">Each bakery adds its own specials from the shop app (Stock, Festival specials). They show on the card at once, only from that bakery. Take one off if it doesn't belong.</div>
+        <ErrorBox error={picks.error ?? remove.error} />
+        {picks.data && !picks.data.length && <Empty>No shop has added a product yet.</Empty>}
+        <ul className="divide-y divide-line">
+          {(picks.data ?? []).map((p) => (
+            <li key={`${p.dealer_id}_${p.product_key}`} className="flex items-center gap-3 py-2">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-surface-2 text-[9px] font-bold text-muted">
+                {imageUrl(p.image_path, true) ? <img src={imageUrl(p.image_path, true)!} alt="" className="h-full w-full object-cover" /> : "no photo"}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13px] font-extrabold">{p.name}{p.pack_size ? <span className="ml-1 text-[12px] font-bold text-muted">{p.pack_size}</span> : null}</div>
+                <div className="text-[11.5px] text-muted">{p.shop_name}</div>
+              </div>
+              <Btn kind="danger" busy={remove.isPending && remove.variables?.dealer_id === p.dealer_id && remove.variables?.product_key === p.product_key} onClick={() => remove.mutate(p)}>
+                Take off
+              </Btn>
+            </li>
+          ))}
+        </ul>
+        <div className="flex justify-end">
+          <Btn onClick={onClose}>Close</Btn>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

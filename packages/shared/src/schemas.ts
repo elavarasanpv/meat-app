@@ -830,8 +830,33 @@ export const catalogTimingSchema = z
   .refine((t) => t.bulkFromQty == null || t.maxQty == null || t.maxQty >= t.bulkFromQty, { path: ["maxQty"], message: "The most in one order can't be below the bulk quantity" });
 export type CatalogTimingInput = z.infer<typeof catalogTimingSchema>;
 
-/** The picture tiles a product can be ticked into: an occasion (Birthday), a flavour of its category (kind "taste": Red Velvet), or a shelf on the section's home (Hot this season). */
-export const TAG_KINDS = ["occasion", "taste", "shelf"] as const;
+/** The picture tiles a product can be ticked into: an occasion (Birthday), a flavour of its category (kind "taste": Red Velvet), a shelf on the section's home (Hot this season), or a festival card shown on the home while its day is near (Christmas). */
+export const TAG_KINDS = ["occasion", "taste", "shelf", "festival"] as const;
+/** The colours a festival card can wear. */
+export const FESTIVAL_THEMES = ["green", "blue", "orange", "pink", "gold", "brown"] as const;
+/**
+ * The festivals that have a drawing of their own (0085): the card of one wears its picture
+ * (Christmas trees and lights, the new year in big figures, the Pongal pot and kolam) besides its colour.
+ */
+export const FESTIVAL_DESIGNS = ["christmas", "newyear", "pongal", "diwali", "valentine", "ramzan"] as const;
+export type FestivalDesign = (typeof FESTIVAL_DESIGNS)[number];
+/** What picking a festival fills in on a new card: its names, colour, the words customers type, and its day when it is the same every year. */
+export const FESTIVAL_LOOKUP: Record<FestivalDesign, { name: string; nameTa: string; theme: (typeof FESTIVAL_THEMES)[number]; searchWords: string; /** Month (1–12) and day, for a festival on the same date each year. */ fixed?: [number, number]; /** Words that name it, lower case. */ words: string[] }> = {
+  christmas: { name: "Christmas", nameTa: "கிறிஸ்துமஸ்", theme: "green", searchWords: "xmas, x-mas, plum cake, கிறிஸ்மஸ்", fixed: [12, 25], words: ["christmas", "xmas", "x-mas", "கிறிஸ்துமஸ்", "கிறிஸ்மஸ்"] },
+  newyear: { name: "New Year", nameTa: "புத்தாண்டு", theme: "blue", searchWords: "new year, newyear, happy new year", fixed: [1, 1], words: ["new year", "newyear", "புத்தாண்டு"] },
+  pongal: { name: "Pongal", nameTa: "பொங்கல்", theme: "orange", searchWords: "thai pongal, sankranti, sweet pongal, தைப்பொங்கல்", words: ["pongal", "sankranti", "பொங்கல்"] },
+  diwali: { name: "Diwali", nameTa: "தீபாவளி", theme: "pink", searchWords: "deepavali, diwali sweets, தீபாவளி", words: ["diwali", "deepavali", "dipavali", "தீபாவளி"] },
+  valentine: { name: "Valentine's Day", nameTa: "காதலர் தினம்", theme: "pink", searchWords: "valentine, valentines, love, heart cake", fixed: [2, 14], words: ["valentine", "காதலர்"] },
+  ramzan: { name: "Ramzan", nameTa: "ரம்ஜான்", theme: "green", searchWords: "ramadan, eid, ramzan, ரமலான்", words: ["ramzan", "ramadan", "ramalan", "eid", "ரம்ஜான்", "ரமலான்"] },
+};
+/** The festival a card's own words name, for a card made before festivals were picked from the list. */
+export function guessFestivalDesign(...texts: (string | null | undefined)[]): FestivalDesign | null {
+  const text = texts.filter(Boolean).join(" ").toLowerCase();
+  // "Tamil New Year" is another day than 1 January.
+  const tamil = text.includes("tamil") || text.includes("தமிழ்");
+  return FESTIVAL_DESIGNS.find((d) => !(d === "newyear" && tamil) && FESTIVAL_LOOKUP[d].words.some((w) => text.includes(w))) ?? null;
+}
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date");
 export type TagKind = (typeof TAG_KINDS)[number];
 /** A tile (Birthday, Red Velvet, Hot this season): a tag on products, switched on and off by the admin. */
 export const catalogTagSchema = z.object({
@@ -846,8 +871,18 @@ export const catalogTagSchema = z.object({
   nameTa: z.string().trim().max(60).nullable().optional(),
   sort: z.number().int().min(0).max(9999).optional(),
   isActive: z.boolean().optional(),
+  /** A festival card: the festival's day, the first day it shows (left out = 10 days before), and its colour. */
+  festivalDay: isoDay.nullable().optional(),
+  showFrom: isoDay.nullable().optional(),
+  theme: z.enum(FESTIVAL_THEMES).nullable().optional(),
+  /** A festival card: which festival's drawing it wears; null = none, only its colour. */
+  design: z.enum(FESTIVAL_DESIGNS).nullable().optional(),
 });
 export type CatalogTagInput = z.infer<typeof catalogTagSchema>;
+
+/** A shop puts one of its products on a festival card (on) or takes it off. */
+export const shopFestivalPickSchema = z.object({ on: z.boolean() });
+export type ShopFestivalPickInput = z.infer<typeof shopFestivalPickSchema>;
 
 /** A combo: products of one shop sold together at one price. Sold only once the admin approves it. */
 const comboParts = z

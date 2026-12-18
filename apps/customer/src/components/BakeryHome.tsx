@@ -14,7 +14,7 @@ import { useBakeryBasket } from "@/hooks/useBakeryBasket";
 import { useDeliveryTerms } from "@/hooks/useDelivery";
 import { useSelectedAddress } from "@/hooks/useOrders";
 import { useLocalName, useT } from "@/i18n";
-import { liveFestivals, tagIsFestival } from "@/lib/festivals";
+import { festivalToday } from "@/lib/festivals";
 import { dayLabel } from "@/lib/format";
 import { queryState } from "@/lib/network";
 import { useTheme } from "@/theme";
@@ -90,14 +90,16 @@ export function BakeryHome({ pincode, onCakeCard }: { pincode?: string; /** Wher
   const combos = useMemo(() => products.filter((p) => p.lead.is_combo && p.in_stock), [products]);
   const occasions = (tags.data ?? []).filter((x) => x.kind === "occasion" && byTag.has(x.id));
   const shelves = (tags.data ?? []).filter((x) => x.kind === "shelf" && byTag.has(x.id));
-  // A festival that is near and has a tile with something in stock: it gets a card of its own.
+  // The festival cards that are open today and have something in stock, the nearest festival first.
   const festive = useMemo(
     () =>
-      liveFestivals().flatMap((live) => {
-        const tag = (tags.data ?? []).find((x) => x.kind !== "taste" && tagIsFestival(x, live.fest) && byTag.has(x.id));
-        const list = tag ? (byTag.get(tag.id) ?? []).filter((p) => p.in_stock && !p.lead.is_combo).slice(0, SHELF_MAX) : [];
-        return tag && list.length ? [{ live, tag, list }] : [];
-      }),
+      (tags.data ?? [])
+        .flatMap((tag) => {
+          const live = festivalToday(tag);
+          const list = live ? (byTag.get(tag.id) ?? []).filter((p) => p.in_stock) : [];
+          return live && list.length ? [{ live, tag, list }] : [];
+        })
+        .sort((a, b) => a.live.daysLeft - b.live.daysLeft),
     [tags.data, byTag],
   );
   // "Recommended for you": what is like the things bought before (the same category, the same
@@ -138,7 +140,7 @@ export function BakeryHome({ pincode, onCakeCard }: { pincode?: string; /** Wher
     return /best|top sell|favou?rite|popular/.test(w) ? { sub: t("bk_bestSub"), flag: t("bk_bestFlag") } : /hot|season|trend/.test(w) ? { sub: t("bk_hotSub") } : {};
   };
   const spot = (x: (typeof festive)[number]) => (
-    <FestiveSpot key={x.tag.id} live={x.live} name={localName(x.tag)} products={x.list} basket={basket} hideShop={!several} onAll={() => router.push(`/bakery/list?tag=${x.tag.id}`)} />
+    <FestiveSpot key={x.tag.id} live={x.live} name={localName(x.tag)} products={x.list} onAll={() => router.push(`/bakery/list?tag=${x.tag.id}`)} />
   );
 
   // Small round pictures, four across with the fifth peeking in so the row reads as one to swipe.

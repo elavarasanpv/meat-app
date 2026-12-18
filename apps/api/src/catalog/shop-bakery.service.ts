@@ -46,8 +46,8 @@ export class ShopBakeryService {
       categories: cats
         .filter((c) => c.is_active)
         .map((c) => ({ id: c.id, parent_id: c.parent_id, name: c.name, name_ta: c.name_ta, sort: c.sort, presets: c.presets ?? null, prep_minutes: prep.get(c.id as string) ?? null })),
-      // Home shelves are the admin's to fill.
-      tags: tags.filter((t) => t.is_active && t.kind !== "shelf").map((t) => ({ id: t.id, kind: t.kind, category_id: t.category_id, name: t.name, name_ta: t.name_ta, sort: t.sort })),
+      // Home shelves are the admin's to fill; festival cards come with each product.
+      tags: tags.filter((t) => t.is_active && t.kind !== "shelf" && t.kind !== "festival").map((t) => ({ id: t.id, kind: t.kind, category_id: t.category_id, name: t.name, name_ta: t.name_ta, sort: t.sort })),
     };
   }
 
@@ -394,10 +394,10 @@ export class ShopBakeryService {
       const left = await this.extras.setSizes(masterId, sized.map((s) => s.size!));
       if (!left.includes(masterId) && left.length) keep = left[0];
     }
-    // Home shelves are the admin's: the ones already on the product stay.
+    // Home shelves and festival cards are the admin's ticks: the ones already on the product stay.
     if (input.tagIds !== undefined) {
       const { data: had } = await this.db.from("master_product_tags").select("tag_id, tag:catalog_tags(kind)").eq("master_product_id", keep);
-      const shelves = ((had ?? []) as unknown as { tag_id: string; tag: { kind: string } | null }[]).filter((t) => t.tag?.kind === "shelf").map((t) => t.tag_id);
+      const shelves = ((had ?? []) as unknown as { tag_id: string; tag: { kind: string } | null }[]).filter((t) => t.tag?.kind === "shelf" || t.tag?.kind === "festival").map((t) => t.tag_id);
       await this.extras.setProductTags(keep, [...input.tagIds, ...shelves]);
     }
     // Only the making time is the shop's to set; the product's other timing rules stay.

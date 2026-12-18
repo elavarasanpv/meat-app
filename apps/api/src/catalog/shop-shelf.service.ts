@@ -28,8 +28,13 @@ const WAITING = ["PLACED", "DEALER_ASSIGNED"];
  *    the product stays until then. An order still waiting for the shop's
  *    answer loses that item (the customer is told, and the rest goes ahead),
  *    or is cancelled when it was the only item. Hiding a product does the same
- *    to the waiting orders.
+ *    to the waiting orders;
+ *  - putting a product on a festival card the admin made (Christmas, New
+ *    Year). Only this shop's listing of it shows on the card (0084).
  */
+/** How many products one shop can put on one festival card. */
+const MAX_FESTIVAL_PICKS = 20;
+
 @Injectable()
 export class ShopShelfService {
   constructor(
@@ -409,5 +414,86 @@ export class ShopShelfService {
     // The shop's own product is closed (kept for the orders that had it), not deleted.
     if (own) await this.db.from("master_products").update({ is_active: false }).in("id", p.ids);
     return { ok: true, dropped: out.dropped, cancelled: out.cancelled };
+  }
+
+  // ───────────────────────── festival cards (0084) ─────────────────────────
+
+  /** The festival cards that are on and not over yet (India's date), the nearest first. Empty before the 0084 database update. */
+  private async openFestivals() {
+    const today = new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+    const { data, error } = await this.db
+      .from("catalog_tags")
+      .select("id, name, name_ta, image_path, festival_day, show_from, theme")
+      .eq("vertical_type", "bakery")
+      .eq("kind", "festival")
+      .eq("is_active", true)
+      .gte("festival_day", today)
+      .order("festival_day");
+    if (error) return [];
+    return (data ?? []) as { id: string; name: string; name_ta: string | null; image_path: string | null; festival_day: string; show_from: string | null; theme: string | null }[];
+  }
+
+  /**
+   * For the shop app: the open festival cards, each with the products this shop put on it
+   * (`mine`) and the ones Thanjozmart put there for every bakery (`ours`), as product keys.
+   */
+  async myFestivals(dealerId: string) {
+    const list = await this.openFestivals();
+    if (!list.length) return [];
+    const ids = list.map((x) => x.id);
+    const [{ data: picks }, { data: links }] = await Promise.all([
+      this.db.from("shop_festival_products").select("tag_id, product_key").eq("dealer_id", dealerId).in("tag_id", ids),
+      this.db.from("master_product_tags").select("tag_id, product:master_products(id, variant_group)").in("tag_id", ids),
+    ]);
+    const mine = new Map<string, Set<string>>();
+    for (const r of picks ?? []) mine.set(r.tag_id as string, (mine.get(r.tag_id as string) ?? new Set()).add(r.product_key as string));
+    const ours = new Map<string, Set<string>>();
+    for (const r of (links ?? []) as unknown as { tag_id: string; product: { id: string; variant_group: string | null } | null }[]) {
+      if (r.product) ours.set(r.tag_id, (ours.get(r.tag_id) ?? new Set()).add(r.product.variant_group ?? r.product.id));
+    }
+    return list.map((x) => ({ ...x, mine: [...(mine.get(x.id) ?? [])], ours: [...(ours.get(x.id) ?? [])] }));
+  }
+
+  /** Put one of the shop's products on a festival card, or take it off. Only this shop's listing shows there. */
+  async setFestivalPick(dealerId: string, tagId: string, masterId: string, on: boolean) {
+    const p = await this.productOf(masterId);
+    if (!(await this.sells(dealerId, p.ids))) throw new NotFoundException("Product not found");
+    if (on) {
+      if (!(await this.openFestivals()).some((x) => x.id === tagId)) throw new BadRequestException("That festival card is no longer open. Pull down to refresh.");
+      const { count } = await this.db.from("shop_festival_products").select("tag_id", { count: "exact", head: true }).eq("dealer_id", dealerId).eq("tag_id", tagId);
+      if ((count ?? 0) >= MAX_FESTIVAL_PICKS) throw new BadRequestException(`A shop can put up to ${MAX_FESTIVAL_PICKS} products on one festival card. Take one off first.`);
+      const { error } = await this.db.from("shop_festival_products").upsert({ dealer_id: dealerId, tag_id: tagId, product_key: p.key, master_product_id: p.lead.id }, { onConflict: "dealer_id,tag_id,product_key" });
+      if (error) throw new BadRequestException(error.message);
+    } else {
+      const { error } = await this.db.from("shop_festival_products").delete().eq("dealer_id", dealerId).eq("tag_id", tagId).eq("product_key", p.key);
+      if (error) throw new BadRequestException(error.message);
+    }
+    return { ok: true };
+  }
+
+  /** For the admin: what shops put on a festival card. */
+  async festivalShopPicks(tagId: string) {
+    const { data, error } = await this.db
+      .from("shop_festival_products")
+      .select("dealer_id, product_key, added_at, dealer:dealers(shop_name), product:master_products(id, name, pack_size, image_path, variant_group)")
+      .eq("tag_id", tagId)
+      .order("added_at", { ascending: false });
+    if (error) return [];
+    return ((data ?? []) as unknown as { dealer_id: string; product_key: string; added_at: string; dealer: { shop_name: string } | null; product: { id: string; name: string; pack_size: string | null; image_path: string | null; variant_group: string | null } | null }[]).map((r) => ({
+      dealer_id: r.dealer_id,
+      shop_name: r.dealer?.shop_name ?? "",
+      product_key: r.product_key,
+      name: r.product?.name ?? "",
+      pack_size: r.product?.variant_group ? null : r.product?.pack_size ?? null,
+      image_path: r.product?.image_path ?? null,
+      added_at: r.added_at,
+    }));
+  }
+
+  /** For the admin: take a shop's product off a festival card. */
+  async removeFestivalPick(tagId: string, dealerId: string, key: string) {
+    const { error } = await this.db.from("shop_festival_products").delete().eq("tag_id", tagId).eq("dealer_id", dealerId).eq("product_key", key);
+    if (error) throw new BadRequestException(error.message);
+    return { ok: true };
   }
 }

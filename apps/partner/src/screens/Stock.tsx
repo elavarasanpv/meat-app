@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Image, Pressable, ScrollView, Switch, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Icon } from "@/components/Icon";
-import { useBakeryCombos, useBakeryReady, useSetLimit, useSetMarketPrice, useSetReady, useSetStock, useStock, type LimitBody, type ReadyRow, type ShopCombo, type StockRow } from "@/hooks/useDealer";
+import { FestivalCards } from "@/components/FestivalCards";
+import { useBakeryCombos, useBakeryFestivals, useBakeryReady, useSetLimit, useSetMarketPrice, useSetReady, useSetStock, useStock, type LimitBody, type ReadyRow, type ShopCombo, type StockRow } from "@/hooks/useDealer";
 import { usePullRefresh } from "@/hooks/usePullRefresh";
 import { useLang, useT, type TKey } from "@/i18n";
 import { categoryImage, productImage, subcategoryImage } from "@/lib/images";
@@ -489,6 +490,8 @@ export function StockScreen({ dealerId, canEdit, bakery }: { dealerId: string; c
   const q = query.trim().toLowerCase();
   // Bakery: combos have their own section at the top, not a row among the products.
   const combos = useBakeryCombos(!!bakery && !!canEdit);
+  // Bakery: the festival cards Thanjozmart has open, to put specials on.
+  const festivals = useBakeryFestivals(!!bakery && !!canEdit);
   const all = (stock.data ?? []).filter((r) => !(bakery && r.combo));
   const has = (...vals: (string | null | undefined)[]) => vals.some((v) => v?.toLowerCase().includes(q));
   const byProduct = all.filter((r) => has(r.name, r.name_ta, r.detail));
@@ -577,6 +580,7 @@ export function StockScreen({ dealerId, canEdit, bakery }: { dealerId: string; c
         </View>
       ) : null}
     <ScrollView contentContainerStyle={{ padding: 16, gap: 22, paddingBottom: 40 }} refreshControl={refresh} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      {bakery && canEdit && !q ? <FestivalCards list={festivals.data ?? []} /> : null}
       {bakery && canEdit && !q ? (
         <View style={{ gap: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>

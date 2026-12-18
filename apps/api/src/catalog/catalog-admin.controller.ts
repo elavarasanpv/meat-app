@@ -330,6 +330,19 @@ export class CatalogAdminController {
     return this.shelf.decidePhotos(admin, dealerId, key, false, parse(shopPhotosRejectSchema, body).reason, this.images);
   }
 
+  // ── festival cards: what shops put on them (0084) ──
+  @Get("tags/:id/shop-picks")
+  async festivalPicks(@Headers("authorization") auth: string | undefined, @Param("id") id: string) {
+    await this.guard(auth);
+    return this.shelf.festivalShopPicks(id);
+  }
+
+  @Delete("tags/:id/shop-picks/:dealerId/:key")
+  async festivalPickRemove(@Headers("authorization") auth: string | undefined, @Param("id") id: string, @Param("dealerId") dealerId: string, @Param("key") key: string) {
+    await this.guard(auth);
+    return this.shelf.removeFestivalPick(id, dealerId, key);
+  }
+
   @Post("master/:id/review")
   async review(@Headers("authorization") auth: string | undefined, @Param("id") id: string, @Body() body: unknown) {
     const a = await this.guard(auth);

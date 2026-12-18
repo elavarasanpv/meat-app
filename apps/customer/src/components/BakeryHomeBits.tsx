@@ -1,73 +1,74 @@
-import { Pressable, ScrollView, View } from "react-native";
+import { useState } from "react";
+import { Pressable, View } from "react-native";
+import { SvgXml } from "react-native-svg";
 import { LinearGradient } from "expo-linear-gradient";
 import { AppText } from "@/components/AppText";
-import { BakeryMini, Spark } from "@/components/BakeryBits";
+import { Spark } from "@/components/BakeryBits";
 import { Photo } from "@/components/Photo";
 import type { BakeryProduct } from "@/hooks/useBakery";
-import type { useBakeryBasket } from "@/hooks/useBakeryBasket";
 import { useT } from "@/i18n";
-import type { LiveFestival } from "@/lib/festivals";
+import { bannerArt } from "@/lib/festivalArt";
+import type { FestivalDay } from "@/lib/festivals";
 import { groceryImage } from "@/lib/images";
 
-type Basket = ReturnType<typeof useBakeryBasket>;
-
 /**
- * A festival that is near: a soft card washed in the festival's colour, with the day on a
- * calendar leaf, how many days are left, and the products of its tile on a row inside. With only
- * one or two products it stays a short banner, their photos beside the words.
+ * A festival card that is open (the admin made it, bakeries put their specials on it): a soft
+ * banner washed in the festival's colour, with the day on a calendar leaf, how many days are
+ * left, and a photo or two of what is on it. A tap opens the festival's own page.
  */
-export function FestiveSpot({ live, name, products, basket, hideShop, onAll }: { live: LiveFestival; /** The tile's own name ("Christmas"). */ name: string; products: BakeryProduct[]; basket: Basket; hideShop?: boolean; onAll: () => void }) {
+export function FestiveSpot({ live, name, products, onAll }: { live: FestivalDay; /** The card's own name ("Christmas"). */ name: string; products: BakeryProduct[]; onAll: () => void }) {
   const t = useT();
-  const L = live.fest.look;
+  const L = live.look;
   const head = live.daysLeft === 0 ? t("bk_festToday", { name }) : live.daysLeft === 1 ? t("bk_festTomorrow", { name }) : t("bk_festDays", { n: live.daysLeft, name });
-  const few = products.length < 3;
+  // Two photos at most, of different products, overlapping: a taste of the page, not the page.
+  const faces = [...new Set(products.map((p) => p.lead.image_path).filter((x): x is string => !!x))].slice(0, 2);
+  // The festival's own drawing (Christmas lights, the new year's figures, the kolam), faint, behind the words.
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  const art = size ? bannerArt(live.design, size.w, size.h, live.year, L.ink, L.accent) : null;
   return (
-    <View style={{ marginHorizontal: 20, borderRadius: 22, overflow: "hidden", borderWidth: 1, borderColor: L.border }}>
-      <LinearGradient colors={[...L.bg]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ paddingVertical: 14, gap: 12 }}>
-        {/* one soft glow and two small sparkles: a hint of the festival, no more */}
-        <View pointerEvents="none" style={{ position: "absolute", right: -60, top: -80, width: 190, height: 190, borderRadius: 95, backgroundColor: L.glow, opacity: 0.6 }} />
-        <Spark size={11} color={L.accent} style={{ position: "absolute", right: 22, top: 10, opacity: 0.55 }} />
-        <Spark size={7} color={L.accent} style={{ position: "absolute", right: 44, top: 28, opacity: 0.4 }} />
-
-        <Pressable onPress={onAll} accessibilityRole="button" accessibilityLabel={`${t("seeAll")} ${name}`} style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, opacity: pressed ? 0.85 : 1 })}>
-          {/* the day, on a calendar leaf */}
-          <View style={{ width: 44, borderRadius: 11, overflow: "hidden", backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: L.border }}>
-            <View style={{ height: 15, backgroundColor: L.leaf, alignItems: "center", justifyContent: "center" }}>
-              <AppText variant="label" color="#FFFFFF" style={{ fontSize: 8.5, lineHeight: 11, letterSpacing: 1 }}>{live.month}</AppText>
-            </View>
-            <View style={{ height: 28, alignItems: "center", justifyContent: "center" }}>
-              <AppText variant="title" color={L.ink} style={{ fontSize: 17, lineHeight: 21 }}>{live.day}</AppText>
-            </View>
+    <Pressable onPress={onAll} accessibilityRole="button" accessibilityLabel={`${head}. ${t("seeAll")}`} style={({ pressed }) => ({ marginHorizontal: 20, borderRadius: 22, overflow: "hidden", borderWidth: 1, borderColor: L.border, opacity: pressed ? 0.88 : 1 })}>
+      <LinearGradient onLayout={(e) => setSize({ w: Math.round(e.nativeEvent.layout.width), h: Math.round(e.nativeEvent.layout.height) })} colors={[...L.bg]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: live.design ? 18 : 14, paddingHorizontal: 14 }}>
+        {art ? (
+          <View pointerEvents="none" style={{ position: "absolute", left: 0, top: 0 }}>
+            <SvgXml xml={art} width={size!.w} height={size!.h} />
           </View>
-          <View style={{ flex: 1 }}>
-            <AppText variant="label" color={L.accent} numberOfLines={1} style={{ fontSize: 10, lineHeight: 13, letterSpacing: 1.2, textTransform: "uppercase" }}>{t("bk_festEyebrow", { name })}</AppText>
-            <AppText variant="title" color={L.ink} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={{ fontSize: 17, lineHeight: 22 }}>{head}</AppText>
-            <AppText variant="caption" color={L.sub} numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 15 }}>{t("bk_festSub")}</AppText>
-          </View>
-          {few ? (
-            <View style={{ flexDirection: "row" }}>
-              {products.map((p, i) => {
-                const img = groceryImage(p.lead.image_path);
-                return img ? (
-                  <View key={p.key} style={{ width: 42, height: 42, borderRadius: 21, marginLeft: i ? -12 : 0, borderWidth: 2, borderColor: "#FFFFFF", overflow: "hidden", backgroundColor: "#FFFFFF" }}>
-                    <Photo source={img} width={42} contentFit="cover" style={{ width: "100%", height: "100%" }} />
-                  </View>
-                ) : null;
-              })}
-            </View>
-          ) : null}
-          <View style={{ height: 28, paddingHorizontal: 11, borderRadius: 14, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: L.border, justifyContent: "center" }}>
-            <AppText variant="label" color={L.ink} numberOfLines={1} style={{ fontSize: 12 }}>{t("seeAll")}</AppText>
-          </View>
-        </Pressable>
-
-        {few ? null : (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 14, gap: 10 }}>
-            {products.map((p) => <BakeryMini key={p.key} product={p} width={140} basket={basket} hideShop={hideShop} />)}
-          </ScrollView>
+        ) : (
+          <>
+            {/* one soft glow and two small sparkles: a hint of the festival, no more */}
+            <View pointerEvents="none" style={{ position: "absolute", right: -60, top: -80, width: 190, height: 190, borderRadius: 95, backgroundColor: L.glow, opacity: 0.6 }} />
+            <Spark size={11} color={L.accent} style={{ position: "absolute", right: 22, top: 8, opacity: 0.55 }} />
+            <Spark size={7} color={L.accent} style={{ position: "absolute", right: 44, top: 24, opacity: 0.4 }} />
+          </>
         )}
+
+        {/* the day, on a calendar leaf */}
+        <View style={{ width: 44, borderRadius: 11, overflow: "hidden", backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: L.border }}>
+          <View style={{ height: 15, backgroundColor: L.leaf, alignItems: "center", justifyContent: "center" }}>
+            <AppText variant="label" color="#FFFFFF" style={{ fontSize: 8.5, lineHeight: 11, letterSpacing: 1 }}>{live.month}</AppText>
+          </View>
+          <View style={{ height: 28, alignItems: "center", justifyContent: "center" }}>
+            <AppText variant="title" color={L.ink} style={{ fontSize: 17, lineHeight: 21 }}>{live.day}</AppText>
+          </View>
+        </View>
+        <View style={{ flex: 1 }}>
+          <AppText variant="label" color={L.accent} numberOfLines={1} style={{ fontSize: 10, lineHeight: 13, letterSpacing: 1.2, textTransform: "uppercase" }}>{t("bk_festEyebrow", { name })}</AppText>
+          <AppText variant="title" color={L.ink} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={{ fontSize: 17, lineHeight: 22 }}>{head}</AppText>
+          <AppText variant="caption" color={L.sub} numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 15 }}>{t("bk_festSub")}</AppText>
+        </View>
+        {faces.length ? (
+          <View style={{ flexDirection: "row" }}>
+            {faces.map((path, i) => (
+              <View key={path} style={{ width: 42, height: 42, borderRadius: 21, marginLeft: i ? -14 : 0, borderWidth: 2, borderColor: "#FFFFFF", overflow: "hidden", backgroundColor: "#FFFFFF" }}>
+                <Photo source={groceryImage(path)!} width={42} contentFit="cover" style={{ width: "100%", height: "100%" }} />
+              </View>
+            ))}
+          </View>
+        ) : null}
+        <View style={{ height: 28, paddingHorizontal: 11, borderRadius: 14, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: L.border, justifyContent: "center" }}>
+          <AppText variant="label" color={L.ink} numberOfLines={1} style={{ fontSize: 12 }}>{t("seeAll")}</AppText>
+        </View>
       </LinearGradient>
-    </View>
+    </Pressable>
   );
 }
 

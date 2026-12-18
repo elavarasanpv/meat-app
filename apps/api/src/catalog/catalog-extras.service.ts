@@ -191,9 +191,17 @@ export class CatalogExtrasService {
 
   // ───────────────────────────── tiles: occasions, tastes, home shelves ─────────────────────────────
   async tags(vertical: string) {
-    const { data, error } = await this.db.from("catalog_tags").select("id, vertical_type, kind, category_id, name, name_ta, search_words, image_path, sort, is_active").eq("vertical_type", vertical).order("sort").order("name");
+    const cols = "id, vertical_type, kind, category_id, name, name_ta, search_words, image_path, sort, is_active";
+    // Festival cards (0084) add their day, first day and colour; before that update the plain list.
+    type Tile = { id: string; vertical_type: string; kind: string; category_id: string | null; name: string; name_ta: string | null; search_words: string | null; image_path: string | null; sort: number; is_active: boolean; festival_day?: string | null; show_from?: string | null; theme?: string | null; design?: string | null };
+    type Res = { data: Tile[] | null; error: { message: string } | null };
+    const read = async (c: string) => (await this.db.from("catalog_tags").select(c).eq("vertical_type", vertical).order("sort").order("name")) as unknown as Res;
+    // Newest first: with the festival's drawing (0085), with festival cards (0084), the plain tiles.
+    let { data, error } = await read(`${cols}, festival_day, show_from, theme, design`);
+    if (error) ({ data, error } = await read(`${cols}, festival_day, show_from, theme`));
+    if (error) ({ data, error } = await read(cols));
     if (error) throw error;
-    const ids = (data ?? []).map((t) => t.id as string);
+    const ids = (data ?? []).map((t) => t.id);
     const used: Record<string, number> = {};
     if (ids.length) {
       // A product sold in three sizes is three rows: count it once.
@@ -206,12 +214,20 @@ export class CatalogExtrasService {
         used[l.tag_id] = (used[l.tag_id] ?? 0) + 1;
       }
     }
-    return (data ?? []).map((t) => ({ ...t, products: used[t.id as string] ?? 0 }));
+    // What shops put on festival cards themselves.
+    const picks: Record<string, number> = {};
+    const fest = (data ?? []).filter((t) => t.kind === "festival").map((t) => t.id as string);
+    if (fest.length) {
+      const { data: rows } = await this.db.from("shop_festival_products").select("tag_id").in("tag_id", fest);
+      for (const r of rows ?? []) picks[r.tag_id as string] = (picks[r.tag_id as string] ?? 0) + 1;
+    }
+    return (data ?? []).map((t) => ({ ...t, products: used[t.id as string] ?? 0, shop_picks: picks[t.id as string] ?? 0 }));
   }
 
   async createTag(input: CatalogTagInput) {
     const kind = input.kind ?? "occasion";
     if (kind === "taste" && !input.categoryId) throw new BadRequestException("Pick the category this flavour belongs to");
+    if (kind === "festival") festivalDates(input.festivalDay, input.showFrom);
     // One tile per name: "Chocolate", "chocolate" and "Choco late" are the same flavour.
     let same = this.db.from("catalog_tags").select("name").eq("vertical_type", input.verticalType).eq("kind", kind);
     if (kind === "taste") same = same.eq("category_id", input.categoryId!);
@@ -219,11 +235,14 @@ export class CatalogExtrasService {
     const twin = (have ?? []).find((t) => tagKey(t.name as string) === tagKey(input.name));
     if (twin) throw new ConflictException(`"${twin.name}" is already on the list`);
     input = { ...input, name: tidyTagName(input.name) };
-    const { data, error } = await this.db
-      .from("catalog_tags")
-      .insert({ vertical_type: input.verticalType, kind, category_id: kind === "taste" ? input.categoryId : null, search_words: input.searchWords || null, name: input.name, name_ta: input.nameTa ?? null, sort: input.sort ?? 0, is_active: input.isActive ?? true })
-      .select()
-      .single();
+    const row = {
+      vertical_type: input.verticalType, kind, category_id: kind === "taste" ? input.categoryId : null, search_words: input.searchWords || null, name: input.name, name_ta: input.nameTa ?? null, sort: input.sort ?? 0, is_active: input.isActive ?? true,
+      ...(kind === "festival" ? { festival_day: input.festivalDay, show_from: input.showFrom ?? null, theme: input.theme ?? null } : {}),
+    };
+    const add = (r: Record<string, unknown>) => this.db.from("catalog_tags").insert(r).select().single();
+    let { data, error } = await (kind === "festival" && input.design ? add({ ...row, design: input.design }) : add(row));
+    // Before the 0085 database update a card has no drawing of its own: it is told by its name.
+    if (error && noDesignColumn(error)) ({ data, error } = await add(row));
     if (error) throw error.code === "23505" ? new ConflictException(`"${input.name}" is already on the list`) : new BadRequestException(error.message);
     return data;
   }
@@ -236,7 +255,20 @@ export class CatalogExtrasService {
     if (input.isActive !== undefined) patch.is_active = input.isActive;
     if (input.categoryId) patch.category_id = input.categoryId;   // moving a flavour to another category; never emptied
     if (input.searchWords !== undefined) patch.search_words = input.searchWords || null;
-    const { data, error } = await this.db.from("catalog_tags").update(patch).eq("id", id).select().maybeSingle();
+    if (input.festivalDay !== undefined || input.showFrom !== undefined || input.theme !== undefined) {
+      const { data: cur } = await this.db.from("catalog_tags").select("kind, festival_day, show_from").eq("id", id).maybeSingle();
+      if (cur?.kind === "festival") {
+        const day = input.festivalDay !== undefined ? input.festivalDay : (cur.festival_day as string | null);
+        const from = input.showFrom !== undefined ? input.showFrom : (cur.show_from as string | null);
+        festivalDates(day, from);
+        if (input.festivalDay !== undefined) patch.festival_day = input.festivalDay;
+        if (input.showFrom !== undefined) patch.show_from = input.showFrom;
+        if (input.theme !== undefined) patch.theme = input.theme;
+      }
+    }
+    const change = (p: Record<string, unknown>) => this.db.from("catalog_tags").update(p).eq("id", id).select().maybeSingle();
+    let { data, error } = await change(input.design !== undefined ? { ...patch, design: input.design } : patch);
+    if (error && noDesignColumn(error) && Object.keys(patch).length) ({ data, error } = await change(patch));
     if (error) throw error.code === "23505" ? new ConflictException(`"${input.name}" is already on the list`) : new BadRequestException(error.message);
     if (!data) throw new NotFoundException("Not found: it may have been removed");
     return data;
@@ -562,6 +594,15 @@ export class CatalogExtrasService {
 }
 
 /** How two tile names are compared: case, spaces and marks do not count ("White-Forest" = "white forest"). */
+/** The database has no `design` column yet (before 0085). */
+const noDesignColumn = (e: { message?: string; code?: string }) => e.code === "PGRST204" || e.code === "42703" || /design/.test(e.message ?? "");
+
+/** A festival card needs its day, and its first day can't be after it. */
+function festivalDates(day: string | null | undefined, from: string | null | undefined) {
+  if (!day) throw new BadRequestException("Pick the festival's day");
+  if (from && from > day) throw new BadRequestException("It can't start showing after the festival's day");
+}
+
 export const tagKey = (name: string) => name.toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, "");
 /** A tile name as saved: single spaces, each English word starting with a capital ("white forest" → "White Forest"). */
 export const tidyTagName = (name: string) =>

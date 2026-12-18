@@ -2,10 +2,12 @@ import { useMemo } from "react";
 import { Pressable, ScrollView, View, useWindowDimensions } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { StatusBar } from "expo-status-bar";
 import { FlashList } from "@shopify/flash-list";
 import { AppText } from "@/components/AppText";
 import { BakeryCard } from "@/components/BakeryBits";
 import { CartBar, CART_BAR_SPACE } from "@/components/CartBar";
+import { FestivalHero } from "@/components/FestivalHero";
 import { useOfferWords } from "@/components/GroceryOffers";
 import { Icon } from "@/components/Icon";
 import { ErrorState, ListSkeleton } from "@/components/States";
@@ -14,6 +16,7 @@ import { useBakeryBasket } from "@/hooks/useBakeryBasket";
 import { useGroceryOffers } from "@/hooks/useGrocery";
 import { useHomePincode } from "@/hooks/useOffers";
 import { useLocalName, useT } from "@/i18n";
+import { festivalToday } from "@/lib/festivals";
 import { queryState } from "@/lib/network";
 import { Accent, useTheme, withAccent } from "@/theme";
 
@@ -58,19 +61,28 @@ export default function BakeryListScreen() {
     const groups = new Set(list.filter((r) => ids.has(r.master_product_id)).map((r) => r.variant_group ?? r.id));
     return groupProducts(list.filter((r) => groups.has(r.variant_group ?? r.id)));
   }, [catalog.data, shops.data, tag, max, deal]);
+  // A festival card's page wears the festival's colours on top.
+  const live = tile ? festivalToday(tile) : null;
   const title = tile ? localName(tile) : max > 0 ? t("bk_under", { n: max }) : deal ? words(deal).headline : "";
 
   return (
     <Accent value="bakery">
-      <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: c.ground }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, height: 52 }}>
-          <Pressable onPress={() => router.back()} hitSlop={10} accessibilityRole="button" accessibilityLabel="Back" style={{ width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: c.surface, borderWidth: 1, borderColor: c.border }}>
-            <Icon name="back" color={c.ink} size={18} />
-          </Pressable>
-          <AppText variant="title" numberOfLines={1} style={{ flex: 1 }}>{title}</AppText>
-        </View>
+      <SafeAreaView edges={live ? [] : ["top"]} style={{ flex: 1, backgroundColor: c.ground }}>
+        {live && tile ? (
+          <>
+            <StatusBar style="light" />
+            <FestivalHero live={live} name={title} count={rows.length} imagePath={tile.image_path} width={width} onBack={() => router.back()} />
+          </>
+        ) : (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, height: 52 }}>
+            <Pressable onPress={() => router.back()} hitSlop={10} accessibilityRole="button" accessibilityLabel="Back" style={{ width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: c.surface, borderWidth: 1, borderColor: c.border }}>
+              <Icon name="back" color={c.ink} size={18} />
+            </Pressable>
+            <AppText variant="title" numberOfLines={1} style={{ flex: 1 }}>{title}</AppText>
+          </View>
+        )}
         {cs.loading || cs.failed || rows.length === 0 ? (
-          <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 24 + insets.bottom }}>
+          <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: live ? 16 : 0, paddingBottom: 24 + insets.bottom }}>
             {cs.loading || (offer && offers.isLoading) ? <ListSkeleton rows={4} height={cardWidth * 1.2} /> : cs.failed ? <ErrorState onRetry={() => catalog.refetch()} /> : <ErrorState icon="cart" title={t("noItems")} compact onRetry={() => catalog.refetch()} />}
           </ScrollView>
         ) : (
@@ -79,7 +91,7 @@ export default function BakeryListScreen() {
             numColumns={2}
             keyExtractor={(p) => p.key}
             extraData={basket.items}
-            contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: (basket.items.length ? CART_BAR_SPACE + 20 : 24) + insets.bottom }}
+            contentContainerStyle={{ paddingHorizontal: 20, paddingTop: live ? 16 : 0, paddingBottom: (basket.items.length ? CART_BAR_SPACE + 20 : 24) + insets.bottom }}
             ItemSeparatorComponent={Gap}
             renderItem={({ item: p, index }) => (
               <View style={{ flex: 1, alignItems: index % 2 ? "flex-end" : "flex-start" }}>

@@ -1,3 +1,4 @@
+import { festivalToday } from "@/lib/festivals";
 import { useEffect, useMemo } from "react";
 import { AppState } from "react-native";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -203,16 +204,23 @@ export function useBakeryCategories() {
 }
 
 /** A picture tile: a flavour of one category, an occasion, or a shelf on bakery Home. */
-export type BakeryTag = { id: string; kind: "occasion" | "taste" | "shelf"; category_id: string | null; name: string; name_ta: string | null; image_path: string | null; sort: number; search_words: string | null };
+export type BakeryTag = { id: string; kind: "occasion" | "taste" | "shelf" | "festival"; category_id: string | null; name: string; name_ta: string | null; image_path: string | null; sort: number; search_words: string | null; /** Festival cards (0084): the festival's day, the first day shown (null = 10 days before) and the colour. */ festival_day?: string | null; show_from?: string | null; theme?: string | null; /** Which festival's drawing it wears (0085); null = none. */ design?: string | null };
 
 export function useBakeryTags() {
   return useQuery({
     queryKey: ["bakery", "tags"],
     staleTime: 5 * 60_000,
     queryFn: async () => {
-      const { data, error } = await supabase.from("catalog_tags").select("id, kind, category_id, name, name_ta, image_path, sort, search_words").eq("vertical_type", "bakery").eq("is_active", true).order("sort").order("name");
+      const COLS = "id, kind, category_id, name, name_ta, image_path, sort, search_words";
+      const read = (cols: string) => supabase.from("catalog_tags").select(cols).eq("vertical_type", "bakery").eq("is_active", true).order("sort").order("name");
+      // Festival cards (0084) carry their day and colour; a database before that update has only the plain tiles.
+      // Newest first: with the festival's drawing (0085), with festival cards (0084), the plain tiles.
+      let { data, error } = await read(`${COLS}, festival_day, show_from, theme, design`);
+      if (error) ({ data, error } = await read(`${COLS}, festival_day, show_from, theme`));
+      if (error) ({ data, error } = await read(COLS));
       if (error) throw error;
-      return (data ?? []) as BakeryTag[];
+      // A festival card is a tile only while it is open: before its first day and after its day it is nowhere.
+      return ((data ?? []) as unknown as BakeryTag[]).filter((x) => x.kind !== "festival" || festivalToday(x));
     },
   });
 }

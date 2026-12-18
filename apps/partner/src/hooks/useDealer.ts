@@ -495,6 +495,54 @@ export function useBakeryReady(enabled: boolean) {
   return useQuery<ReadyRow[]>({ queryKey: ["dealer", "bakeryReady"], enabled, refetchInterval: 30_000, refetchOnMount: "always", queryFn: () => api("/dealer/catalog/bakery/ready") });
 }
 
+// ───────────── bakery: festival cards (Thanjozmart makes the card, the shop puts its specials on it) ─────────────
+export type ShopFestival = {
+  id: string;
+  name: string;
+  name_ta: string | null;
+  image_path: string | null;
+  /** The festival's day and the first day customers see the card (null = 10 days before), as "2026-12-25". */
+  festival_day: string;
+  show_from: string | null;
+  theme: string | null;
+  /** Product keys (a product's group, or its own id) this shop put on the card, and the ones Thanjozmart put there for every bakery. */
+  mine: string[];
+  ours: string[];
+};
+
+/** The festival cards that are open. An older server has none: the list stays empty. */
+export function useBakeryFestivals(enabled = true) {
+  return useQuery<ShopFestival[]>({
+    queryKey: ["dealer", "bakeryFestivals"],
+    enabled,
+    retry: false,
+    queryFn: async () => {
+      try {
+        return await api<ShopFestival[]>("/dealer/catalog/bakery/festivals");
+      } catch {
+        return [];
+      }
+    },
+  });
+}
+
+/** Put a product on a festival card or take it off; the tick moves at once and goes back if the server says no. */
+export function useSetFestivalPick() {
+  const qc = useQueryClient();
+  const KEY = ["dealer", "bakeryFestivals"];
+  return useMutation({
+    mutationFn: (p: { tagId: string; productId: string; key: string; on: boolean }) => api(`/dealer/catalog/bakery/festivals/${p.tagId}/${p.productId}`, { method: "PUT", body: { on: p.on } }),
+    onMutate: async (p) => {
+      await qc.cancelQueries({ queryKey: KEY });
+      const before = qc.getQueryData<ShopFestival[]>(KEY);
+      qc.setQueryData<ShopFestival[]>(KEY, (list) => list?.map((f) => (f.id === p.tagId ? { ...f, mine: p.on ? [...f.mine.filter((k) => k !== p.key), p.key] : f.mine.filter((k) => k !== p.key) } : f)));
+      return { before };
+    },
+    onError: (_e, _p, ctx) => qc.setQueryData(KEY, ctx?.before),
+    onSettled: () => qc.invalidateQueries({ queryKey: KEY }),
+  });
+}
+
 // ───────────── bakery: combos (items sold together at one price) ─────────────
 /** Something the shop sells that can go into a combo. */
 export type ComboChoice = { id: string; name: string; name_ta: string | null; pack_size: string | null; image_path: string | null; price: number; in_stock: boolean; has_choices: boolean; egg_both: boolean; category: string | null; category_ta: string | null };

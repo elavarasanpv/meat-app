@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Headers, Param, Patch, Post, Put, Query, UploadedFile, UseInterceptors } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
 import type { ZodTypeAny, z } from "zod";
-import { customProductSchema, importRowDecisionSchema, ownProductPatchSchema, shopBakeryPricesSchema, shopBakeryProductSchema, shopComboSchema, shopFlavourSchema, storeListingPatchSchema, storeListingSchema } from "@thanjozmart/shared";
+import { customProductSchema, importRowDecisionSchema, ownProductPatchSchema, shopBakeryPricesSchema, shopBakeryProductSchema, shopComboSchema, shopFestivalPickSchema, shopFlavourSchema, storeListingPatchSchema, storeListingSchema } from "@thanjozmart/shared";
 import { SupabaseService } from "../supabase.service";
 import { requireUser } from "../auth";
 import { ImagesService } from "../images/images.service";
@@ -74,6 +74,20 @@ export class CatalogDealerController {
   async bakeryFlavour(@Headers("authorization") auth: string | undefined, @Body() body: unknown) {
     await this.bakeryShop(auth);
     return this.bakery.addFlavour(parse(shopFlavourSchema, body));
+  }
+
+  /** GET /dealer/catalog/bakery/festivals — the festival cards Thanjozmart has open, and which of my products are on each. */
+  @Get("bakery/festivals")
+  async bakeryFestivals(@Headers("authorization") auth: string | undefined) {
+    const s = await this.bakeryShop(auth);
+    return this.shelf.myFestivals(s.dealerId);
+  }
+
+  /** PUT /dealer/catalog/bakery/festivals/:tagId/:masterId — put my product on the card, or take it off. */
+  @Put("bakery/festivals/:tagId/:masterId")
+  async bakeryFestivalPick(@Headers("authorization") auth: string | undefined, @Param("tagId") tagId: string, @Param("masterId") masterId: string, @Body() body: unknown) {
+    const s = await this.bakeryShop(auth);
+    return this.shelf.setFestivalPick(s.dealerId, tagId, masterId, parse(shopFestivalPickSchema, body).on);
   }
 
   /** GET /dealer/catalog/bakery/combos — my combos, and the products I can put in one. */
