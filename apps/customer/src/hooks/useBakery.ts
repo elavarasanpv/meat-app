@@ -271,6 +271,50 @@ export function groupProducts(items: BakeryItem[]): BakeryProduct[] {
   });
 }
 
+/**
+ * Each product once, whichever bakeries sell it: from one in stock first, then from the bakery
+ * that comes first in the admin's list (`shops`, in that order). Home and its "See all" lists use
+ * it, so a shelf is not the same cake twice; the category pages and each bakery's page show them all.
+ */
+export function onePerProduct(all: BakeryProduct[], shops: { dealer_id: string }[] | undefined): BakeryProduct[] {
+  const rank = new Map((shops ?? []).map((s, i) => [s.dealer_id, i]));
+  const at = (id: string | null) => (id ? rank.get(id) : undefined) ?? 99;
+  // One product whatever the bakery: its sizes are the same products everywhere.
+  const same = (p: BakeryProduct) => p.sizes.map((z) => masterOf(z.id)).sort()[0];
+  const best = new Map<string, BakeryProduct>();
+  for (const p of all) {
+    const k = same(p);
+    const cur = best.get(k);
+    if (!cur || (p.in_stock && !cur.in_stock) || (p.in_stock === cur.in_stock && at(p.lead.dealer_id) < at(cur.lead.dealer_id))) best.set(k, p);
+  }
+  return all.filter((p) => best.get(same(p)) === p);
+}
+
+/**
+ * Each product once, the bakeries taking turns: where several bakeries sell the same product,
+ * the one shown is the bakery this list has shown least so far (then the first in the admin's
+ * list), one in stock before one that is not. So a row on Home is not all one bakery's, and not
+ * the same cake twice. `pool` keeps its order.
+ */
+export function mixBakeries(pool: BakeryProduct[], shops: { dealer_id: string }[] | undefined): BakeryProduct[] {
+  const rank = new Map((shops ?? []).map((s, i) => [s.dealer_id, i]));
+  const at = (id: string | null) => (id ? rank.get(id) : undefined) ?? 99;
+  const same = (p: BakeryProduct) => p.sizes.map((z) => masterOf(z.id)).sort()[0];
+  const groups = new Map<string, BakeryProduct[]>();
+  for (const p of pool) groups.set(same(p), [...(groups.get(same(p)) ?? []), p]);
+  const shown = new Map<string, number>();
+  const out: BakeryProduct[] = [];
+  for (const list of groups.values()) {
+    const stocked = list.filter((p) => p.in_stock);
+    const from = stocked.length ? stocked : list;
+    const count = (p: BakeryProduct) => shown.get(p.lead.dealer_id ?? "") ?? 0;
+    const pick = from.reduce((a, b) => (count(b) < count(a) || (count(b) === count(a) && at(b.lead.dealer_id) < at(a.lead.dealer_id)) ? b : a));
+    shown.set(pick.lead.dealer_id ?? "", count(pick) + 1);
+    out.push(pick);
+  }
+  return out;
+}
+
 /** The whole product a size belongs to. `id`: a listing; a bare product id (an old link, an order line) finds the first bakery that has it in stock. */
 export function productOf(items: BakeryItem[] | undefined, id: string | undefined): BakeryProduct | undefined {
   const me = findListing(items, id);

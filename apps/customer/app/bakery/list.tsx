@@ -9,7 +9,7 @@ import { CartBar, CART_BAR_SPACE } from "@/components/CartBar";
 import { useOfferWords } from "@/components/GroceryOffers";
 import { Icon } from "@/components/Icon";
 import { ErrorState, ListSkeleton } from "@/components/States";
-import { groupProducts, useBakeryCatalog, useBakeryTags } from "@/hooks/useBakery";
+import { groupProducts, mixBakeries, useBakeryCatalog, useBakeryShops, useBakeryTags } from "@/hooks/useBakery";
 import { useBakeryBasket } from "@/hooks/useBakeryBasket";
 import { useGroceryOffers } from "@/hooks/useGrocery";
 import { useHomePincode } from "@/hooks/useOffers";
@@ -21,7 +21,9 @@ const GAP = 12;
 
 /**
  * The products of one tile (an occasion such as Birthday, or a Home shelf such
- * as Best sellers) or of one shop offer on many products.
+ * as Best sellers), of one price tile ("Under ₹99") or of one shop offer on many
+ * products. A tile shows each product once with the bakeries taking turns, as Home
+ * does; an offer shows its own.
  */
 export default function BakeryListScreen() {
   const theme = useTheme();
@@ -31,10 +33,12 @@ export default function BakeryListScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const cardWidth = Math.floor((width - 40 - GAP) / 2);
-  const { tag, offer } = useLocalSearchParams<{ tag?: string; offer?: string }>();
+  const { tag, offer, under } = useLocalSearchParams<{ tag?: string; offer?: string; under?: string }>();
+  const max = under ? Number(under) : 0;
   const pincode = useHomePincode();
   const tags = useBakeryTags();
   const catalog = useBakeryCatalog(pincode);
+  const shops = useBakeryShops(pincode);
   const offers = useGroceryOffers(offer ? pincode : undefined, "bakery");
   const words = useOfferWords();
   const basket = useBakeryBasket();
@@ -46,13 +50,15 @@ export default function BakeryListScreen() {
   const deal = offers.data?.find((o) => o.id === offer);
   const rows = useMemo(() => {
     const list = catalog.data ?? [];
-    if (tag) return groupProducts(list.filter((r) => r.tag_ids?.includes(tag)));
+    if (tag) return mixBakeries(groupProducts(list).filter((p) => p.sizes.some((z) => z.tag_ids?.includes(tag))), shops.data);
+    // A price tile: what can be had for that much, the cheapest first.
+    if (max > 0) return mixBakeries(groupProducts(list).filter((p) => p.in_stock && !p.lead.is_combo && p.lead.selling_price <= max), shops.data).sort((a, b) => a.lead.selling_price - b.lead.selling_price);
     const ids = new Set(deal?.product_ids ?? []);
     // An offer on some sizes: the product shows, and its page marks the sizes on offer.
     const groups = new Set(list.filter((r) => ids.has(r.master_product_id)).map((r) => r.variant_group ?? r.id));
     return groupProducts(list.filter((r) => groups.has(r.variant_group ?? r.id)));
-  }, [catalog.data, tag, deal]);
-  const title = tile ? localName(tile) : deal ? words(deal).headline : "";
+  }, [catalog.data, shops.data, tag, max, deal]);
+  const title = tile ? localName(tile) : max > 0 ? t("bk_under", { n: max }) : deal ? words(deal).headline : "";
 
   return (
     <Accent value="bakery">

@@ -98,7 +98,7 @@ function AddControl({ p, basket, onOpen }: { p: BakeryProduct; basket: Basket; o
  * corner, and a tinted foot naming the bakery (where products of several
  * bakeries are shown together).
  */
-function Card({ product: p, width, basket, small, hideShop }: { product: BakeryProduct; width: number; basket: Basket; small?: boolean; /** On the bakery's own page: its name is not repeated on every card. */ hideShop?: boolean }) {
+function Card({ product: p, width, basket, small, hideShop, flag }: { product: BakeryProduct; width: number; basket: Basket; small?: boolean; /** On the bakery's own page: its name is not repeated on every card. */ hideShop?: boolean; /** A gold tag on the photo ("Best seller"), where no offer tag sits. */ flag?: string }) {
   const { c } = useTheme();
   const t = useT();
   const localName = useLocalName();
@@ -135,6 +135,11 @@ function Card({ product: p, width, basket, small, hideShop }: { product: BakeryP
         ) : r.is_combo ? (
           <View style={{ position: "absolute", top: 6, left: 6, paddingHorizontal: 8, height: 20, borderRadius: 10, backgroundColor: c.ink, justifyContent: "center" }}>
             <AppText variant="label" color="#FFFFFF" numberOfLines={1} style={{ fontSize: 10.5 }}>{t("bk_combo")}</AppText>
+          </View>
+        ) : flag && !soldOut ? (
+          <View style={{ position: "absolute", top: 6, left: 6, maxWidth: side - 34, flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 7, height: 20, borderRadius: 10, backgroundColor: "#F6C453" }}>
+            <Spark size={8} color="#3B2114" />
+            <AppText variant="label" color="#3B2114" numberOfLines={1} style={{ fontSize: 10, lineHeight: 13, flexShrink: 1 }}>{flag}</AppText>
           </View>
         ) : null}
         {/* The ribbon takes the top-right corner, so the veg mark moves down to the left. */}
@@ -225,7 +230,7 @@ export function SoldOutRibbon({ side }: { side: number }) {
 }
 
 /** Small card for a sideways row: a shelf on bakery Home, "You might also need". */
-export function BakeryMini(props: { product: BakeryProduct; width: number; basket: Basket; hideShop?: boolean }) {
+export function BakeryMini(props: { product: BakeryProduct; width: number; basket: Basket; hideShop?: boolean; flag?: string }) {
   return <Card {...props} small />;
 }
 
@@ -249,7 +254,7 @@ const COMBO_LIGHT = {
 } as const;
 
 /** A four-point sparkle. */
-function Spark({ size, color, style }: { size: number; color: string; style?: ViewStyle }) {
+export function Spark({ size, color, style }: { size: number; color: string; style?: ViewStyle }) {
   return (
     <Svg pointerEvents="none" width={size} height={size} viewBox="0 0 20 20" style={style}>
       <Path d="M10 0C10.6 5.6 14.4 9.4 20 10C14.4 10.6 10.6 14.4 10 20C9.4 14.4 5.6 10.6 0 10C5.6 9.4 9.4 5.6 10 0Z" fill={color} />
@@ -460,15 +465,18 @@ export function ComboRow({ products, catalog, basket, screen, inset = 20 }: { pr
   );
 }
 
-/** A titled sideways row of small cards. Nothing when the list is empty. */
-export function BakeryRow({ title, products, basket, onAll, inset = 20, hideShop }: { title: string; products: BakeryProduct[]; basket: Basket; onAll?: () => void; inset?: number; hideShop?: boolean }) {
+/** A titled sideways row of small cards, with an optional line under the title and a gold tag on every card. Nothing when the list is empty. */
+export function BakeryRow({ title, sub, flag, products, basket, onAll, inset = 20, hideShop }: { title: string; sub?: string; flag?: string; products: BakeryProduct[]; basket: Basket; onAll?: () => void; inset?: number; hideShop?: boolean }) {
   const { c } = useTheme();
   const t = useT();
   if (products.length === 0) return null;
   return (
     <View style={{ gap: 10 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: inset }}>
-        <AppText variant="title" numberOfLines={1} style={{ flex: 1, fontSize: 18 }}>{title}</AppText>
+        <View style={{ flex: 1 }}>
+          <AppText variant="title" numberOfLines={1} style={{ fontSize: 18 }}>{title}</AppText>
+          {sub ? <AppText variant="caption" muted numberOfLines={1} style={{ fontSize: 12.5, marginTop: 1 }}>{sub}</AppText> : null}
+        </View>
         {onAll ? (
           <Pressable onPress={onAll} hitSlop={10} accessibilityRole="button" style={{ paddingHorizontal: 12, height: 30, borderRadius: 15, backgroundColor: c.tint, justifyContent: "center" }}>
             <AppText variant="label" color={c.primary}>{t("seeAll")}</AppText>
@@ -476,7 +484,7 @@ export function BakeryRow({ title, products, basket, onAll, inset = 20, hideShop
         ) : null}
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: inset, gap: 10, paddingBottom: 4 }}>
-        {products.map((p) => <BakeryMini key={p.key} product={p} width={146} basket={basket} hideShop={hideShop} />)}
+        {products.map((p) => <BakeryMini key={p.key} product={p} width={146} basket={basket} hideShop={hideShop} flag={flag} />)}
       </ScrollView>
     </View>
   );
