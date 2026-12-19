@@ -1,6 +1,7 @@
 import { isNewReply, useCakeSeen } from "@/store/cakeSeen";
 import { useEffect, useRef, useState, type ComponentType } from "react";
-import { Animated, Easing, Modal, Pressable, ScrollView, View } from "react-native";
+import { Animated, Easing, Modal, Pressable, ScrollView, TextInput, View } from "react-native";
+import { useKeyboardHeight } from "@/hooks/useKeyboard";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
@@ -482,6 +483,53 @@ export function CakePhotoSheet({ visible, title, onPicked, onClose }: { visible:
           </Pressable>
         </View>
       </Animated.View>
+    </Modal>
+  );
+}
+
+/**
+ * Which bakery makes the cake: "Any bakery" first, then the bakeries, in a
+ * sheet that scrolls, with a search box once the list is long.
+ */
+export function CakeShopSheet({ visible, shops, pickedId, onPick, onClose }: { visible: boolean; shops: { id: string; name: string; recommended?: boolean }[]; pickedId: string | null; onPick: (id: string | null) => void; onClose: () => void }) {
+  const { c, tone } = useTheme();
+  const t = useT();
+  const insets = useSafeAreaInsets();
+  const keys = useKeyboardHeight();
+  const [find, setFind] = useState("");
+  useEffect(() => { if (visible) setFind(""); }, [visible]);
+  const q = find.trim().toLowerCase();
+  const rows: ({ id: string; name: string; recommended?: boolean } | null)[] = q ? shops.filter((s) => s.name.toLowerCase().includes(q)) : [null, ...shops];
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
+      <Pressable onPress={onClose} style={{ flex: 1, backgroundColor: tone.scrim }} accessibilityLabel={t("close")} />
+      <View style={{ backgroundColor: c.ground, borderTopLeftRadius: 28, borderTopRightRadius: 28, marginTop: -28, paddingTop: 12, paddingHorizontal: 20, paddingBottom: 16 + (keys || insets.bottom), gap: 12, maxHeight: "70%" }}>
+        <View style={{ alignSelf: "center", width: 44, height: 5, borderRadius: 3, backgroundColor: c.border }} />
+        <View style={{ gap: 2 }}>
+          <AppText variant="title" style={{ fontSize: 19 }}>{t("ck_bakeryChoose")}</AppText>
+          <AppText variant="caption" muted style={{ lineHeight: 17 }}>{t("ck_bakeryAnySub")}</AppText>
+        </View>
+        {shops.length > 6 ? (
+          <TextInput value={find} onChangeText={setFind} placeholder={t("ck_bakerySearch")} placeholderTextColor={c.muted} style={{ height: 44, borderRadius: 14, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface, paddingHorizontal: 12, color: c.ink, fontSize: 15 }} />
+        ) : null}
+        <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }}>
+          {rows.map((s) => {
+            const on = s ? s.id === pickedId : !pickedId;
+            return (
+              <Pressable key={s?.id ?? "any"} onPress={() => { onPick(s?.id ?? null); onClose(); }} accessibilityRole="radio" accessibilityState={{ selected: on }} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 50, borderBottomWidth: 1, borderBottomColor: c.border }}>
+                <AppText variant="bodyBold" numberOfLines={1} style={{ flexShrink: 1, fontSize: 14.5, color: on ? c.primary : c.ink }}>{s ? s.name : t("ck_bakeryAny")}</AppText>
+                {s?.recommended ? (
+                  <View style={{ paddingHorizontal: 8, height: 20, borderRadius: 10, backgroundColor: c.successBg, justifyContent: "center" }}>
+                    <AppText variant="label" color={c.successText} style={{ fontSize: 10.5 }}>{t("ck_recommended")}</AppText>
+                  </View>
+                ) : null}
+                <View style={{ flex: 1 }} />
+                {on ? <Icon name="check" color={c.primary} size={18} strokeWidth={2.6} /> : null}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
     </Modal>
   );
 }
