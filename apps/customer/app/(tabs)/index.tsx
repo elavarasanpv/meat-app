@@ -12,6 +12,7 @@ import { ProductCard } from "@/components/ProductCard";
 import { ProductSheet } from "@/components/ProductSheet";
 import { SearchHint } from "@/components/SearchHint";
 import { SubcategoryCard } from "@/components/SubcategoryCard";
+import { CakeHelper } from "@/components/CakeHelper";
 import { CartBar, CART_BAR_SPACE } from "@/components/CartBar";
 import { OrderBar, ORDER_BAR_SPACE } from "@/components/OrderBar";
 import { ForYou } from "@/components/ForYou";
@@ -480,6 +481,8 @@ export default function HomeScreen() {
           <CakeStrip show={cakePast} />
         </View>
       ) : null}
+      {/* Bakery: the cake helper floats over the page, so a bakery's reply is seen wherever it is scrolled */}
+      {bakery && !sign ? <Accent value="bakery"><CakeHelper addressId={address?.id} bottom={16 + orderRoom + (hasCart ? CART_BAR_SPACE : 0)} /></Accent> : null}
       <OrderBar orders={liveOrders} aboveTabBar />
       <CartBar aboveTabBar raise={orderRoom} />
 

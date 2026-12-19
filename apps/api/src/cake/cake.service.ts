@@ -118,10 +118,20 @@ export class CakeService implements OnModuleInit, OnModuleDestroy {
 
   // ───────────────────────── small helpers ─────────────────────────
 
+  /**
+   * A link to a private picture. The same link is handed out again for three hours (it is good for six):
+   * the apps ask again every few seconds, and a new link each time made the picture load afresh and blink.
+   */
+  private readonly links = new Map<string, { url: string; at: number }>();
   private async sign(path: string | null | undefined): Promise<string | null> {
     if (!path) return null;
-    const { data } = await this.db.storage.from(BUCKET).createSignedUrl(path, 3600);
-    return data?.signedUrl ?? null;
+    const kept = this.links.get(path);
+    if (kept && Date.now() - kept.at < 3 * 3600_000) return kept.url;
+    const { data } = await this.db.storage.from(BUCKET).createSignedUrl(path, 6 * 3600);
+    if (!data?.signedUrl) return null;
+    if (this.links.size > 5000) this.links.clear();
+    this.links.set(path, { url: data.signedUrl, at: Date.now() });
+    return data.signedUrl;
   }
 
   private async upload(requestId: string, name: string, base64: string): Promise<string> {
