@@ -51,6 +51,11 @@
       textarea {
         min-width: 0;
       }
+      /* on the phone a drawing paints over earlier siblings, even positioned ones (a gradient backdrop);
+         a browser paints an unpositioned svg under them. Inline positions (absolute) still win. */
+      svg {
+        position: relative;
+      }
       #root {
         display: flex;
         height: 100%;
